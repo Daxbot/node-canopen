@@ -1,360 +1,422 @@
-const chai = require('chai');
-const chaiAsPromised = require('chai-as-promised');
-const { Device, AccessType, DataType } = require('../../index');
+const {
+    AccessType, DataType, ObjectType, SdoCode, SdoError,
+} = require('../../index');
+const { expect, createBus, stopAll } = require('../helpers');
 
-const expect = chai.expect;
-chai.use(chaiAsPromised);
+const date = new Date('2024-02-29T12:34:56.789Z');
 
-const shortTypes = [
+// Values for each data type. The size of the value selects an expedited
+// (up to 4 bytes) or a segmented transfer.
+const typedValues = [
     ['BOOLEAN', true],
     ['INTEGER8', -0x12],
     ['INTEGER16', -0x1234],
     ['INTEGER24', -0x123456],
     ['INTEGER32', -0x12345678],
+    ['INTEGER40', -0x1234567890],
+    ['INTEGER48', -0x1234567890AB],
+    ['INTEGER64', -0x1234567890ABCDEFn],
     ['UNSIGNED8', 0x12],
     ['UNSIGNED16', 0x1234],
     ['UNSIGNED24', 0x123456],
     ['UNSIGNED32', 0x12345678],
-    ['VISIBLE_STRING', 'test'],
-    ['OCTET_STRING', Buffer.from([1, 2, 3, 4])],
-    ['UNICODE_STRING', '\u03b1'],
-    ['REAL32', 1.0],
-];
-
-const longTypes = [
-    ['INTEGER40', -0x1234567890],
-    ['INTEGER48', -0x1234567890AB],
-    ['INTEGER64', -1n],
     ['UNSIGNED40', 0x1234567890],
     ['UNSIGNED48', 0x1234567890AB],
-    ['UNSIGNED64', 1n],
-    ['VISIBLE_STRING', 'long visible string'],
-    ['OCTET_STRING', Buffer.from([1, 2, 3, 4, 5, 6, 7, 8])],
-    ['UNICODE_STRING', '\u03b1\u03b2\u03b3\u03b4\u03b5\u03b6'],
+    ['UNSIGNED64', 0x1234567890ABCDEFn],
+    ['REAL32', 1.5],
     ['REAL64', Math.PI],
-    ['TIME_OF_DAY', new Date()],
-    ['TIME_DIFFERENCE', new Date()],
+    ['VISIBLE_STRING', 'test'],
+    ['VISIBLE_STRING', 'a string that needs more than one segment', 'long'],
+    ['OCTET_STRING', Buffer.from([1, 2, 3, 4])],
+    ['OCTET_STRING', Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]), 'long'],
+    ['UNICODE_STRING', 'α'],
+    ['UNICODE_STRING', 'αβγδεζ', 'long'],
+    ['TIME_OF_DAY', date],
+    ['TIME_DIFFERENCE', date],
 ];
 
+/**
+ * Make a buffer of test data.
+ *
+ * @param {number} size - size in bytes.
+ * @returns {Buffer} test data.
+ */
+function pattern(size) {
+    const data = Buffer.alloc(size);
+    for (let i = 0; i < size; ++i)
+        data[i] = (i * 7 + 1) & 0xff;
+
+    return data;
+}
+
 describe('Sdo', function () {
-    it('should emit start once', function (done) {
-        const device = new Device({ id: 0xA});
+    let client;
+    let server;
 
-        device.sdo.on('start', () => done());
-        device.sdo.start();
-        device.sdo.start();
+    beforeEach(function () {
+        [client, server] = createBus(0xA, 0xB);
+
+        server.od.addSdoServerParameter(client.id, 0x58B, 0x60B);
+        client.od.addSdoClientParameter(server.id, 0x60B, 0x58B);
+
+        server.od.addEntry(0x2000, {
+            parameterName: 'Domain',
+            objectType: ObjectType.DOMAIN,
+        }).raw = Buffer.from('domain');
+
+        client.start();
+        server.start();
     });
 
-    it('should emit stop once', function (done) {
-        const device = new Device({ id: 0xA});
-        device.sdo.start();
+    afterEach(stopAll);
 
-        device.sdo.on('stop', () => done());
-        device.sdo.stop();
-        device.sdo.stop();
-    });
+    describe('Data types', function () {
+        for (const [type, value, note] of typedValues) {
+            const title = note ? `${type} (${note})` : type;
+            it(`should transfer ${title}`, async function () {
+                server.od.addEntry(0x3000, {
+                    parameterName: type,
+                    dataType: DataType[type],
+                });
 
-    describe('Expediated transfer', function () {
-        for (let [type, value] of shortTypes) {
-            it('should transfer ' + type, async function () {
-                const device = new Device({ id: 0xA, loopback: true });
-                device.od.addSdoClientParameter(device.id);
-                device.od.addSdoServerParameter(device.id);
-                device.start();
-
-                const index = DataType[type];
-                await device.sdo.download({
-                    serverId: device.id,
+                await client.sdo.download({
+                    serverId: server.id,
+                    index: 0x3000,
+                    dataType: type,
                     data: value,
-                    dataType: type,
-                    index: index,
                 });
 
-                const result = await device.sdo.upload({
-                    serverId: device.id,
-                    index: index,
-                    dataType: type,
+                expect(server.getValue(0x3000)).to.deep.equal(value);
+
+                const result = await client.sdo.upload({
+                    serverId: server.id,
+                    index: 0x3000,
+                    dataType: DataType[type],
                 });
 
-                if (Buffer.isBuffer(result))
-                    expect(Buffer.compare(result, value)).to.equal(0);
-                else
-                    expect(result).to.equal(value);
-
-                device.stop();
+                expect(result).to.deep.equal(value);
             });
         }
 
-        it('should transfer to any valid node id [1 - 127]', async function () {
-            let device;
-            for(let id = 1; id < 0x7F; ++id) {
-                device = new Device({ id, loopback: true });
-                device.od.addSdoClientParameter(device.id);
-                device.od.addSdoServerParameter(device.id);
-                device.start();
+        it('should transfer raw data without a data type', async function () {
+            const obj = server.od.addEntry(0x3000, {
+                parameterName: 'Word',
+                dataType: DataType.UNSIGNED16,
+            });
 
-                await device.sdo.download({
-                    serverId: device.id,
-                    data: 0xc0ffee,
-                    dataType: DataType.UNSIGNED32,
-                    index: 7,
-                });
+            // Raw data comes from a Buffer or from a DataObject.
+            await client.sdo.download({
+                serverId: server.id,
+                index: 0x3000,
+                data: Buffer.from([0x34, 0x12]),
+            });
 
-                const result = await device.sdo.upload({
-                    serverId: device.id,
-                    index: 7,
-                    dataType: DataType.UNSIGNED32,
-                });
+            expect(server.getValue(0x3000)).to.equal(0x1234);
 
-                expect(result).to.equal(0xc0ffee);
-                device.stop();
-            }
+            await client.sdo.download({
+                serverId: server.id,
+                index: 0x2000,
+                data: obj,
+            });
+
+            const result = await client.sdo.upload({
+                serverId: server.id,
+                index: 0x2000,
+            });
+
+            expect(result).to.deep.equal(Buffer.from([0x34, 0x12]));
         });
-    });
 
-    describe('Segmented transfer', function () {
-        for (let [type, value] of longTypes) {
-            it('should transfer ' + type, async function () {
-                const device = new Device({ id: 0xA, loopback: true });
-                device.od.addSdoClientParameter(device.id);
-                device.od.addSdoServerParameter(device.id);
-                device.start();
-
-                const index = DataType[type];
-                await device.sdo.download({
-                    serverId: device.id,
-                    data: value,
-                    dataType: type,
-                    index: index,
-                });
-
-                const result = await device.sdo.upload({
-                    serverId: device.id,
-                    index: index,
-                    dataType: type,
-                });
-
-                if (result instanceof Date)
-                    expect(result.getTime()).to.equal(value.getTime());
-                else if (Buffer.isBuffer(result))
-                    expect(Buffer.compare(result, value)).to.equal(0);
-                else if (typeof result == 'bigint')
-                    expect(Number(result)).to.equal(Number(value));
-                else
-                    expect(result).to.equal(value);
-
-                device.stop();
+        it('should transfer sub-entries', async function () {
+            server.od.addEntry(0x3000, {
+                parameterName: 'Record',
+                objectType: ObjectType.RECORD,
             });
-        }
 
-        it('should transfer subindexes >= 1', async function () {
-            const device = new Device({ id: 0xA, loopback: true });
-            device.od.addSdoClientParameter(device.id);
-            device.od.addSdoServerParameter(device.id);
-            device.start();
-
-            const testString = 'I am a long string that will take multiple messages to transfer';
-            device.od.addEntry(0x1234, {
-                parameterName: 'Test entry',
-                objectType: 6,
-                subNumber: 1
+            server.od.addSubEntry(0x3000, 1, {
+                parameterName: 'Word',
+                dataType: DataType.UNSIGNED16,
             });
-            device.od.addSubEntry(0x1234, 0, {
-                parameterName: 'A long name',
+
+            server.od.addSubEntry(0x3000, 2, {
+                parameterName: 'Text',
                 dataType: DataType.VISIBLE_STRING,
-                accessType: AccessType.READ_WRITE,
-                defaultValue: testString,
             });
 
-            const result = await device.sdo.upload({
-                serverId: device.id,
-                index: 0x1234,
+            await client.sdo.download({
+                serverId: server.id,
+                index: 0x3000,
+                subIndex: 1,
+                dataType: DataType.UNSIGNED16,
+                data: 0xBEEF,
+            });
+
+            await client.sdo.download({
+                serverId: server.id,
+                index: 0x3000,
+                subIndex: 2,
+                dataType: DataType.VISIBLE_STRING,
+                data: 'sub-entry text',
+            });
+
+            expect(server.getValueArray(0x3000, 1)).to.equal(0xBEEF);
+            expect(server.getValueArray(0x3000, 2)).to.equal('sub-entry text');
+
+            // Sub-index 0 has the highest sub-index.
+            const maxSubIndex = await client.sdo.upload({
+                serverId: server.id,
+                index: 0x3000,
                 subIndex: 0,
-                dataType: DataType.VISIBLE_STRING
+                dataType: DataType.UNSIGNED8,
             });
 
-            expect(result).to.equal(testString);
-
-            await device.sdo.download({
-                serverId: device.id,
-                data: result,
-                dataType: DataType.VISIBLE_STRING,
-                index: 0x1234,
-                subIndex: 0
-            });
-
-            device.stop();
-        });
-
-        it('should transfer to any valid node id [1 - 127]', async function () {
-            let device;
-            for(let id = 1; id < 0x7F; ++id) {
-                device = new Device({ id, loopback: true });
-                device.od.addSdoClientParameter(id);
-                device.od.addSdoServerParameter(id);
-                device.start();
-
-                await device.sdo.download({
-                    serverId: device.id,
-                    data: 'long visible string',
-                    dataType: DataType.VISIBLE_STRING,
-                    index: 9,
-                });
-
-                const result = await device.sdo.upload({
-                    serverId: device.id,
-                    index: 9,
-                    dataType: DataType.VISIBLE_STRING,
-                });
-
-                expect(result).to.equal('long visible string');
-                device.stop();
-            }
-        });
-
-        it('should handle large transfers', async function () {
-            const device = new Device({ id: 0xA, loopback: true });
-            device.od.addSdoClientParameter(device.id);
-            device.od.addSdoServerParameter(device.id);
-            device.start();
-
-            const data = Buffer.alloc(65*1024);
-            for (let i = 0; i < data.length; ++i)
-                data[i] = Math.floor(Math.random() * 0xff);
-
-            device.od.addEntry(0x1234, {
-                parameterName: 'A long buffer',
-                dataType: DataType.DOMAIN,
-                accessType: AccessType.READ_WRITE,
-            });
-
-            await device.sdo.download({
-                serverId: device.id,
-                data: data,
-                dataType: DataType.DOMAIN,
-                index: 0x1234,
-                blockTransfer: false,
-            });
-
-            const result = await device.sdo.upload({
-                serverId: device.id,
-                dataType: DataType.DOMAIN,
-                index: 0x1234,
-                blockTransfer: false,
-            });
-
-            expect(Buffer.compare(data, result)).to.equal(0);
-            device.stop();
+            expect(maxSubIndex).to.equal(2);
         });
     });
 
-    describe('Block transfer', function () {
-        for (let [type, value] of shortTypes) {
-            it('should transfer ' + type, async function () {
-                const device = new Device({ id: 0xA, loopback: true });
-                device.od.addSdoClientParameter(device.id);
-                device.od.addSdoServerParameter(device.id);
+    for (const blockTransfer of [false, true]) {
+        const mode = blockTransfer ? 'Block' : 'Segmented';
+
+        describe(`${mode} transfer`, function () {
+            it('should transfer data of any size', async function () {
+                // A small block size makes more than one block.
+                client.sdo.setBlockSize(3);
+                server.sdoServer.setBlockSize(3);
+
+                for (const size of [1, 4, 5, 6, 7, 8, 14, 21, 22, 100]) {
+                    const data = pattern(size);
+
+                    await client.sdo.download({
+                        serverId: server.id,
+                        index: 0x2000,
+                        data,
+                        blockTransfer,
+                    });
+
+                    expect(server.getRaw(0x2000), `download ${size}`)
+                        .to.deep.equal(data);
+
+                    const result = await client.sdo.upload({
+                        serverId: server.id,
+                        index: 0x2000,
+                        blockTransfer,
+                    });
+
+                    expect(result, `upload ${size}`).to.deep.equal(data);
+                }
+            });
+
+            it('should transfer a large file', async function () {
+                const data = pattern(65 * 1024);
+
+                server.sdoServer.setBlockInterval(0);
+                await client.sdo.download({
+                    serverId: server.id,
+                    index: 0x2000,
+                    data,
+                    blockTransfer,
+                    blockInterval: 0,
+                });
+
+                const result = await client.sdo.upload({
+                    serverId: server.id,
+                    index: 0x2000,
+                    blockTransfer,
+                });
+
+                expect(result.equals(data)).to.equal(true);
+            });
+
+            it('should abort a transfer that is not permitted', async function () {
+                server.od.addEntry(0x3000, {
+                    parameterName: 'Read only',
+                    dataType: DataType.OCTET_STRING,
+                    accessType: AccessType.READ_ONLY,
+                });
+
+                server.od.addEntry(0x3001, {
+                    parameterName: 'Write only',
+                    dataType: DataType.OCTET_STRING,
+                    accessType: AccessType.WRITE_ONLY,
+                });
+
+                server.od.addEntry(0x3002, {
+                    parameterName: 'Limited',
+                    dataType: DataType.UNSIGNED48,
+                    lowLimit: 10,
+                    highLimit: 20,
+                });
+
+                server.od.addEntry(0x3003, {
+                    parameterName: 'Record',
+                    objectType: ObjectType.RECORD,
+                });
+
+                const download = (index, data, subIndex) => {
+                    return client.sdo.download({
+                        serverId: server.id,
+                        index,
+                        subIndex,
+                        data,
+                        dataType: DataType.UNSIGNED48,
+                        blockTransfer,
+                    });
+                };
+
+                const upload = (index, subIndex) => {
+                    return client.sdo.upload({
+                        serverId: server.id,
+                        index,
+                        subIndex,
+                        blockTransfer,
+                    });
+                };
+
+                const cases = [
+                    [upload(0x4000), SdoCode.OBJECT_UNDEFINED],
+                    [download(0x4000, 1), SdoCode.OBJECT_UNDEFINED],
+                    [upload(0x3003, 5), SdoCode.BAD_SUB_INDEX],
+                    [download(0x3003, 1, 5), SdoCode.BAD_SUB_INDEX],
+                    [download(0x3000, 1), SdoCode.READ_ONLY],
+                    [upload(0x3001), SdoCode.WRITE_ONLY],
+                    [download(0x3002, 9), SdoCode.VALUE_LOW],
+                    [download(0x3002, 21), SdoCode.VALUE_HIGH],
+                ];
+
+                for (const [transfer, code] of cases) {
+                    const error = await transfer.then(() => null, (e) => e);
+                    expect(error).to.be.an.instanceof(SdoError);
+                    expect(error.code.toString(16)).to.equal(code.toString(16));
+                }
+
+                // The server did not change, and still serves transfers.
+                expect(server.getValue(0x3002)).to.equal(0);
+                await download(0x3002, 15);
+                expect(server.getValue(0x3002)).to.equal(15);
+            });
+        });
+    }
+
+    describe('Client', function () {
+        it('should run the transfers of a server one at a time', async function () {
+            const transfers = [];
+            for (let i = 0; i < 5; ++i) {
+                server.od.addEntry(0x3000 + i, {
+                    parameterName: `Entry ${i}`,
+                    dataType: DataType.VISIBLE_STRING,
+                    defaultValue: `value of entry ${i}`,
+                });
+
+                transfers.push(client.sdo.upload({
+                    serverId: server.id,
+                    index: 0x3000 + i,
+                    dataType: DataType.VISIBLE_STRING,
+                }));
+            }
+
+            expect(await Promise.all(transfers)).to.deep.equal([
+                'value of entry 0',
+                'value of entry 1',
+                'value of entry 2',
+                'value of entry 3',
+                'value of entry 4',
+            ]);
+        });
+
+        it('should use more than one server at the same time', async function () {
+            const [master, ...servers] = createBus(0x1, 0x2, 0x3);
+            for (const device of servers) {
+                const cobIdRx = 0x600 + device.id;
+                const cobIdTx = 0x580 + device.id;
+
+                device.od.addSdoServerParameter(master.id, cobIdTx, cobIdRx);
+                master.od.addSdoClientParameter(device.id, cobIdRx, cobIdTx);
+
+                device.od.addEntry(0x3000, {
+                    parameterName: 'Name',
+                    dataType: DataType.VISIBLE_STRING,
+                    defaultValue: `the name of device ${device.id}`,
+                });
+
                 device.start();
+            }
 
-                const index = DataType[type];
-                await device.sdo.download({
+            master.start();
+
+            const results = await Promise.all(servers.map((device) => {
+                return master.sdo.upload({
                     serverId: device.id,
-                    data: value,
-                    dataType: type,
-                    index: index,
-                    blockTransfer: true,
+                    index: 0x3000,
+                    dataType: DataType.VISIBLE_STRING,
                 });
+            }));
 
-                const result = await device.sdo.upload({
-                    serverId: device.id,
-                    index: index,
-                    dataType: type,
-                    blockTransfer: true,
-                });
+            expect(results).to.deep.equal([
+                'the name of device 2',
+                'the name of device 3',
+            ]);
+        });
 
-                if (Buffer.isBuffer(result))
-                    expect(Buffer.compare(result, value)).to.equal(0);
-                else
-                    expect(result).to.equal(value);
+        it('should time out if the server does not answer', async function () {
+            server.nmt.stopNode();
 
-                device.stop();
-            });
-        }
+            const error = await client.sdo.upload({
+                serverId: server.id,
+                index: 0x2000,
+                timeout: 20,
+            }).then(() => null, (e) => e);
 
-        for (let [type, value] of longTypes) {
-            it('should transfer ' + type, async function () {
-                const device = new Device({ id: 0xA, loopback: true });
-                device.od.addSdoClientParameter(device.id);
-                device.od.addSdoServerParameter(device.id);
-                device.start();
+            expect(error).to.be.an.instanceof(SdoError);
+            expect(error.code).to.equal(SdoCode.TIMEOUT);
+            expect(error.message).to.match(/timed out.*0x2000/);
 
-                const index = DataType[type];
-                await device.sdo.download({
-                    serverId: device.id,
-                    data: value,
-                    dataType: type,
-                    index: index,
-                    blockTransfer: true,
-                });
+            // The server answers again after it leaves the STOPPED state.
+            server.nmt.enterPreOperational();
+            await client.sdo.upload({ serverId: server.id, index: 0x2000 });
+        });
 
-                const result = await device.sdo.upload({
-                    serverId: device.id,
-                    index: index,
-                    dataType: type,
-                    blockTransfer: true,
-                });
+        it('should reject a transfer that it cannot start', async function () {
+            const args = {
+                serverId: server.id,
+                index: 0x2000,
+                data: 1,
+                dataType: DataType.UNSIGNED8,
+            };
 
-                if (result instanceof Date)
-                    expect(result.getTime()).to.equal(value.getTime());
-                else if (Buffer.isBuffer(result))
-                    expect(Buffer.compare(result, value)).to.equal(0);
-                else if (typeof result == 'bigint')
-                    expect(Number(result)).to.equal(Number(value));
-                else
-                    expect(result).to.equal(value);
+            // The server is not in the object dictionary.
+            await expect(client.sdo.upload({ ...args, serverId: 0x7F }))
+                .to.be.rejectedWith(ReferenceError);
+            await expect(client.sdo.download({ ...args, serverId: 0x7F }))
+                .to.be.rejectedWith(ReferenceError);
 
-                device.stop();
-            });
-        }
+            // An argument is missing.
+            await expect(client.sdo.upload({ ...args, index: undefined }))
+                .to.be.rejectedWith(ReferenceError);
+            await expect(client.sdo.download({ ...args, index: undefined }))
+                .to.be.rejectedWith(ReferenceError);
+            await expect(client.sdo.download({ ...args, dataType: undefined }))
+                .to.be.rejectedWith(ReferenceError);
+        });
 
-        it('should handle large transfers', async function () {
-            const device = new Device({ id: 0xA, loopback: true });
-            device.od.addSdoClientParameter(device.id);
-            device.od.addSdoServerParameter(device.id);
-            device.start();
+        it('should follow object dictionary changes while it runs', async function () {
+            client.od.removeSdoClientParameter(server.id);
+            const args = { serverId: server.id, index: 0x2000 };
 
-            const data = Buffer.alloc(65*1024);
-            for (let i = 0; i < data.length; ++i)
-                data[i] = Math.floor(Math.random() * 0xff);
+            await expect(client.sdo.upload(args))
+                .to.be.rejectedWith(ReferenceError);
 
-            device.sdo.setBlockSize(127);
-            device.sdoServer.setBlockSize(127);
-            device.sdoServer.setBlockInterval(0);
+            client.od.addSdoClientParameter(server.id, 0x60B, 0x58B);
+            await client.sdo.upload(args);
+        });
 
-            device.od.addEntry(0x1234, {
-                parameterName: 'A long buffer',
-                dataType: DataType.DOMAIN,
-                accessType: AccessType.READ_WRITE,
-            });
+        it('should limit the block size to [1-127]', function () {
+            for (const module of [client.sdo, server.sdoServer]) {
+                expect(() => module.setBlockSize(0)).to.throw(RangeError);
+                expect(() => module.setBlockSize(128)).to.throw(RangeError);
 
-            await device.sdo.download({
-                serverId: device.id,
-                data: data,
-                dataType: DataType.DOMAIN,
-                index: 0x1234,
-                blockTransfer: true,
-                blockInterval: 0,
-            });
-
-            const result = await device.sdo.upload({
-                serverId: device.id,
-                dataType: DataType.DOMAIN,
-                index: 0x1234,
-                blockTransfer: true,
-            });
-
-            expect(Buffer.compare(data, result)).to.equal(0);
-            device.stop();
+                module.setBlockSize(64);
+                expect(module.blockSize).to.equal(64);
+            }
         });
     });
 });

@@ -1,113 +1,205 @@
-const chai = require('chai');
-const chaiAsPromised = require('chai-as-promised');
-const { Device, EdsError } = require('../../index');
+const { DataType, EdsError, ObjectType } = require('../../index');
+const {
+    expect, createBus, stopAll, waitFor, collect, sleep,
+} = require('../helpers');
 
-const expect = chai.expect;
-chai.use(chaiAsPromised);
+/**
+ * Add the data objects that the PDO tests map: an 8-bit entry, a 16-bit
+ * entry, and a record with a 32-bit sub-entry.
+ *
+ * @param {object} device - device to change.
+ * @returns {Array<DataObject>} the objects in mapping order.
+ */
+function addDataObjects(device) {
+    const od = device.od;
+
+    const obj2000 = od.addEntry(0x2000, {
+        parameterName: 'Byte',
+        dataType: DataType.UNSIGNED8,
+    });
+
+    const obj2001 = od.addEntry(0x2001, {
+        parameterName: 'Word',
+        dataType: DataType.INTEGER16,
+    });
+
+    od.addEntry(0x2002, {
+        parameterName: 'Record',
+        objectType: ObjectType.RECORD,
+    });
+
+    const obj2002sub1 = od.addSubEntry(0x2002, 1, {
+        parameterName: 'Long',
+        dataType: DataType.UNSIGNED32,
+    });
+
+    return [obj2000, obj2001, obj2002sub1];
+}
 
 describe('Pdo', function () {
-    it('should emit start once', function (done) {
-        const device = new Device({ id: 0xA});
+    let producer;
+    let consumer;
+    let bus;
 
-        device.pdo.on('start', () => done());
-        device.pdo.start();
-        device.pdo.start();
+    /**
+     * Count the messages on the bus with a COB-ID.
+     *
+     * @param {number} cobId - COB-ID to count.
+     * @returns {number} message count.
+     */
+    function sent(cobId) {
+        return bus.filter((m) => m.id === cobId).length;
+    }
+
+    beforeEach(function () {
+        [producer, consumer] = createBus(0xA, 0xB);
+        bus = [];
+        producer.on('message', (m) => bus.push(m));
+        consumer.on('message', (m) => bus.push(m));
+
+        consumer.od.addReceivePdo({
+            cobId: 0x18A,
+            dataObjects: addDataObjects(consumer),
+        });
+
+        producer.start();
+        consumer.start();
     });
 
-    it('should emit stop once', function (done) {
-        const device = new Device({ id: 0xA});
-        device.pdo.start();
+    afterEach(stopAll);
 
-        device.pdo.on('stop', () => done());
-        device.pdo.stop();
-        device.pdo.stop();
+    describe('Event-driven', function () {
+        beforeEach(function () {
+            producer.od.addTransmitPdo({
+                cobId: 0x18A,
+                transmissionType: 254,
+                dataObjects: addDataObjects(producer),
+            });
+
+            producer.nmt.startNode();
+            consumer.nmt.startNode();
+        });
+
+        it('should copy mapped values to the consumer', async function () {
+            const received = waitFor(consumer.pdo, 'pdo');
+
+            producer.setRawArray(0x2002, 1, Buffer.from([4, 3, 2, 1]));
+            producer.setValue(0x2001, -2);
+
+            const pdo = await received;
+            expect(pdo.cobId).to.equal(0x18A);
+            expect(pdo.dataObjects.map((obj) => obj.key))
+                .to.deep.equal(['2000', '2001', '2002sub1']);
+
+            expect(consumer.getValue(0x2000)).to.equal(0);
+            expect(consumer.getValue(0x2001)).to.equal(-2);
+            expect(consumer.getValueArray(0x2002, 1)).to.equal(0x01020304);
+        });
+
+        it('should send on request', async function () {
+            const received = waitFor(consumer.pdo, 'pdo');
+
+            producer.setValueArray(0x2002, 1, 7);
+            producer.pdo.write(0x18A);
+
+            await received;
+            expect(consumer.getValueArray(0x2002, 1)).to.equal(7);
+        });
+
+        it('should not send a TPDO that is not mapped', function () {
+            expect(() => producer.pdo.write(0x18B)).to.throw(EdsError);
+        });
+
+        it('should stop when the TPDO is removed', async function () {
+            producer.od.removeTransmitPdo(0x18A);
+            producer.setValue(0x2000, 1);
+            await sleep(20);
+
+            expect(sent(0x18A)).to.equal(0);
+            expect(() => producer.pdo.write(0x18A)).to.throw(EdsError);
+        });
+
+        it('should stop when the RPDO is removed', async function () {
+            consumer.od.removeReceivePdo(0x18A);
+
+            const received = collect(consumer.pdo, 'pdo', 20);
+            producer.setValue(0x2000, 1);
+
+            expect(await received).to.be.empty;
+            expect(consumer.getValue(0x2000)).to.equal(0);
+        });
+
+        it('should send only in the OPERATIONAL state', async function () {
+            producer.nmt.enterPreOperational();
+            producer.setValue(0x2000, 1);
+            await sleep(20);
+            expect(sent(0x18A)).to.equal(0);
+
+            const received = waitFor(consumer.pdo, 'pdo');
+            producer.nmt.startNode();
+            producer.setValue(0x2000, 2);
+            await received;
+            expect(consumer.getValue(0x2000)).to.equal(2);
+        });
     });
 
-    it('should produce a PDO object', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        const obj0005 = device.od.getEntry(0x5);
+    describe('Timing', function () {
+        it('should send on the event timer', async function () {
+            producer.od.addTransmitPdo({
+                cobId: 0x18A,
+                transmissionType: 254,
+                eventTime: 5,
+                dataObjects: addDataObjects(producer),
+            });
 
-        device.od.addTransmitPdo({
-            cobId: 0x18A,
-            transmissionType: 254,
-            dataObjects: [obj0005],
+            producer.nmt.startNode();
+            await sleep(100);
+
+            // The value did not change, so only the timer sends.
+            expect(sent(0x18A)).to.be.at.least(2);
         });
 
-        device.pdo.start();
-        device.pdo.addListener('message', () => done());
-        device.pdo.write(0x18A);
-    });
+        it('should limit the send rate to the inhibit time', async function () {
+            producer.od.addTransmitPdo({
+                cobId: 0x18A,
+                transmissionType: 254,
+                inhibitTime: 30,
+                dataObjects: addDataObjects(producer),
+            });
 
-    it('should emit on consuming a PDO object', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        const obj0002 = device.od.getEntry(0x2); // INT8
-        const obj0005 = device.od.getEntry(0x5); // UINT8
+            producer.nmt.startNode();
+            consumer.nmt.startNode();
 
-        device.od.addTransmitPdo({
-            cobId: 0x18A,
-            transmissionType: 254,
-            dataObjects: [obj0002],
+            const received = waitFor(consumer.pdo, 'pdo');
+            for (let i = 1; i <= 5; ++i)
+                producer.setValue(0x2000, i);
+
+            // One PDO has the last value.
+            await received;
+            expect(sent(0x18A)).to.equal(1);
+            expect(consumer.getValue(0x2000)).to.equal(5);
         });
 
-        device.od.addReceivePdo({
-            cobId: 0x18A,
-            dataObjects: [obj0005],
+        it('should send on every n-th SYNC', async function () {
+            producer.od.setSyncCobId(0x80);
+            producer.od.addTransmitPdo({
+                cobId: 0x18A,
+                transmissionType: 2,
+                dataObjects: addDataObjects(producer),
+            });
+
+            consumer.od.setSyncCobId(0x80);
+            consumer.od.setSyncGenerationEnable(true);
+
+            producer.nmt.startNode();
+            consumer.nmt.startNode();
+
+            for (let i = 0; i < 6; ++i)
+                consumer.sync.write();
+
+            await sleep(20);
+            expect(sent(0x80)).to.equal(6);
+            expect(sent(0x18A)).to.equal(3);
         });
-
-        device.pdo.start();
-        device.nmt.startNode();
-
-        device.pdo.addListener('pdo', ({ dataObjects }) => {
-            const pdo = dataObjects[0];
-            expect(pdo.index).to.equal(0x5);
-            expect(pdo.value).to.equal(1);
-            done();
-        });
-
-        device.setValue(0x02, 1);
-    });
-
-    it('should listen to ObjectDictionary#newTpdo', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.pdo.start();
-        device.nmt.startNode();
-
-        const obj0002 = device.od.getEntry(0x2); // INT8
-        const obj0005 = device.od.getEntry(0x5); // UINT8
-
-        device.od.addTransmitPdo({
-            cobId: 0x18A,
-            transmissionType: 254,
-            dataObjects: [obj0002],
-        });
-
-        device.od.addReceivePdo({
-            cobId: 0x18A,
-            dataObjects: [obj0005],
-        });
-
-        device.pdo.addListener('pdo', ({ dataObjects }) => {
-            const pdo = dataObjects[0];
-            expect(pdo.index).to.equal(0x5);
-            expect(pdo.value).to.equal(1);
-            done();
-        });
-
-        device.setValue(0x02, 1);
-    });
-
-    it('should listen to ObjectDictionary#removeTpdo', function () {
-        const device = new Device({ id: 0xA, loopback: true });
-        const obj0005 = device.od.getEntry(0x5);
-        device.pdo.start();
-
-        device.od.addTransmitPdo({
-            cobId: 0x18A,
-            transmissionType: 254,
-            dataObjects: [obj0005],
-        });
-
-        device.od.removeTransmitPdo(0x18A);
-        expect(() => device.pdo.write(0x18A)).to.throw(EdsError);
     });
 });

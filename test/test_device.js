@@ -1,101 +1,388 @@
-const chai = require('chai');
-const chaiAsPromised = require('chai-as-promised');
-const { Eds } = require('canopen-eds');
-const { Device, DataType, ObjectDictionary } = require('../index');
-
-const expect = chai.expect;
-chai.use(chaiAsPromised);
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { Eds, serializeEds } = require('canopen-eds');
+const {
+    Device, DataType, EdsError, EmcyType, NmtState, ObjectDictionary,
+    ObjectType,
+} = require('../index');
+const {
+    expect, connect, createBus, createDevice, stopAll, waitFor,
+} = require('./helpers');
 
 describe('Device', function () {
-    it('should require id be in range [1-127]', function () {
-        expect(() => {
-            new Device({ id: null, loopback: true });
-        }).to.throw(RangeError);
-        expect(() => {
-            new Device({ id: 0, loopback: true });
-        }).to.throw(RangeError);
-        expect(() => {
-            new Device({ id: 128, loopback: true });
-        }).to.throw(RangeError);
-        expect(() => {
-            new Device({ id: 0xFFFF, loopback: true });
-        }).to.throw(RangeError);
-    });
+    afterEach(stopAll);
 
-    it('should throw if args.eds is given', function () {
-        expect(() => new Device({ eds: new ObjectDictionary() }))
-            .to.throw(TypeError, /args.od/);
-    });
+    describe('Construction', function () {
+        it('should require id be in range [1-127]', function () {
+            for (const id of [null, 0, 128, 0xFFFF])
+                expect(() => new Device({ id })).to.throw(RangeError);
 
-    it('should start LSS if the device info supports it', function () {
-        let od = new ObjectDictionary(new Eds({ lssSupported: false }));
-        expect(new Device({ id: 0xA, od }).lss.started).to.equal(false);
-
-        od = new ObjectDictionary(new Eds({ lssSupported: true }));
-        expect(new Device({ id: 0xA, od }).lss.started).to.equal(true);
-    });
-
-    describe('mapRemoteNode', function() {
-        it('should map Emcy', function() {
-            const remote = new Device({ id: 0xA });
-            remote.od.setEmcyCobId(0x8B);
-
-            const local = new Device({ id: 0xB });
-            local.mapRemoteNode(remote);
-
-            expect(local.od.getEmcyConsumers()).to.be.an('array');
-            expect(local.od.getEmcyConsumers()[0]).to.equal(0x8B);
+            expect(new Device({ id: 1 }).id).to.equal(1);
+            expect(new Device({ id: 127 }).id).to.equal(127);
         });
 
-        it('should map Nmt', function() {
-            const remote = new Device({ id: 0xA });
-            remote.od.setHeartbeatProducerTime(500);
-
-            const local = new Device({ id: 0xB });
-            local.mapRemoteNode(remote);
-
-            const consumers = local.od.getHeartbeatConsumers();
-            expect(consumers).to.be.an('array');
-            expect(consumers[0]).to.exist;
-            expect(consumers[0].deviceId).to.equal(0xA);
-            expect(consumers[0].heartbeatTime).to.equal(1000);
+        it('should not start without an id', function () {
+            expect(() => new Device().start()).to.throw(Error, /id/);
         });
 
-        it('should map Sdo', function() {
-            const remote = new Device({ id: 0xA });
-            remote.od.addSdoServerParameter(0xB);
-
-            const local = new Device({ id: 0xB });
-            local.mapRemoteNode(remote);
-
-            const servers = local.od.getSdoClientParameters();
-            expect(servers).to.be.an('array');
-            expect(servers[0]).to.exist;
-            expect(servers[0].deviceId).to.equal(0xA);
+        it('should throw if args.eds is given', function () {
+            expect(() => new Device({ eds: new ObjectDictionary() }))
+                .to.throw(TypeError, /args.od/);
         });
 
-        it('should map Pdo', function() {
-            const remote = new Device({ id: 0xA });
+        it('should load the object dictionary from a file', function () {
+            const od = new ObjectDictionary();
+            od.setDeviceName('File device', { saveDefault: true });
+
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canopen-'));
+            try {
+                const file = path.join(dir, 'device.eds');
+                fs.writeFileSync(file, serializeEds(od.toModel()));
+
+                const device = new Device({ id: 0xA, od: file });
+                expect(device.od.getDeviceName()).to.equal('File device');
+            }
+            finally {
+                fs.rmSync(dir, { recursive: true });
+            }
+        });
+
+        it('should start LSS if the device info supports it', function () {
+            let od = new ObjectDictionary(new Eds({ lssSupported: false }));
+            expect(new Device({ id: 0xA, od }).lss.started).to.equal(false);
+
+            od = new ObjectDictionary(new Eds({ lssSupported: true }));
+            expect(new Device({ id: 0xA, od }).lss.started).to.equal(true);
+
+            // The argument has priority.
+            expect(new Device({ id: 0xA, od, enableLss: false }).lss.started)
+                .to.equal(false);
+        });
+    });
+
+    describe('Lifecycle', function () {
+        /**
+         * Get the names of the modules that run.
+         *
+         * @param {Device} device - device to examine.
+         * @returns {Array<string>} sorted module names.
+         */
+        function running(device) {
+            return Object.entries(device.protocol)
+                .filter(([, module]) => module.started)
+                .map(([name]) => name)
+                .sort();
+        }
+
+        it('should run the modules that the NMT state permits', function () {
+            const device = createDevice({ id: 0xA });
+            expect(device.state).to.equal(NmtState.INITIALIZING);
+            expect(running(device)).to.be.empty;
+
+            const noPdo = [
+                'emcy', 'nmt', 'sdoClient', 'sdoServer', 'sync', 'time',
+            ];
+
+            device.start();
+            expect(device.state).to.equal(NmtState.PRE_OPERATIONAL);
+            expect(running(device)).to.deep.equal(noPdo);
+
+            device.nmt.startNode();
+            expect(device.state).to.equal(NmtState.OPERATIONAL);
+            expect(running(device)).to.deep.equal([...noPdo, 'pdo'].sort());
+
+            device.nmt.stopNode();
+            expect(device.state).to.equal(NmtState.STOPPED);
+            expect(running(device)).to.deep.equal(['nmt']);
+
+            device.nmt.enterPreOperational();
+            expect(running(device)).to.deep.equal(noPdo);
+
+            device.stop();
+            expect(device.state).to.equal(NmtState.INITIALIZING);
+            expect(running(device)).to.be.empty;
+        });
+
+        it('should restore the default values on a node reset', async function () {
+            const device = createDevice({ id: 0xA });
+            device.od.addEntry(0x2000, {
+                parameterName: 'Value',
+                dataType: DataType.UNSIGNED8,
+                defaultValue: 7,
+            });
+
+            device.start();
+            device.nmt.startNode();
+            device.setValue(0x2000, 9);
+
+            device.nmt.resetNode();
+            await waitFor(device.nmt, 'changeState',
+                (state) => state === NmtState.PRE_OPERATIONAL);
+
+            expect(device.getValue(0x2000)).to.equal(7);
+        });
+
+        it('should remove its listeners when it stops', function () {
+            const device = createDevice({ id: 0xA });
+            device.od.setHeartbeatProducerTime(100);
+            const obj1017 = device.od.getEntry(0x1017);
+
+            for (let i = 0; i < 3; ++i) {
+                device.start();
+                device.nmt.startNode();
+                device.stop();
+            }
+
+            for (const name of device.od.eventNames())
+                expect(device.od.listenerCount(name), name).to.equal(0);
+
+            expect(obj1017.listenerCount('update')).to.equal(0);
+        });
+    });
+
+    describe('Values', function () {
+        let device;
+
+        beforeEach(function () {
+            device = createDevice({ id: 0xA });
+            device.od.addEntry(0x2000, {
+                parameterName: 'Speed',
+                dataType: DataType.INTEGER16,
+            });
+
+            device.od.addEntry(0x2001, {
+                parameterName: 'Limits',
+                objectType: ObjectType.ARRAY,
+            });
+
+            device.od.addSubEntry(0x2001, 1, {
+                parameterName: 'Low',
+                dataType: DataType.UNSIGNED16,
+            });
+        });
+
+        it('should access an entry by index or by name', function () {
+            device.setValue(0x2000, -2);
+            expect(device.getValue('Speed')).to.equal(-2);
+            expect(device.getRaw(0x2000))
+                .to.deep.equal(Buffer.from([0xFE, 0xFF]));
+
+            device.setRaw('Speed', Buffer.from([0x01, 0x02]));
+            expect(device.getValue(0x2000)).to.equal(0x201);
+        });
+
+        it('should access a sub-entry by index or by name', function () {
+            device.setValueArray(0x2001, 1, 0x1234);
+            expect(device.getValueArray('Limits', 1)).to.equal(0x1234);
+            expect(device.getRawArray(0x2001, 1))
+                .to.deep.equal(Buffer.from([0x34, 0x12]));
+
+            device.setRawArray('Limits', 1, Buffer.from([0x01, 0x02]));
+            expect(device.getValueArray(0x2001, 1)).to.equal(0x201);
+        });
+
+        it('should apply the scale factor to a value', function () {
+            device.setScale(0x2000, 0.5);
+            device.setValue(0x2000, 10);
+
+            expect(device.getScale(0x2000)).to.equal(0.5);
+            expect(device.getValue(0x2000)).to.equal(10);
+            expect(device.getRaw(0x2000).readInt16LE()).to.equal(20);
+
+            device.setScaleArray(0x2001, 1, 10);
+            device.setRawArray(0x2001, 1, Buffer.from([3, 0]));
+
+            expect(device.getScaleArray(0x2001, 1)).to.equal(10);
+            expect(device.getValueArray(0x2001, 1)).to.equal(30);
+        });
+
+        it('should throw if the entry does not exist', function () {
+            expect(() => device.getValue(0x3000)).to.throw(EdsError, /0x3000/);
+            expect(() => device.setValue('Missing', 1)).to.throw(EdsError);
+            expect(() => device.getRaw(0x3000)).to.throw(EdsError);
+            expect(() => device.setRaw(0x3000, Buffer.alloc(1)))
+                .to.throw(EdsError);
+            expect(() => device.getValueArray(0x2001, 9)).to.throw(EdsError);
+            expect(() => device.setValueArray(0x2001, 9, 1)).to.throw(EdsError);
+            expect(() => device.getValueArray(0x2000, 1)).to.throw(EdsError);
+        });
+    });
+
+    describe('mapRemoteNode', function () {
+        let local;
+        let remote;
+
+        beforeEach(function () {
+            [local, remote] = createBus(0xB, 0xA);
+
+            remote.od.setEmcyCobId(0x8A);
+            remote.od.setHeartbeatProducerTime(5);
+            remote.od.addSdoServerParameter(local.id, 0x58A, 0x60A);
+            remote.od.setDeviceName('Remote device');
 
             const obj2000 = remote.od.addEntry(0x2000, {
-                parameterName: 'Test object',
+                parameterName: 'Byte',
                 dataType: DataType.UNSIGNED8,
             });
 
-            remote.od.addTransmitPdo({
-                cobId: 0x180,
-                dataObjects: [ obj2000 ]
+            remote.od.addEntry(0x2001, {
+                parameterName: 'Record',
+                objectType: ObjectType.RECORD,
             });
 
-            const local = new Device({ id: 0xB });
-            local.mapRemoteNode(remote);
+            remote.od.addSubEntry(0x2001, 1, {
+                parameterName: 'First',
+                dataType: DataType.UNSIGNED8,
+            });
 
-            expect(local.od.getEntry(0x2000)).to.exist;
+            const obj2001sub2 = remote.od.addSubEntry(0x2001, 2, {
+                parameterName: 'Second',
+                dataType: DataType.UNSIGNED16,
+            });
 
-            const rpdo = local.od.getReceivePdos();
-            expect(rpdo).to.be.an('array');
-            expect(rpdo[0]).to.exist;
-            expect(rpdo[0].cobId).to.equal(0x180);
+            remote.od.addTransmitPdo({
+                cobId: 0x18A,
+                dataObjects: [obj2000, obj2001sub2],
+            });
+        });
+
+        /**
+         * Start the two devices and enter NmtState.OPERATIONAL.
+         */
+        function startAll() {
+            for (const device of [local, remote]) {
+                device.start();
+                device.nmt.startNode();
+            }
+        }
+
+        it('should consume the heartbeat of the remote node', async function () {
+            local.mapRemoteNode({ id: remote.id, od: remote.od });
+
+            // The consumer time is longer than the producer time.
+            const [consumer] = local.od.getHeartbeatConsumers();
+            expect(consumer.deviceId).to.equal(remote.id);
+            expect(consumer.heartbeatTime).to.be.above(5);
+
+            const heartbeat = waitFor(local.nmt, 'heartbeat');
+            startAll();
+
+            expect((await heartbeat).deviceId).to.equal(remote.id);
+        });
+
+        it('should consume the emergencies of the remote node', async function () {
+            local.mapRemoteNode({ id: remote.id, od: remote.od });
+            startAll();
+
+            const emergency = waitFor(local.emcy, 'emergency');
+            remote.emcy.write(EmcyType.GENERIC_ERROR);
+
+            expect((await emergency).em.code).to.equal(EmcyType.GENERIC_ERROR);
+        });
+
+        it('should be an SDO client of the remote node', async function () {
+            local.mapRemoteNode({ id: remote.id, od: remote.od });
+            startAll();
+
+            const name = await local.sdo.upload({
+                serverId: remote.id,
+                index: 0x1008,
+                dataType: DataType.VISIBLE_STRING,
+            });
+
+            expect(name).to.equal('Remote device');
+        });
+
+        it('should receive the TPDOs of the remote node', async function () {
+            local.mapRemoteNode({ id: remote.id, od: remote.od });
+            startAll();
+
+            const received = waitFor(local.pdo, 'pdo');
+            remote.setValueArray(0x2001, 2, 0x1234);
+            remote.setValue(0x2000, 0x56);
+
+            const pdo = await received;
+            expect(pdo.cobId).to.equal(0x18A);
+            expect(pdo.dataObjects.map((obj) => obj.value))
+                .to.deep.equal([0x56, 0x1234]);
+
+            // The data objects are copies in the local object dictionary.
+            for (const obj of pdo.dataObjects) {
+                expect(local.od.getEntry(obj.index)).to.exist;
+                expect(obj.index).to.be.at.least(0x2000);
+            }
+        });
+
+        it('should put the PDO data objects at dataStart', function () {
+            local.mapRemoteNode({
+                id: remote.id,
+                od: remote.od,
+                dataStart: 0x4000,
+            });
+
+            const [rpdo] = local.od.getReceivePdos();
+            expect(rpdo.dataObjects.map((obj) => obj.key))
+                .to.deep.equal(['4000', '4001sub2']);
+
+            // The indexes below 0x2000 are not for application data.
+            expect(() => createDevice({ id: 0xC }).mapRemoteNode({
+                id: remote.id,
+                od: remote.od,
+                dataStart: 0x1FFF,
+            })).to.throw(RangeError);
+        });
+
+        it('should skip the parts that the arguments exclude', function () {
+            local.mapRemoteNode({
+                id: remote.id,
+                od: remote.od,
+                skipEmcy: true,
+                skipNmt: true,
+                skipSdo: true,
+                skipPdo: true,
+            });
+
+            expect(local.od.getEmcyConsumers()).to.be.empty;
+            expect(local.od.getHeartbeatConsumers()).to.be.empty;
+            expect(local.od.getSdoClientParameters()).to.be.empty;
+            expect(local.od.getReceivePdos()).to.be.empty;
+        });
+
+        it('should require the id of the remote node', function () {
+            expect(() => local.mapRemoteNode({ od: remote.od }))
+                .to.throw(ReferenceError);
+        });
+
+        it('should map more than one remote node', async function () {
+            const other = createDevice({ id: 0xC });
+            connect(other, local);
+
+            other.od.setHeartbeatProducerTime(5);
+            other.od.addTransmitPdo({
+                cobId: 0x18C,
+                dataObjects: [other.od.addEntry(0x2000, {
+                    parameterName: 'Byte',
+                    dataType: DataType.UNSIGNED8,
+                })],
+            });
+
+            local.mapRemoteNode({ id: remote.id, od: remote.od });
+            local.mapRemoteNode({ id: other.id, od: other.od });
+
+            expect(local.od.getHeartbeatConsumers().map((c) => c.deviceId))
+                .to.deep.equal([remote.id, other.id]);
+
+            startAll();
+            other.start();
+            other.nmt.startNode();
+
+            const received = waitFor(local.pdo, 'pdo');
+            other.setValue(0x2000, 3);
+
+            const pdo = await received;
+            expect(pdo.cobId).to.equal(0x18C);
+            expect(pdo.dataObjects[0].value).to.equal(3);
         });
     });
 });

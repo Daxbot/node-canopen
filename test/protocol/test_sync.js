@@ -1,116 +1,95 @@
-const chai = require('chai');
-const chaiAsPromised = require('chai-as-promised');
-const { Device, EdsError } = require('../../index');
-
-const expect = chai.expect;
-chai.use(chaiAsPromised);
+const { EdsError } = require('../../index');
+const {
+    expect, createBus, stopAll, waitFor, collect, sleep,
+} = require('../helpers');
 
 describe('Sync', function () {
-    it('should emit start once', function (done) {
-        const device = new Device({ id: 0xA});
+    let producer;
+    let consumer;
 
-        device.sync.on('start', () => done());
-        device.sync.start();
-        device.sync.start();
+    beforeEach(function () {
+        [producer, consumer] = createBus(0xA, 0xB);
+        producer.od.setSyncCobId(0x80);
+        producer.od.setSyncGenerationEnable(true);
+        consumer.od.setSyncCobId(0x80);
+
+        producer.start();
+        consumer.start();
     });
 
-    it('should emit stop once', function (done) {
-        const device = new Device({ id: 0xA});
-        device.sync.start();
+    afterEach(stopAll);
 
-        device.sync.on('stop', () => done());
-        device.sync.stop();
-        device.sync.stop();
+    /**
+     * Collect SYNC counter values from the consumer.
+     *
+     * @param {number} count - number of SYNC objects to wait for.
+     * @returns {Promise<Array>} the counter values.
+     */
+    function nextSyncs(count) {
+        const counters = [];
+        return waitFor(consumer.sync, 'sync', (counter) => {
+            counters.push(counter);
+            return counters.length === count;
+        }).then(() => counters);
+    }
+
+    it('should produce SYNC on the cycle period', async function () {
+        const syncs = nextSyncs(3);
+        producer.od.setSyncCyclePeriod(2000); // 2 ms
+
+        // There is no counter without 0x1019.
+        expect(await syncs).to.deep.equal([undefined, undefined, undefined]);
     });
 
-    it('should produce a sync object', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.od.setSyncCobId(0x80);
-        device.od.setSyncGenerationEnable(true);
-        device.od.setSyncCyclePeriod(1);
+    it('should count from 1 to the overflow value', async function () {
+        const syncs = nextSyncs(5);
+        producer.od.setSyncOverflow(3);
+        producer.od.setSyncCyclePeriod(2000);
 
-        device.sync.addListener('sync', () => {
-            device.sync.stop();
-            done();
-        });
-
-        device.sync.start();
+        expect(await syncs).to.deep.equal([1, 2, 3, 1, 2]);
     });
 
-    it('should increment the counter', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.od.setSyncCobId(0x80);
-        device.od.setSyncGenerationEnable(true);
-        device.od.setSyncCyclePeriod(1);
-        device.od.setSyncOverflow(100);
+    it('should produce SYNC on request', async function () {
+        const syncs = nextSyncs(2);
+        producer.sync.write();
+        producer.sync.write(7);
 
-        let lastCount = null;
-        device.sync.addListener('sync', (count) => {
-            if (lastCount && count > lastCount) {
-                device.sync.stop();
-                done();
-            }
-            lastCount = count;
-        });
-
-        device.sync.start();
+        expect(await syncs).to.deep.equal([undefined, 7]);
     });
 
-    it('should throw if generate is false', function () {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.od.setSyncCobId(0x80);
-        device.sync.start();
+    it('should not write if generation is not configured', function () {
+        // The consumer has the COB-ID, but does not generate SYNC.
+        expect(() => consumer.sync.write()).to.throw(EdsError);
 
-        return expect(() => device.sync.write()).to.throw(EdsError);
+        producer.od.removeEntry(0x1005);
+        expect(() => producer.sync.write()).to.throw(EdsError);
     });
 
-    it('should listen to ObjectDictionary#newEntry', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.sync.start();
+    it('should ignore SYNC on a different COB-ID', async function () {
+        consumer.od.setSyncCobId(0x81);
 
-        device.sync.once('sync', () => {
-            device.sync.stop();
-            done();
-        });
+        const syncs = collect(consumer.sync, 'sync', 20);
+        producer.sync.write();
 
-        device.od.setSyncCobId(0x80);
-        device.od.setSyncGenerationEnable(true);
-        device.od.setSyncCyclePeriod(1);
+        expect(await syncs).to.be.empty;
     });
 
-    it('should listen to ObjectDictionary#removeEntry', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.od.setSyncCobId(0x80);
-        device.od.setSyncGenerationEnable(true);
-        device.od.setSyncCyclePeriod(1);
-        device.sync.start();
+    it('should stop when the object dictionary disables it', async function () {
+        const stops = [
+            () => producer.od.setSyncGenerationEnable(false),
+            () => producer.od.removeEntry(0x1006),
+        ];
 
-        const timer = setTimeout(() => {
-            device.sync.stop();
-            done();
-        }, 20);
+        for (const stop of stops) {
+            producer.od.setSyncGenerationEnable(true);
+            producer.od.setSyncCyclePeriod(2000);
+            await nextSyncs(1);
 
-        device.sync.on('sync', () => {
-            device.od.removeEntry(0x1006);
-            timer.refresh();
-        });
-    });
+            stop();
 
-    it('should listen to DataObject#update', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.od.setSyncCobId(0x80);
-        device.od.setSyncGenerationEnable(true);
-        device.od.setSyncCyclePeriod(1);
-        device.sync.start();
-
-        const timer = setTimeout(() => {
-            device.sync.stop();
-            done();
-        }, 20);
-
-        device.sync.on('sync', () => {
-            device.od.setSyncGenerationEnable(false);
-            timer.refresh();
-        });
+            // Let a SYNC that is on the bus arrive.
+            await sleep(5);
+            expect(await collect(consumer.sync, 'sync', 30)).to.be.empty;
+        }
     });
 });

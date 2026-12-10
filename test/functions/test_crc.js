@@ -1,13 +1,9 @@
-const chai = require('chai');
-const chaiAsPromised = require('chai-as-promised');
 const { calculateCrc } = require('../../index');
-
-const expect = chai.expect;
-chai.use(chaiAsPromised);
+const { expect } = require('../helpers');
 
 describe('CRC', function () {
-    it('should calculate correct check value', function () {
-        const data = Buffer.from('123456789');
-        expect(calculateCrc(data)).to.equal(0x31C3);
+    it('should calculate the CRC-16/XMODEM check value', function () {
+        // The SDO block transfer uses this CRC (CiA 301).
+        expect(calculateCrc(Buffer.from('123456789'))).to.equal(0x31C3);
     });
 });

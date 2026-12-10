@@ -1,98 +1,63 @@
-const chai = require('chai');
-const chaiAsPromised = require('chai-as-promised');
-const { Device, DataType, EdsError, typeToRaw } = require('../../index');
-
-const expect = chai.expect;
-chai.use(chaiAsPromised);
+const { EdsError } = require('../../index');
+const {
+    expect, createBus, stopAll, waitFor, collect,
+} = require('../helpers');
 
 describe('Time', function () {
-    it('should emit start once', function (done) {
-        const device = new Device({ id: 0xA});
+    let producer;
+    let consumer;
 
-        device.time.on('start', () => done());
-        device.time.start();
-        device.time.start();
+    beforeEach(function () {
+        [producer, consumer] = createBus(0xA, 0xB);
+        producer.od.setTimeCobId(0x100);
+        producer.od.setTimeProducerEnable(true);
+        consumer.od.setTimeCobId(0x100);
+        consumer.od.setTimeConsumerEnable(true);
+
+        producer.start();
+        consumer.start();
     });
 
-    it('should emit stop once', function (done) {
-        const device = new Device({ id: 0xA});
-        device.time.start();
+    afterEach(stopAll);
 
-        device.time.on('stop', () => done());
-        device.time.stop();
-        device.time.stop();
+    it('should deliver a time stamp to the consumer', async function () {
+        const date = new Date('2024-02-29T12:34:56.789Z');
+
+        const received = waitFor(consumer.time, 'time');
+        producer.time.write(date);
+
+        expect(await received).to.deep.equal(date);
     });
 
-    it('should reference time from January 1, 1984', function () {
-        const date = new Date('1984-01-01');
-        const raw = typeToRaw(date, DataType.TIME_OF_DAY);
-        expect(raw.compare(Buffer.alloc(6))).to.be.equal(0);
+    it('should send the current time by default', async function () {
+        const before = Date.now();
+
+        const received = waitFor(consumer.time, 'time');
+        producer.time.write();
+
+        expect((await received).getTime())
+            .to.be.within(before, Date.now());
     });
 
-    it('should produce a time object', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.od.setTimeCobId(0x100);
-        device.od.setTimeProducerEnable(true);
-        device.od.setTimeConsumerEnable(true);
+    it('should not write if production is not configured', function () {
+        // The consumer has the COB-ID, but does not produce TIME.
+        expect(() => consumer.time.write()).to.throw(EdsError);
 
-        device.time.on('time', () => {
-            device.time.stop();
-            done();
-        });
-
-        device.time.start();
-        device.time.write();
+        producer.od.removeEntry(0x1012);
+        expect(() => producer.time.write()).to.throw(EdsError);
     });
 
-    it('should throw if produce is false', function () {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.od.setTimeCobId(0x100);
-        device.time.start();
+    it('should follow object dictionary changes while it runs', async function () {
+        consumer.od.setTimeConsumerEnable(false);
 
-        expect(() => device.time.write()).to.throw(EdsError);
-    });
+        const ignored = collect(consumer.time, 'time', 20);
+        producer.time.write();
+        expect(await ignored).to.be.empty;
 
-    it('should listen to ObjectDictionary#newEntry', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.time.start();
+        consumer.od.setTimeConsumerEnable(true);
 
-        device.time.on('time', () => {
-            device.time.stop();
-            done();
-        });
-
-        device.od.setTimeCobId(0x100);
-        device.od.setTimeProducerEnable(true);
-        device.od.setTimeConsumerEnable(true);
-        device.time.write();
-    });
-
-    it('should listen to ObjectDictionary#removeEntry', function () {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.od.setTimeCobId(0x100);
-        device.od.setTimeProducerEnable(true);
-        device.time.start();
-
-        device.od.removeEntry(0x1012);
-        expect(() => device.time.write()).to.throw(EdsError);
-    });
-
-    it('should listen to DataObject#update', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.od.setTimeCobId(0x100);
-        device.od.setTimeProducerEnable(false);
-        device.od.setTimeConsumerEnable(false);
-        device.time.start();
-
-        device.time.on('time', () => {
-            device.time.stop();
-            done();
-        });
-
-        expect(() => device.time.write()).to.throw(EdsError);
-
-        device.od.setTimeProducerEnable(true);
-        device.od.setTimeConsumerEnable(true);
-        device.time.write();
+        const received = waitFor(consumer.time, 'time');
+        producer.time.write();
+        await received;
     });
 });
