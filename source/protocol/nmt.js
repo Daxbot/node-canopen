@@ -147,8 +147,8 @@ class Nmt extends Protocol {
     async getNodeState(...args) {
         let deviceId, timeout;
         if(typeof args[0] === 'object') {
-            deviceId = args.deviceId;
-            timeout = args.timeout;
+            deviceId = args[0].deviceId;
+            timeout = args[0].timeout;
         }
         else {
             deviceId = args[0];
