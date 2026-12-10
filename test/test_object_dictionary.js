@@ -485,10 +485,56 @@ describe('ObjectDictionary', function () {
             od.setDeviceName('Current name');
             obj.value = 9;
 
+            // The application data is not in the communication area.
+            od.reset({ communication: true });
+            expect(obj.value).to.equal(9);
+            expect(od.getDeviceName()).to.equal('Default name');
+
+            od.reset();
+            expect(obj.value).to.equal(2);
+        });
+
+        it('should reset the sub-entries', function () {
+            od.addHeartbeatConsumer(0xA, 100, { saveDefault: true });
+            od.addTransmitPdo({
+                cobId: 0x18A,
+                inhibitTime: 10,
+                dataObjects: [obj],
+            }, { saveDefault: true });
+
+            // Change the values, for example from an SDO client.
+            od.getSubEntry(0x1016, 1).value = 0;
+            od.getSubEntry(0x1800, 1).value = 0x18B;
+            od.getSubEntry(0x1800, 3).value = 20;
+
+            od.reset({ communication: true });
+
+            expect(od.getHeartbeatConsumers()).to.deep.equal(
+                [{ deviceId: 0xA, heartbeatTime: 100 }]);
+            expect(od.getTransmitPdos()[0]).to.include({
+                cobId: 0x18A,
+                inhibitTime: 10,
+            });
+        });
+
+        it('should not reset a value that has no default', function () {
+            const noDefault = od.addEntry(0x2001, {
+                parameterName: 'No default',
+                dataType: DataType.UNSIGNED8,
+            });
+
+            noDefault.value = 5;
+            od.setHeartbeatProducerTime(500);
+            od.addEmcyConsumer(0x8A);
+            od.addSdoClientParameter(0xA, 0x60A, 0x58A);
+
             od.reset();
 
-            expect(obj.value).to.equal(2);
-            expect(od.getDeviceName()).to.equal('Default name');
+            expect(noDefault.value).to.equal(5);
+            expect(od.getHeartbeatProducerTime()).to.equal(500);
+            expect(od.getEmcyConsumers()).to.deep.equal([0x8A]);
+            expect(od.getSdoClientParameters()).to.deep.equal(
+                [{ deviceId: 0xA, cobIdTx: 0x60A, cobIdRx: 0x58A }]);
         });
     });
 

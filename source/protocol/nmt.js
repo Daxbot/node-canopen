@@ -541,7 +541,7 @@ class Nmt extends Protocol {
                 break;
             case NmtCommand.RESET_COMMUNICATION:
                 this.setState(NmtState.INITIALIZING);
-                this._emitReset(true);
+                this._emitReset(false);
                 break;
         }
     }
