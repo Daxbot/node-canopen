@@ -790,8 +790,19 @@ describe('ObjectDictionary', function () {
                     .to.deep.equal([0x18B]);
                 expect(od[count]).to.equal(1);
 
-                expect(events).to.deep.equal(
-                    [['add', 0x18A], ['add', 0x18B], ['remove', 0x18A]]);
+                // Remove by a reference from the list.
+                const [listed] = od[get]();
+                expect(listed.index).to.equal(index + 1);
+                expect(od[remove](listed).cobId).to.equal(0x18B);
+                expect(od[remove](listed)).to.equal(null);
+                expect(od[get]()).to.be.empty;
+
+                expect(events).to.deep.equal([
+                    ['add', 0x18A],
+                    ['add', 0x18B],
+                    ['remove', 0x18A],
+                    ['remove', 0x18B],
+                ]);
             });
 
             it(`should skip a ${direction} PDO that is not valid`, function () {
@@ -819,6 +830,25 @@ describe('ObjectDictionary', function () {
                 expect(od[remove](0x18B).cobId).to.equal(0x18B);
                 expect(od[remove](0x18C)).to.equal(null);
 
+                // Only the index can find a PDO that is not valid.
+                expect(od[remove](0x18A)).to.equal(null);
+                expect(od[remove](0x8000018A)).to.equal(null);
+                expect(od[remove]({ index: index + 0x1000 })).to.equal(null);
+                expect(od[remove]({ index })).to.deep.equal({ index });
+                expect(od.getEntry(index)).to.equal(undefined);
+                expect(od.getEntry(index + 0x200)).to.equal(undefined);
+                expect(od[remove]({ index })).to.equal(null);
+
+                // The index also removes a PDO with no mapping parameter.
+                od.addEntry(index, {
+                    parameterName: 'Broken PDO',
+                    objectType: ObjectType.RECORD,
+                });
+                expect(od[remove]({ index })).to.deep.equal({ index });
+                expect(od.getEntry(index)).to.equal(undefined);
+
+                // A PDO that is not valid was never announced, so its
+                // removal is not announced either.
                 expect(events).to.deep.equal(
                     [['add', 0x18B], ['remove', 0x18B]]);
             });
