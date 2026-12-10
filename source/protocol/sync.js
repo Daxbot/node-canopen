@@ -7,7 +7,6 @@
 const Protocol = require('./protocol');
 const { EdsError } = require('canopen-eds');
 const { ObjectDictionary } = require('../object_dictionary');
-const { deprecate } = require('util');
 
 /**
  * CANopen SYNC protocol handler.
@@ -29,86 +28,6 @@ class Sync extends Protocol {
         this._overflow = 0;
         this._cobId = null;
         this._generate = false;
-    }
-
-    /**
-     * Get object 0x1005 [bit 30] - Sync generation enable.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link ObjectDictionary#getSyncGenerationEnable} instead.
-     */
-    get generate() {
-        return this.od.getSyncGenerationEnable();
-    }
-
-    /**
-     * Set object 0x1005 [bit 30] - Sync generation enable.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link ObjectDictionary#setSyncGenerationEnable} instead.
-     */
-    set generate(enable) {
-        this.od.setSyncGenerationEnable(enable);
-    }
-
-    /**
-     * Get object 0x1005 - COB-ID SYNC.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#getSyncCobId} instead.
-     */
-    get cobId() {
-        return this.od.getSyncCobId();
-    }
-
-    /**
-     * Set object 0x1005 - COB-ID SYNC.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#setSyncCobId} instead.
-     */
-    set cobId(cobId) {
-        this.od.setSyncCobId(cobId);
-    }
-
-    /**
-     * Get object 0x1006 - Communication cycle period.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#getSyncCyclePeriod} instead.
-     */
-    get cyclePeriod() {
-        return this.od.getSyncCyclePeriod();
-    }
-
-    /**
-     * Set object 0x1006 - Communication cycle period.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#setSyncCyclePeriod} instead.
-     */
-    set cyclePeriod(period) {
-        this.od.setSyncCyclePeriod(period);
-    }
-
-    /**
-     * Get object 0x1019 - Synchronous counter overflow value.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#getSyncOverflow} instead.
-     */
-    get overflow() {
-        return this.od.getSyncOverflow();
-    }
-
-    /**
-     * Set object 0x1019 - Synchronous counter overflow value.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#setSyncOverflow} instead.
-     */
-    set overflow(overflow) {
-        this.od.setSyncOverflow(overflow);
     }
 
     /**
@@ -344,48 +263,5 @@ class Sync extends Protocol {
         this._overflow = 0;
     }
 }
-
-////////////////////////////////// Deprecated //////////////////////////////////
-
-/**
- * Initialize the device and audit the object dictionary.
- *
- * @deprecated Use {@link Sync#start} instead.
- * @function
- */
-Sync.prototype.init = deprecate(
-    function () {
-        const { ObjectType, DataType } = require('canopen-eds');
-
-        let obj1005 = this.od.getEntry(0x1005);
-        if(obj1005 === undefined) {
-            obj1005 = this.od.addEntry(0x1005, {
-                parameterName:  'COB-ID SYNC',
-                objectType:     ObjectType.VAR,
-                dataType:       DataType.UNSIGNED32,
-            });
-        }
-
-        let obj1006 = this.od.getEntry(0x1006);
-        if(obj1006 === undefined) {
-            obj1006 = this.od.addEntry(0x1006, {
-                parameterName:  'Communication cycle period',
-                objectType:     ObjectType.VAR,
-                dataType:       DataType.UNSIGNED32,
-            });
-        }
-
-        let obj1019 = this.od.getEntry(0x1019);
-        if(obj1019 === undefined) {
-            obj1019 = this.od.addEntry(0x1019, {
-                parameterName:  'Synchronous counter overflow value',
-                objectType:     ObjectType.VAR,
-                dataType:       DataType.UNSIGNED8,
-            });
-        }
-
-        this.start();
-    }, 'Sync.init() is deprecated. Use Sync.start() instead.');
-
 
 module.exports = exports = { Sync };

@@ -47,7 +47,24 @@ example `entry[1]`, still works.
 7. ObjectDictionary throws an EdsError if an entry of the source file is not
 valid. The error message starts with the index of the entry.
 
-8. Version 7 requires Node.js 14 or later.
+8. Version 7 removes all functions, accessors and events that version 6
+marked as deprecated. Before you update, run your code on version 6 and
+remove each call that prints a DeprecationWarning. The table shows some
+examples:
+
+  Removed in version 7                 | Use instead
+  ------------------------------------ | ----------------------------------------------
+  `device.init()`                      | `device.start()`
+  `device.on('pdo', ...)`, and the other Device events that `init()` enabled | `device.pdo.on('pdo', ...)`, and the events of the other protocol modules
+  `device.setTransmitFunction(send)`   | `device.on('message', send)`
+  `device.mapEds(args)`                | `device.mapRemoteNode(args)`
+  `device.dataObjects`, `od.dataObjects` | `od.entries()`, `od.values()`, `od.keys()`
+  `device.sync.cobId = 0x80`           | `device.od.setSyncCobId(0x80)`
+  `device.nmt.producerTime = 500`      | `device.od.setHeartbeatProducerTime(500)`
+  `device.sdo.addServer(0x8B)`         | `device.od.addSdoClientParameter(0x8B)`
+  `device.pdo.addTransmit(...)`        | `device.od.addTransmitPdo(...)`
+
+9. Version 7 requires Node.js 14 or later.
 
 ## Porting Guide (Version 5 -> 6)
 

@@ -715,22 +715,6 @@ class ObjectDictionary extends EventEmitter {
         this._loadModel(source);
     }
 
-    /**
-     * Constructs and returns the DataObjects keyed by decimal string. This
-     * is provided to support old tools. For new code use the iterator
-     * methods (keyed by hex string) instead.
-     *
-     * @type {object}
-     * @deprecated Use {@link ObjectDictionary#entries} instead.
-     */
-    get dataObjects() {
-        const entries = {};
-        for (const entry of this.values())
-            entries[entry.index] = entry;
-
-        return entries;
-    }
-
     [Symbol.iterator]() {
         return this.values();
     }

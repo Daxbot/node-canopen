@@ -7,7 +7,6 @@
 const Protocol = require('./protocol');
 const { EdsError } = require('canopen-eds');
 const { DataObject, ObjectDictionary } = require('../object_dictionary');
-const { deprecate } = require('util');
 
 /**
  * CANopen emergency error code classes.
@@ -303,86 +302,6 @@ class Emcy extends Protocol {
     }
 
     /**
-     * Get object 0x1001 - Error register.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#getErrorRegister} instead.
-     */
-    get register() {
-        return this.od.getErrorRegister();
-    }
-
-    /**
-     * Set object 0x1001 - Error register.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#setErrorRegister} instead.
-     */
-    set register(flags) {
-        this.od.setErrorRegister(flags);
-    }
-
-    /**
-     * Get object 0x1014 [bit 31] - EMCY valid.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link ObjectDictionary#getEmcyValid} instead.
-     */
-    get valid() {
-        return this.od.getEmcyValid();
-    }
-
-    /**
-     * Set object 0x1014 [bit 31] - EMCY valid.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link ObjectDictionary#setEmcyValid} instead.
-     */
-    set valid(valid) {
-        this.od.setEmcyValid(valid);
-    }
-
-    /**
-     * Get object 0x1014 - COB-ID EMCY.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#getEmcyCobId} instead.
-     */
-    get cobId() {
-        return this.od.getEmcyCobId();
-    }
-
-    /**
-     * Set object 0x1014 - COB-ID EMCY.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#setEmcyCobId} instead.
-     */
-    set cobId(value) {
-        this.od.setEmcyCobId(value);
-    }
-
-    /**
-     * Get object 0x1015 - Inhibit time EMCY.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#getEmcyInhibitTime} instead.
-     */
-    get inhibitTime() {
-        return this.od.getEmcyInhibitTime();
-    }
-
-    /**
-     * Set object 0x1015 - Inhibit time EMCY.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#setEmcyInhibitTime} instead.
-     */
-    set inhibitTime(value) {
-        this.od.setEmcyInhibitTime(value);
-    }
-
-    /**
      * Service: EMCY write.
      *
      * @param {object} args - arguments.
@@ -643,57 +562,5 @@ class Emcy extends Protocol {
         this.consumers = [];
     }
 }
-
-////////////////////////////////// Deprecated //////////////////////////////////
-
-/**
- * Initialize the device and audit the object dictionary.
- *
- * @deprecated Use {@link Emcy#start} instead.
- * @function
- */
-Emcy.prototype.init = deprecate(
-    function() {
-        const { ObjectType, DataType } = require('canopen-eds');
-
-        this.register = 0;
-
-        let obj1014 = this.od.getEntry(0x1014);
-        if(obj1014 === undefined) {
-            obj1014 = this.od.addEntry(0x1014, {
-                parameterName:  'COB-ID EMCY',
-                objectType:     ObjectType.VAR,
-                dataType:       DataType.UNSIGNED32,
-            });
-        }
-
-        let obj1015 = this.od.getEntry(0x1015);
-        if(obj1015 === undefined) {
-            obj1015 = this.od.addEntry(0x1015, {
-                parameterName:  'Inhibit time EMCY',
-                objectType:     ObjectType.VAR,
-                dataType:       DataType.UNSIGNED16,
-            });
-        }
-
-        if((this.cobId & 0xF) == 0)
-            this.cobId |= this.deviceId;
-
-        this.od.addEmcyConsumer(this.cobId);
-
-        this.start();
-    }, 'Emcy.init() is deprecated. Use Emcy.start() instead.');
-
-/**
- * Configures the number of sub-entries for 0x1003 (Pre-defined error field).
- *
- * @param {number} length - how many historical error events should be kept.
- * @deprecated Use {@link ObjectDictionary#setHistoryLength} instead.
- * @function
- */
-Emcy.prototype.setHistoryLength = deprecate(
-    function (length) {
-        this.od.setErrorHistoryLength(length);
-    }, 'Emcy.setHistoryLength is deprecated. Use ObjectDictionary.setHistoryLength() instead.');
 
 module.exports = exports = { EmcyType, EmcyCode, EmcyMessage, Emcy };

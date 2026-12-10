@@ -177,10 +177,7 @@ describe('Lss', function () {
 
             const identity = await device.lss.fastscan({ timeout: 2 });
             expect(device.lss.mode).to.equal(LssMode.CONFIGURATION);
-            expect(device.lss.vendorId).to.equal(identity.vendorId);
-            expect(device.lss.productCode).to.equal(identity.productCode);
-            expect(device.lss.revisionNumber).to.equal(identity.revisionNumber);
-            expect(device.lss.serialNumber).to.equal(identity.serialNumber);
+            expect(identity).to.deep.equal(device.od.getIdentity());
         });
     });
 });
