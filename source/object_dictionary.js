@@ -638,17 +638,17 @@ class DataObject extends EventEmitter {
      * @private
      */
     _emitUpdate(obj) {
-        if (this.parent) {
-            this.parent._emitUpdate(this);
-        }
-        else {
-            /**
-             * The DataObject value was changed.
-             *
-             * @event DataObject#update
-             */
-            this.emit('update', obj || this);
-        }
+        /**
+         * The DataObject value was changed. A change to a sub-entry emits
+         * on the sub-entry and on its parent.
+         *
+         * @event DataObject#update
+         * @type {DataObject}
+         */
+        this.emit('update', obj || this);
+
+        if (this.parent)
+            this.parent._emitUpdate(obj || this);
     }
 }
 

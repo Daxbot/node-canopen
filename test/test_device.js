@@ -298,7 +298,10 @@ describe('Device', function () {
             local.mapRemoteNode({ id: remote.id, od: remote.od });
             startAll();
 
-            const received = waitFor(local.pdo, 'pdo');
+            // Each change sends a PDO. Wait for the one with both values.
+            const received = waitFor(local.pdo, 'pdo',
+                (pdo) => pdo.dataObjects[0].value === 0x56);
+
             remote.setValueArray(0x2001, 2, 0x1234);
             remote.setValue(0x2000, 0x56);
 

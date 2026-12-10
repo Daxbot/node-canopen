@@ -386,7 +386,7 @@ describe('ObjectDictionary', function () {
             expect(updates).to.deep.equal([3, 4]);
         });
 
-        it('should emit update on the parent of a sub-entry', function () {
+        it('should emit update on a sub-entry and on its parent', function () {
             const parent = od.addEntry(0x2001, {
                 parameterName: 'ARRAY',
                 objectType: ObjectType.ARRAY,
@@ -398,10 +398,12 @@ describe('ObjectDictionary', function () {
             });
 
             const updates = [];
-            parent.on('update', (updated) => updates.push(updated));
+            sub.on('update', (updated) => updates.push(['sub', updated]));
+            parent.on('update', (updated) => updates.push(['parent', updated]));
 
             sub.value = 1;
-            expect(updates).to.deep.equal([sub]);
+            expect(updates).to.have.deep.members(
+                [['sub', sub], ['parent', sub]]);
         });
 
         it('should scale numeric values', function () {
