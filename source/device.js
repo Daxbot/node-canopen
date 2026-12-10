@@ -587,13 +587,14 @@ class Device extends EventEmitter {
     /**
      * Reset the Device.
      *
-     * @param {boolean} [resetOd] - if true, then perform an ObjectDictionary reset.
+     * @param {boolean} [resetNode] - if true, then reset the complete
+     * ObjectDictionary. If false, then reset only the communication profile
+     * area.
      * @listens Nmt#reset
      * @private
      */
-    _reset(resetOd = false) {
-        if (resetOd)
-            this.od.reset();
+    _reset(resetNode = false) {
+        this.od.reset({ communication: !resetNode });
 
         setImmediate(() => {
             // Stop all modules

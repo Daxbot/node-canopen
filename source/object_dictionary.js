@@ -896,12 +896,21 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Reset objects to their default values.
      *
+     * @param {object} [options] - optional arguments.
+     * @param {boolean} [options.communication] - reset only the
+     * communication profile area [0x1000-0x1FFF].
      * @since 6.0.0
      */
-    reset() {
+    reset(options = {}) {
         for (const entry of this.values()) {
-            if (entry.objectType === ObjectType.VAR)
-                entry.value = entry.defaultValue;
+            if (entry.objectType !== ObjectType.VAR)
+                continue;
+
+            if (options.communication
+                && (entry.index < 0x1000 || entry.index > 0x1FFF))
+                continue;
+
+            entry.value = entry.defaultValue;
         }
     }
 

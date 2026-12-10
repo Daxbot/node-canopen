@@ -104,22 +104,43 @@ describe('Device', function () {
             expect(running(device)).to.be.empty;
         });
 
-        it('should restore the default values on a node reset', async function () {
-            const device = createDevice({ id: 0xA });
+        it('should restore the default values on a reset', async function () {
+            const [master, device] = createBus(0x1, 0xA);
+            device.od.setDeviceName('Default name', { saveDefault: true });
             device.od.addEntry(0x2000, {
                 parameterName: 'Value',
                 dataType: DataType.UNSIGNED8,
                 defaultValue: 7,
             });
 
+            master.start();
             device.start();
-            device.nmt.startNode();
-            device.setValue(0x2000, 9);
 
-            device.nmt.resetNode();
-            await waitFor(device.nmt, 'changeState',
-                (state) => state === NmtState.PRE_OPERATIONAL);
+            /**
+             * Change the values, send a reset command from the master, and
+             * wait until the device runs again.
+             *
+             * @param {string} command - name of the Nmt method.
+             */
+            async function reset(command) {
+                device.nmt.startNode();
+                device.od.setDeviceName('Current name');
+                device.setValue(0x2000, 9);
 
+                const restarted = waitFor(device.nmt, 'changeState',
+                    (state) => state === NmtState.PRE_OPERATIONAL);
+
+                master.nmt[command](device.id);
+                await restarted;
+            }
+
+            // A communication reset keeps the application data.
+            await reset('resetCommunication');
+            expect(device.od.getDeviceName()).to.equal('Default name');
+            expect(device.getValue(0x2000)).to.equal(9);
+
+            await reset('resetNode');
+            expect(device.od.getDeviceName()).to.equal('Default name');
             expect(device.getValue(0x2000)).to.equal(7);
         });
 

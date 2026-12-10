@@ -426,10 +426,13 @@ describe('ObjectDictionary', function () {
             od.setDeviceName('Current name');
             obj.value = 9;
 
-            od.reset();
-
-            expect(obj.value).to.equal(2);
+            // The application data is not in the communication area.
+            od.reset({ communication: true });
+            expect(obj.value).to.equal(9);
             expect(od.getDeviceName()).to.equal('Default name');
+
+            od.reset();
+            expect(obj.value).to.equal(2);
         });
     });
 
