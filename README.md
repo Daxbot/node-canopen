@@ -5,6 +5,50 @@ can be found on the [CiA site](http://www.can-cia.org/)
 
 This library allows the manipulation of CANopen devices as defined in CiA 301.
 
+## Porting Guide (Version 6 -> 7)
+
+When you update from version 6 to version 7, make these changes:
+
+1. The Eds class moved to the
+[canopen-eds](https://www.npmjs.com/package/canopen-eds) package. This
+library now uses the ObjectDictionary class for the entries of a device. The
+methods that get and set entries, for example `setHeartbeatProducerTime()`,
+did not change.
+
+2. Device takes `args.od` instead of `args.eds`, and has `device.od` instead
+of `device.eds`. The protocol modules also have `od` instead of `eds`. There
+is no alias for the old names. If you give `args.eds`, Device throws a
+TypeError.
+
+  Old code                                   | New code
+  ------------------------------------------ | -------------------------------------------------------
+  `new Device({ eds: 'device.eds' })`        | `new Device({ od: 'device.eds' })`
+  `device.eds.setEmcyCobId(0x8A)`            | `device.od.setEmcyCobId(0x8A)`
+  `Eds.fromFile('device.eds')`               | `ObjectDictionary.fromFile('device.eds')`
+  `eds.save('device.eds')`                   | `fs.writeFileSync('device.eds', serializeEds(od.toModel()))`
+  `eds.vendorName`                           | `od.deviceInfo.vendorName`
+
+3. ObjectDictionary.fromFile() reads EDS files and XDD files, and also the
+DCF and XDC files that configure a device. It selects the format from the
+file extension. For an extension that it does not know, it reads a file that
+starts with "<" as XDD, and other files as EDS.
+
+4. ObjectDictionary keeps the file info and device info of the source file as
+the plain objects `od.fileInfo` and `od.deviceInfo`. To change them with
+setters, change a canopen-eds Eds, then make an ObjectDictionary from it.
+
+5. ObjectDictionary.toModel() gives the default value of each entry, not its
+current value. This is the same as Eds.save() in version 6. To change a
+default value, give the `saveDefault` option to a setter.
+
+6. Use DataObject.at(subIndex) to get a sub-entry. Bracket notation, for
+example `entry[1]`, still works.
+
+7. ObjectDictionary throws an EdsError if an entry of the source file is not
+valid. The error message starts with the index of the entry.
+
+8. Version 7 requires Node.js 14 or later.
+
 ## Porting Guide (Version 5 -> 6)
 
 When updating from version 5 to version 6 be aware of the following changes:
@@ -54,7 +98,7 @@ Examples for each protocol are also available in the `examples` folder.
 ## Device
 The Device class represents a CANopen device and provides context for the
 protocol objects as well as access methods for the manufacturer data fields.
-It contains the Eds and protocol objects.
+It contains the ObjectDictionary and protocol objects.
 
  OD Entry | Description                   | Supported
  -------- | ----------------------------- | ------------------------
@@ -66,15 +110,20 @@ It contains the Eds and protocol objects.
   0x1010  | Store parameters              | :x:
   0x1011  | Restore default parameters    | :x:
 
-## Eds
-The Eds class represents a CANopen electronic datasheet file and can be used to
-load and save the eds file format as defined in CiA 306. Device configuration
-files (DCF) are not currently supported.
+## ObjectDictionary
+The ObjectDictionary class holds the entries of a CANopen device. It can load
+an electronic data sheet (EDS) file as defined in CiA 306, or an XML device
+description (XDD) file as defined in CiA 311. To write a file, give the output
+of ObjectDictionary.toModel() to serializeEds() from
+[canopen-eds](https://www.npmjs.com/package/canopen-eds) or to serializeXdd()
+from [canopen-xdd](https://www.npmjs.com/package/canopen-xdd). Device
+configuration files (DCF) are not currently supported.
 
-Eds provides setters for many of the communication profile objects
-that are defined in CiA 301. Most of the protocol objects require one or more
-entries in the Eds before they can function. Typically the user will want to
-create or set those entries before calling [Device.start()][1].
+ObjectDictionary provides setters for many of the communication profile
+objects that are defined in CiA 301. Most of the protocol objects require one
+or more entries in the ObjectDictionary before they can function. Typically
+the user will want to create or set those entries before calling
+[Device.start()][1].
 
 [1]: https://daxbot.github.io/node-canopen/Device.html#start
 

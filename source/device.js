@@ -5,6 +5,7 @@
  */
 
 const EventEmitter = require('events');
+const { EdsError } = require('canopen-eds');
 const { deprecate } = require('util');
 
 const { Emcy } = require('./protocol/emcy');
@@ -15,7 +16,7 @@ const { SdoClient } = require('./protocol/sdo_client');
 const { SdoServer } = require('./protocol/sdo_server');
 const { Sync } = require('./protocol/sync');
 const { Time } = require('./protocol/time');
-const { Eds, EdsError } = require('./eds');
+const { ObjectDictionary } = require('./object_dictionary');
 
 /**
  * A CANopen device.
@@ -23,7 +24,8 @@ const { Eds, EdsError } = require('./eds');
  * This class represents a single addressable device (or node) on the bus.
  *
  * @param {object} args - arguments.
- * @param {Eds} args.eds - the device's electronic data sheet.
+ * @param {ObjectDictionary | string} [args.od] - the object dictionary, or
+ *   the path to an EDS or XDD file.
  * @param {number} [args.id] - device identifier [1-127].
  * @param {boolean} [args.loopback] - enable loopback mode.
  * @param {boolean} [args.enableLss] - enable layer setting services.
@@ -34,23 +36,23 @@ class Device extends EventEmitter {
         this._stateListener = null;
         this._resetListener = null;
 
-        if (typeof args.eds === 'string')
-            this.eds = Eds.fromFile(args.eds);
-        else
-            this.eds = args.eds || new Eds();
+        if (args.eds !== undefined)
+            throw new TypeError('args.eds was renamed to args.od in version 7');
 
-        if (!Eds.isEds(this.eds))
-            throw new EdsError('bad Eds');
+        if (typeof args.od === 'string')
+            this.od = ObjectDictionary.fromFile(args.od);
+        else
+            this.od = args.od || new ObjectDictionary();
 
         this.protocol = {
-            emcy: new Emcy(this.eds),
-            lss: new Lss(this.eds),
-            nmt: new Nmt(this.eds),
-            pdo: new Pdo(this.eds),
-            sdoClient: new SdoClient(this.eds),
-            sdoServer: new SdoServer(this.eds),
-            sync: new Sync(this.eds),
-            time: new Time(this.eds),
+            emcy: new Emcy(this.od),
+            lss: new Lss(this.od),
+            nmt: new Nmt(this.od),
+            pdo: new Pdo(this.od),
+            sdoClient: new SdoClient(this.od),
+            sdoServer: new SdoServer(this.od),
+            sync: new Sync(this.od),
+            time: new Time(this.od),
         };
 
         for (const obj of Object.values(this.protocol))
@@ -73,7 +75,7 @@ class Device extends EventEmitter {
         }
 
         if (args.enableLss === undefined)
-            args.enableLss = this.eds.lssSupported;
+            args.enableLss = this.od.lssSupported;
 
         if (args.enableLss) {
             this.lss.addListener('changeDeviceId', (id) => this.id = id);
@@ -82,13 +84,13 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Accessor for version 5 Eds DataObjects. Do not use.
+     * Accessor for version 5 ObjectDictionary DataObjects. Do not use.
      *
      * @type {object}
-     * @deprecated Use {@link Eds#entries} instead.
+     * @deprecated Use {@link ObjectDictionary#entries} instead.
      */
     get dataObjects() {
-        return this.eds.dataObjects;
+        return this.od.dataObjects;
     }
 
     /**
@@ -219,7 +221,7 @@ class Device extends EventEmitter {
             throw new Error('id must be set');
 
         if (!this._resetListener) {
-            this._resetListener = (resetEds) => this._reset(resetEds);
+            this._resetListener = (resetOd) => this._reset(resetOd);
             this.nmt.addListener('reset', this._resetListener);
         }
 
@@ -251,18 +253,19 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Map a remote node's EDS file on to this Device.
+     * Map a remote node's object dictionary on to this Device.
      *
      * This method provides an easy way to set up communication with another
-     * device. Most EDS transmit/producer entries will be mapped to their local
-     * receive/consumer analogues. Note that this method will heavily modify
-     * the Device's internal EDS file.
+     * device. Most remote transmit/producer entries will be mapped to their
+     * local receive/consumer analogues. Note that this method will heavily
+     * modify the Device's object dictionary.
      *
-     * This may be called multiple times to map more than one EDS.
+     * This may be called multiple times to map more than one remote node.
      *
      * @param {object} args - method arguments.
      * @param {number} args.id - the remote node's CAN identifier.
-     * @param {Eds | string} args.eds - the server's EDS.
+     * @param {ObjectDictionary | string} args.od - the remote node's object
+     * dictionary, or the path to its EDS or XDD file.
      * @param {number} [args.dataStart] - start index for SDO entries.
      * @param {boolean} [args.skipEmcy] - Skip EMCY producer -> consumer.
      * @param {boolean} [args.skipNmt] - Skip NMT producer -> consumer.
@@ -271,30 +274,30 @@ class Device extends EventEmitter {
      * @since 6.0.0
      */
     mapRemoteNode(args = {}) {
-        let eds = args.eds;
-        if (typeof eds === 'string')
-            eds = Eds.fromFile(eds);
+        let remote = args.od;
+        if (typeof remote === 'string')
+            remote = ObjectDictionary.fromFile(remote);
 
         if (!args.skipEmcy) {
             // Map EMCY producer -> consumer
-            const cobId = eds.getEmcyCobId();
+            const cobId = remote.getEmcyCobId();
             if (cobId)
-                this.eds.addEmcyConsumer(cobId);
+                this.od.addEmcyConsumer(cobId);
         }
 
         if (!args.skipNmt) {
             // Map heartbeat producer -> consumer
-            const ms = eds.getHeartbeatProducerTime();
+            const ms = remote.getHeartbeatProducerTime();
             if (ms) {
                 if (!args.id)
                     throw new ReferenceError('id required to map NMT');
 
-                this.eds.addHeartbeatConsumer(args.id, ms * 2);
+                this.od.addHeartbeatConsumer(args.id, ms * 2);
             }
         }
 
         if (!args.skipSdo) {
-            for (const client of eds.getSdoServerParameters()) {
+            for (const client of remote.getSdoServerParameters()) {
 
                 const clientId = client.deviceId;
                 if (clientId > 0 && clientId !== this.id)
@@ -306,7 +309,7 @@ class Device extends EventEmitter {
                 const cobIdTx = client.cobIdRx; // client -> server
                 const cobIdRx = client.cobIdTx; // server -> client
 
-                this.eds.addSdoClientParameter(args.id, cobIdTx, cobIdRx);
+                this.od.addSdoClientParameter(args.id, cobIdTx, cobIdRx);
             }
         }
 
@@ -316,12 +319,12 @@ class Device extends EventEmitter {
                 throw new RangeError('dataStart must be >= 0x2000');
 
             const mapped = [];
-            for (const pdo of eds.getTransmitPdos()) {
+            for (const pdo of remote.getTransmitPdos()) {
 
                 const dataObjects = [];
                 for (let obj of pdo.dataObjects) {
                     // Find the next open SDO index
-                    while (this.eds.getEntry(dataIndex) !== undefined) {
+                    while (this.od.getEntry(dataIndex) !== undefined) {
                         if (dataIndex >= 0xFFFF)
                             throw new RangeError('dataIndex must be <= 0xFFFF');
 
@@ -331,42 +334,48 @@ class Device extends EventEmitter {
                     // If this is a subObject, then get the parent instead
                     const subIndex = obj.subIndex;
                     if (subIndex !== null)
-                        obj = eds.getEntry(obj.index);
+                        obj = remote.getEntry(obj.index);
 
                     if (!mapped[obj.index]) {
                         mapped[obj.index] = dataIndex;
 
-                        // Add data object to device EDS
-                        this.eds.addEntry(dataIndex, obj);
-                        for (let j = 1; j < obj.subNumber; ++j)
-                            this.eds.addSubEntry(dataIndex, j, obj[j]);
+                        // Add the data object to this object dictionary
+                        this.od.addEntry(dataIndex, obj);
+                        if (obj.subNumber) {
+                            const maxSubIndex = obj.at(0).value;
+                            for (let j = 1; j <= maxSubIndex; ++j) {
+                                const sub = obj.at(j);
+                                if (sub !== undefined)
+                                    this.od.addSubEntry(dataIndex, j, sub);
+                            }
+                        }
                     }
 
                     // Prepare to map the new data object
                     if (subIndex) {
                         dataObjects.push(
-                            this.eds.getSubEntry(mapped[obj.index], subIndex));
+                            this.od.getSubEntry(mapped[obj.index], subIndex));
                     }
                     else {
                         dataObjects.push(
-                            this.eds.getEntry(mapped[obj.index]));
+                            this.od.getEntry(mapped[obj.index]));
                     }
                 }
 
                 pdo.dataObjects = dataObjects;
-                this.eds.addReceivePdo(pdo);
+                this.od.addReceivePdo(pdo);
             }
         }
     }
 
     /**
-     * Get the value of an EDS entry.
+     * Get the value of an object dictionary entry.
      *
      * @param {number | string} index - index or name of the entry.
      * @returns {number | bigint | string | Date} entry value.
      */
     getValue(index) {
-        const entry = this.eds.getEntry(index);
+        const entry = this.od.getEntry(index);
         if (!entry) {
             if (typeof index === 'number')
                 index = '0x' + index.toString(16);
@@ -378,14 +387,14 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Get the value of an EDS sub-entry.
+     * Get the value of an object dictionary sub-entry.
      *
      * @param {number | string} index - index or name of the entry.
      * @param {number} subIndex - sub-object index.
      * @returns {number | bigint | string | Date} entry value.
      */
     getValueArray(index, subIndex) {
-        const entry = this.eds.getSubEntry(index, subIndex);
+        const entry = this.od.getSubEntry(index, subIndex);
         if (!entry) {
             if (typeof index === 'number')
                 index = '0x' + index.toString(16);
@@ -397,13 +406,13 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Get the raw value of an EDS entry.
+     * Get the raw value of an object dictionary entry.
      *
      * @param {number | string} index - index or name of the entry.
      * @returns {Buffer} entry data.
      */
     getRaw(index) {
-        const entry = this.eds.getEntry(index);
+        const entry = this.od.getEntry(index);
         if (!entry) {
             if (typeof index === 'number')
                 index = '0x' + index.toString(16);
@@ -415,14 +424,14 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Get the raw value of an EDS sub-entry.
+     * Get the raw value of an object dictionary sub-entry.
      *
      * @param {number | string} index - index or name of the entry.
      * @param {number} subIndex - sub-object index.
      * @returns {Buffer} entry data.
      */
     getRawArray(index, subIndex) {
-        const entry = this.eds.getSubEntry(index, subIndex);
+        const entry = this.od.getSubEntry(index, subIndex);
         if (!entry) {
             if (typeof index === 'number')
                 index = '0x' + index.toString(16);
@@ -434,13 +443,13 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Get the scale factor of an EDS entry.
+     * Get the scale factor of an object dictionary entry.
      *
      * @param {number | string} index - index or name of the entry.
      * @returns {number | bigint | string | Date} entry value.
      */
     getScale(index) {
-        const entry = this.eds.getEntry(index);
+        const entry = this.od.getEntry(index);
         if (!entry) {
             if (typeof index === 'number')
                 index = '0x' + index.toString(16);
@@ -452,14 +461,14 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Get the scale factor of an EDS sub-entry.
+     * Get the scale factor of an object dictionary sub-entry.
      *
      * @param {number | string} index - index or name of the entry.
      * @param {number} subIndex - sub-object index.
      * @returns {number | bigint | string | Date} entry value.
      */
     getScaleArray(index, subIndex) {
-        const entry = this.eds.getSubEntry(index, subIndex);
+        const entry = this.od.getSubEntry(index, subIndex);
         if (!entry) {
             if (typeof index === 'number')
                 index = '0x' + index.toString(16);
@@ -471,13 +480,13 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Set the value of an EDS entry.
+     * Set the value of an object dictionary entry.
      *
      * @param {number | string} index - index or name of the entry.
      * @param {number | bigint | string | Date} value - value to set.
      */
     setValue(index, value) {
-        const entry = this.eds.getEntry(index);
+        const entry = this.od.getEntry(index);
         if (!entry) {
             if (typeof index === 'number')
                 index = '0x' + index.toString(16);
@@ -489,14 +498,14 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Set the value of an EDS sub-entry.
+     * Set the value of an object dictionary sub-entry.
      *
      * @param {number | string} index - index or name of the entry.
      * @param {number} subIndex - array sub-index to set;
      * @param {number | bigint | string | Date} value - value to set.
      */
     setValueArray(index, subIndex, value) {
-        const entry = this.eds.getSubEntry(index, subIndex);
+        const entry = this.od.getSubEntry(index, subIndex);
         if (!entry) {
             if (typeof index === 'number')
                 index = '0x' + index.toString(16);
@@ -508,13 +517,13 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Set the raw value of an EDS entry.
+     * Set the raw value of an object dictionary entry.
      *
      * @param {number | string} index - index or name of the entry.
      * @param {Buffer} raw - raw Buffer to set.
      */
     setRaw(index, raw) {
-        const entry = this.eds.getEntry(index);
+        const entry = this.od.getEntry(index);
         if (!entry) {
             if (typeof index === 'number')
                 index = '0x' + index.toString(16);
@@ -526,14 +535,14 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Set the raw value of an EDS sub-entry.
+     * Set the raw value of an object dictionary sub-entry.
      *
      * @param {number | string} index - index or name of the entry.
      * @param {number} subIndex - sub-object index.
      * @param {Buffer} raw - raw Buffer to set.
      */
     setRawArray(index, subIndex, raw) {
-        const entry = this.eds.getSubEntry(index, subIndex);
+        const entry = this.od.getSubEntry(index, subIndex);
         if (!entry) {
             if (typeof index === 'number')
                 index = '0x' + index.toString(16);
@@ -545,14 +554,14 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Set the scale factor of an EDS entry.
+     * Set the scale factor of an object dictionary entry.
      *
      * @param {number | string} index - index or name of the entry.
      * @param {number} scaleFactor - value to set.
      * @since 6.0.0
      */
     setScale(index, scaleFactor) {
-        const entry = this.eds.getEntry(index);
+        const entry = this.od.getEntry(index);
         if (!entry) {
             if (typeof index === 'number')
                 index = '0x' + index.toString(16);
@@ -564,7 +573,7 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Set the scale factor of an EDS sub-entry.
+     * Set the scale factor of an object dictionary sub-entry.
      *
      * @param {number | string} index - index or name of the entry.
      * @param {number} subIndex - array sub-index to set;
@@ -572,7 +581,7 @@ class Device extends EventEmitter {
      * @since 6.0.0
      */
     setScaleArray(index, subIndex, scaleFactor) {
-        const entry = this.eds.getSubEntry(index, subIndex);
+        const entry = this.od.getSubEntry(index, subIndex);
         if (!entry) {
             if (typeof index === 'number')
                 index = '0x' + index.toString(16);
@@ -586,13 +595,13 @@ class Device extends EventEmitter {
     /**
      * Reset the Device.
      *
-     * @param {boolean} [resetEds] - if true, then perform an Eds reset.
+     * @param {boolean} [resetOd] - if true, then perform an ObjectDictionary reset.
      * @listens Nmt#reset
      * @private
      */
-    _reset(resetEds = false) {
-        if (resetEds)
-            this.eds.reset();
+    _reset(resetOd = false) {
+        if (resetOd)
+            this.od.reset();
 
         setImmediate(() => {
             // Stop all modules
@@ -833,6 +842,9 @@ Device.prototype.mapEds = deprecate(
     function (args) {
         if (args.serverId !== undefined)
             args.id = args.serverId;
+
+        if (args.eds !== undefined)
+            args.od = args.eds;
 
         this.mapRemoteNode(args);
     }, 'Device.mapEds() is deprecated. Use Device.mapRemoteNode() instead.');

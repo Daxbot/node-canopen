@@ -29,8 +29,8 @@ describe('Examples', function () {
         });
     });
 
-    it('should run eds', function () {
-        return examples.edsCreation(true);
+    it('should run od', function () {
+        return examples.odCreation(true);
     });
 
     it('should run emcy', function () {
