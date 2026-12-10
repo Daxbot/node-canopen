@@ -340,6 +340,12 @@ class SdoServer extends Protocol {
             return;
         }
 
+        if (!Buffer.isBuffer(entry.raw)) {
+            // For example a DOMAIN that was never written
+            this._abortTransfer(client, SdoCode.NO_DATA);
+            return;
+        }
+
         const sendBuffer = Buffer.alloc(8);
         if (entry.size <= 4) {
             // Expedited client
@@ -553,6 +559,12 @@ class SdoServer extends Protocol {
 
         if (entry.accessType == AccessType.WRITE_ONLY) {
             this._abortTransfer(client, SdoCode.WRITE_ONLY);
+            return;
+        }
+
+        if (!Buffer.isBuffer(entry.raw)) {
+            // For example a DOMAIN that was never written
+            this._abortTransfer(client, SdoCode.NO_DATA);
             return;
         }
 
