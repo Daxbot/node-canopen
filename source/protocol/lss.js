@@ -832,19 +832,19 @@ class Lss extends Protocol {
                     return;
 
                 case LssCommand.INQUIRE_VENDOR_ID:
-                    this._sendLssResponse(cs, this.identity.vendorId);
+                    this._sendLssIdentity(cs, this.identity.vendorId);
                     return;
 
                 case LssCommand.INQUIRE_PRODUCT_CODE:
-                    this._sendLssResponse(cs, this.identity.productCode);
+                    this._sendLssIdentity(cs, this.identity.productCode);
                     return;
 
                 case LssCommand.INQUIRE_REVISION_NUMBER:
-                    this._sendLssResponse(cs, this.identity.revisionNumber);
+                    this._sendLssIdentity(cs, this.identity.revisionNumber);
                     return;
 
                 case LssCommand.INQUIRE_SERIAL_NUMBER:
-                    this._sendLssResponse(cs, this.identity.serialNumber);
+                    this._sendLssIdentity(cs, this.identity.serialNumber);
                     return;
             }
         }
@@ -940,6 +940,20 @@ class Lss extends Protocol {
             data.copy(sendBuffer, 1);
 
         this.send(0x7e5, sendBuffer);
+    }
+
+    /**
+     * Send an LSS inquire identity response object.
+     *
+     * @param {LssCommand} command - LSS command specifier.
+     * @param {number} value - 32-bit part of the identity.
+     * @private
+     */
+    _sendLssIdentity(command, value) {
+        const sendBuffer = Buffer.alloc(8);
+        sendBuffer[0] = command;
+        sendBuffer.writeUInt32LE(value, 1);
+        this.send(0x7e4, sendBuffer);
     }
 
     /**
