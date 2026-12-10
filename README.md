@@ -5,6 +5,21 @@ can be found on the [CiA site](http://www.can-cia.org/)
 
 This library allows the manipulation of CANopen devices as defined in CiA 301.
 
+## AI-Assisted Code
+
+Version 6 and earlier contain only code that a person wrote. The `6.x` branch
+keeps that code, and a person writes each fix that goes into it.
+
+Version 7 and later can contain code that a person wrote with help from an AI
+coding assistant. Each of those commits names the assistant in an
+`Assisted-by:` or `Co-Authored-By:` trailer. A person reviewed each commit and
+signed it off with a `Signed-off-by:` trailer. To list the assisted commits,
+run this command:
+
+```
+git log -i -E --grep='^(Assisted-by|Co-Authored-By):'
+```
+
 ## Porting Guide (Version 5 -> 6)
 
 When updating from version 5 to version 6 be aware of the following changes:
