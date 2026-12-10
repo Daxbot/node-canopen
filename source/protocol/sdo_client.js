@@ -201,7 +201,7 @@ class SdoClient extends Protocol {
         const cobIdRx = args.cobIdRx || null;
 
         let server = this._getServer({ deviceId, cobIdRx });
-        if (server === undefined) {
+        if (!server) {
             // User must call ObjectDictionary#addSdoClientParameter() first.
             const id = deviceId.toString(16);
             throw new ReferenceError(`SDO server 0x${id} not mapped`);
