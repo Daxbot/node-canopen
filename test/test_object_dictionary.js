@@ -1,5 +1,3 @@
-const chai = require('chai');
-const chaiAsPromised = require('chai-as-promised');
 const { Eds, parseEds, serializeEds } = require('canopen-eds');
 const { serializeXdd } = require('canopen-xdd');
 const {
@@ -13,8 +11,18 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const expect = chai.expect;
-chai.use(chaiAsPromised);
+const { expect } = require('./helpers');
+
+const var8 = {
+    parameterName: 'Entry',
+    objectType: ObjectType.VAR,
+    dataType: DataType.UNSIGNED8,
+};
+
+const sub8 = {
+    parameterName: 'Sub-entry',
+    dataType: DataType.UNSIGNED8,
+};
 
 describe('ObjectDictionary', function () {
     describe('Model', function () {
@@ -205,292 +213,143 @@ describe('ObjectDictionary', function () {
         });
     });
 
-    describe('Add entry', function () {
-        it('should require parameterName', function () {
+    describe('Entries', function () {
+        it('should reject data that the object type does not permit', function () {
+            const array = { parameterName: 'Entry', objectType: ObjectType.ARRAY };
+            const domain = { parameterName: 'Entry', objectType: ObjectType.DOMAIN };
+
+            const invalid = {
+                'no parameterName': { dataType: DataType.UNSIGNED8 },
+                'unknown objectType': { ...var8, objectType: -1 },
+                'VAR without dataType': { ...var8, dataType: undefined },
+                'VAR with compactSubObj': { ...var8, compactSubObj: true },
+                'VAR with highLimit < lowLimit': { ...var8, lowLimit: 2, highLimit: 1 },
+                'ARRAY with dataType': { ...array, dataType: DataType.UNSIGNED8 },
+                'ARRAY with accessType': { ...array, accessType: AccessType.READ_WRITE },
+                'ARRAY with defaultValue': { ...array, defaultValue: 0 },
+                'ARRAY with pdoMapping': { ...array, pdoMapping: false },
+                'ARRAY with lowLimit': { ...array, lowLimit: 0 },
+                'ARRAY with highLimit': { ...array, highLimit: 0 },
+                'compact ARRAY without dataType': { ...array, compactSubObj: true },
+                'DOMAIN with pdoMapping': { ...domain, pdoMapping: false },
+                'DOMAIN with lowLimit': { ...domain, lowLimit: 0 },
+                'DOMAIN with highLimit': { ...domain, highLimit: 0 },
+                'DOMAIN with compactSubObj': { ...domain, compactSubObj: false },
+            };
+
+            for (const [name, data] of Object.entries(invalid)) {
+                const od = new ObjectDictionary();
+                expect(() => od.addEntry(0x2000, data), name)
+                    .to.throw(EdsError);
+                expect(od.getEntry(0x2000), name).to.equal(undefined);
+            }
+        });
+
+        it('should fill in the optional data of a VAR', function () {
             const od = new ObjectDictionary();
-            return expect(() => {
-                od.addEntry(0x2000, {
-                    dataType: DataType.UNSIGNED8,
-                    accessType: AccessType.READ_WRITE,
-                });
-            }).to.throw(EdsError);
+            const obj = od.addEntry(0x2000, {
+                parameterName: 'Entry',
+                dataType: DataType.UNSIGNED16,
+            });
+
+            expect(obj.index).to.equal(0x2000);
+            expect(obj.subIndex).to.equal(null);
+            expect(obj.objectType).to.equal(ObjectType.VAR);
+            expect(obj.accessType).to.equal(AccessType.READ_WRITE);
+            expect(obj.pdoMapping).to.equal(false);
+            expect(obj.value).to.equal(0);
+            expect(obj.size).to.equal(2);
         });
 
-        it('should not allow an unknown objectType', function () {
+        it('should not add an index twice', function () {
             const od = new ObjectDictionary();
-            return expect(() => {
-                od.addEntry(0x2000, {
-                    parameterName: 'DataObject',
-                    objectType: -1,
-                    dataType: DataType.UNSIGNED8,
-                    accessType: AccessType.READ_WRITE,
-                });
-            }).to.throw(EdsError);
+            od.addEntry(0x2000, var8);
+
+            expect(() => od.addEntry(0x2000, var8)).to.throw(EdsError);
+            expect(() => od.addEntry('2001', var8)).to.throw(TypeError);
         });
 
-        describe('ObjectType is DEFTYPE or VAR', function () {
-            it('should require dataType', function () {
-                const od = new ObjectDictionary();
-                return expect(() => {
-                    od.addEntry(0x2000, {
-                        parameterName: 'VAR',
-                        objectType: ObjectType.VAR,
-                        accessType: AccessType.READ_WRITE,
-                    });
-                }).to.throw(EdsError);
-            });
-            it('should not allow compactSubObj', function () {
-                const od = new ObjectDictionary();
-                return expect(() => {
-                    od.addEntry(0x2000, {
-                        parameterName: 'VAR',
-                        objectType: ObjectType.VAR,
-                        dataType: DataType.UNSIGNED8,
-                        accessType: AccessType.READ_WRITE,
-                        compactSubObj: true, // Not allowed
-                    }).to.throw(EdsError);
-                });
-            });
-            it('should emit on value update', function (done) {
-                const od = new ObjectDictionary();
-                const obj = od.addEntry(0x2000, {
-                    parameterName: 'VAR',
-                    objectType: ObjectType.VAR,
-                    dataType: DataType.UNSIGNED8,
-                    accessType: AccessType.READ_WRITE,
-                });
+        it('should find an entry by index or by name', function () {
+            const od = new ObjectDictionary();
+            const obj = od.addEntry(0x2000, { ...var8, parameterName: 'Unique' });
+            od.addEntry(0x2001, { ...var8, parameterName: 'Shared' });
+            od.addEntry(0x2002, { ...var8, parameterName: 'Shared' });
 
-                obj.addListener('update', () => {
-                    done();
-                });
-                obj.value = 1;
-            });
+            expect(od.getEntry(0x2000)).to.equal(obj);
+            expect(od.getEntry('Unique')).to.equal(obj);
+            expect(od.getEntry(0x3000)).to.equal(undefined);
+            expect(od.getEntry('Missing')).to.equal(undefined);
+
+            // A name that is not unique cannot select one entry.
+            expect(od.findEntry('Shared').map((entry) => entry.index))
+                .to.deep.equal([0x2001, 0x2002]);
+            expect(od.findEntry('Missing')).to.deep.equal([]);
+            expect(() => od.getEntry('Shared')).to.throw(EdsError);
         });
 
-        describe('ObjectType is DEFSTRUCT, ARRAY, or RECORD', function () {
-            describe('compactSubObj is false', function () {
-                it('should not allow dataType', function () {
-                    const od = new ObjectDictionary();
-                    return expect(() => {
-                        od.addEntry(0x2000, {
-                            parameterName: 'ARRAY',
-                            objectType: ObjectType.ARRAY,
-                            dataType: DataType.UNSIGNED8,
-                        }).to.throw(EdsError);
-                    });
-                });
-                it('should not allow defaultValue', function () {
-                    const od = new ObjectDictionary();
-                    return expect(() => {
-                        od.addEntry(0x2000, {
-                            parameterName: 'ARRAY',
-                            objectType: ObjectType.ARRAY,
-                            defaultValue: 0,
-                        }).to.throw(EdsError);
-                    });
-                });
-                it('should not allow pdoMapping', function () {
-                    const od = new ObjectDictionary();
-                    return expect(() => {
-                        od.addEntry(0x2000, {
-                            parameterName: 'ARRAY',
-                            objectType: ObjectType.ARRAY,
-                            pdoMapping: false,
-                        }).to.throw(EdsError);
-                    });
-                });
-                it('should not allow lowLimit', function () {
-                    const od = new ObjectDictionary();
-                    return expect(() => {
-                        od.addEntry(0x2000, {
-                            parameterName: 'ARRAY',
-                            objectType: ObjectType.ARRAY,
-                            lowLimit: null,
-                        }).to.throw(EdsError);
-                    });
-                });
-                it('should not allow highLimit', function () {
-                    const od = new ObjectDictionary();
-                    return expect(() => {
-                        od.addEntry(0x2000, {
-                            parameterName: 'ARRAY',
-                            objectType: ObjectType.ARRAY,
-                            highLimit: null,
-                        }).to.throw(EdsError);
-                    });
-                });
-            });
-            describe('CompactSubObj is true', function () {
-                it('should require dataType', function () {
-                    const od = new ObjectDictionary();
-                    return expect(() => {
-                        od.addEntry(0x2000, {
-                            parameterName: 'ARRAY',
-                            objectType: ObjectType.ARRAY,
-                            accessType: AccessType.READ_WRITE,
-                            compactSubObj: true,
-                        });
-                    }).to.throw(EdsError);
-                });
-            });
-        });
-
-        describe('ObjectType is DOMAIN', function () {
-            it('should not allow pdoMapping', function () {
-                const od = new ObjectDictionary();
-                return expect(() => {
-                    od.addEntry(0x2000, {
-                        parameterName: 'ARRAY',
-                        objectType: ObjectType.ARRAY,
-                        pdoMapping: false,
-                    }).to.throw(EdsError);
-                });
-            });
-            it('should not allow lowLimit', function () {
-                const od = new ObjectDictionary();
-                return expect(() => {
-                    od.addEntry(0x2000, {
-                        parameterName: 'DOMAIN',
-                        objectType: ObjectType.DOMAIN,
-                        lowLimit: null,
-                    }).to.throw(EdsError);
-                });
-            });
-            it('should not allow highLimit', function () {
-                const od = new ObjectDictionary();
-                return expect(() => {
-                    od.addEntry(0x2000, {
-                        parameterName: 'DOMAIN',
-                        objectType: ObjectType.DOMAIN,
-                        highLimit: null,
-                    }).to.throw(EdsError);
-                });
-            });
-            it('should not allow compactSubObj', function () {
-                const od = new ObjectDictionary();
-                return expect(() => {
-                    od.addEntry(0x2000, {
-                        parameterName: 'DOMAIN',
-                        objectType: ObjectType.DOMAIN,
-                        compactSubObj: false,
-                    }).to.throw(EdsError);
-                });
-            });
-        });
-    });
-
-    describe('Remove entry', function () {
         it('should remove an entry', function () {
             const od = new ObjectDictionary();
-            od.addEntry(0x2000, {
-                parameterName: 'Test entry',
-                dataType: DataType.UNSIGNED8,
-            });
+            od.addEntry(0x2000, { ...var8, parameterName: 'Shared' });
+            od.addEntry(0x2001, { ...var8, parameterName: 'Shared' });
 
-            od.removeEntry(0x2000);
-            return expect(od.getEntry(0x2000)).to.equal(undefined);
+            const removed = od.removeEntry(0x2000);
+            expect(removed.index).to.equal(0x2000);
+            expect(od.getEntry(0x2000)).to.equal(undefined);
+
+            // The other entry with the same name stays.
+            expect(od.getEntry('Shared').index).to.equal(0x2001);
+
+            expect(() => od.removeEntry(0x2000)).to.throw(EdsError);
         });
 
-        it('should remove exactly one entry from the name lookup', function () {
+        it('should emit when an entry is added or removed', function () {
             const od = new ObjectDictionary();
-            od.addEntry(0x2000, {
-                parameterName: 'Test entry',
-                objectType: ObjectType.VAR,
-                dataType: DataType.UNSIGNED8,
-                accessType: AccessType.READ_WRITE,
-            });
-            od.addEntry(0x2001, {
-                parameterName: 'Test entry',
-                objectType: ObjectType.VAR,
-                dataType: DataType.UNSIGNED8,
-                accessType: AccessType.READ_WRITE,
-            });
-            od.addEntry(0x2002, {
-                parameterName: 'Test entry',
-                objectType: ObjectType.VAR,
-                dataType: DataType.UNSIGNED8,
-                accessType: AccessType.READ_WRITE,
-            });
 
-            expect(od.findEntry('Test entry').length).to.equal(3);
+            const events = [];
+            od.on('newEntry', (obj) => events.push(['new', obj.index]));
+            od.on('removeEntry', (obj) => events.push(['remove', obj.index]));
+
+            od.addEntry(0x2000, var8);
             od.removeEntry(0x2000);
 
-            const entries = od.findEntry('Test entry');
-            return Promise.all([
-                expect(entries.length).to.equal(2),
-                expect(entries[0].index).to.equal(0x2001),
-                expect(entries[1].index).to.equal(0x2002),
-            ]);
+            expect(events).to.deep.equal([['new', 0x2000], ['remove', 0x2000]]);
         });
 
-        it('should throw if an entry does not exist', function () {
+        it('should iterate the entries', function () {
             const od = new ObjectDictionary();
-            expect(() => od.removeEntry(0x2003)).to.throw(EdsError);
+            const obj = od.addEntry(0x2000, var8);
+
+            expect([...od]).to.include(obj);
+            expect([...od]).to.deep.equal([...od.values()]);
+            expect([...od.keys()]).to.include('2000').and.to.include('1018');
+            expect([...od.entries()]).to.deep.include(['2000', obj]);
         });
     });
 
     describe('Sub-entries', function () {
-        it('should create sub-entry 0', function () {
-            const od = new ObjectDictionary();
-            const entry = od.addEntry(0x2000, {
+        let od;
+        let entry;
+
+        beforeEach(function () {
+            od = new ObjectDictionary();
+            entry = od.addEntry(0x2000, {
                 parameterName: 'Test entry',
                 objectType: ObjectType.ARRAY,
             });
-
-            expect(entry[0]).to.exist;
         });
 
-        it('should add sub-entires', function () {
-            const od = new ObjectDictionary();
-            const entry = od.addEntry(0x2000, {
-                parameterName: 'Test entry',
-                objectType: ObjectType.ARRAY,
-            });
-
+        it('should keep the highest sub-index in sub-entry 0', function () {
             expect(entry.subNumber).to.equal(1);
             expect(entry[0].value).to.equal(0);
 
-            od.addSubEntry(0x2000, 1, {
-                parameterName: 'Sub-entry 1',
-                objectType: ObjectType.VAR,
-                dataType: DataType.UNSIGNED8,
-                accessType: AccessType.READ_WRITE,
-            });
-
+            od.addSubEntry(0x2000, 1, sub8);
             expect(entry.subNumber).to.equal(2);
             expect(entry[0].value).to.equal(1);
 
-            od.addSubEntry(0x2000, 10, {
-                parameterName: 'Sub-entry 10',
-                objectType: ObjectType.VAR,
-                dataType: DataType.UNSIGNED8,
-                accessType: AccessType.READ_WRITE,
-            });
-
+            // Sub-indexes can have gaps.
+            od.addSubEntry(0x2000, 10, sub8);
             expect(entry.subNumber).to.equal(3);
             expect(entry[0].value).to.equal(10);
-        });
-
-        it('should remove sub-entries', function () {
-            const od = new ObjectDictionary();
-            const entry = od.addEntry(0x2000, {
-                parameterName: 'Test entry',
-                objectType: ObjectType.ARRAY,
-            });
-
-            od.addSubEntry(0x2000, 1, {
-                parameterName: 'Sub-entry 1',
-                objectType: ObjectType.VAR,
-                dataType: DataType.UNSIGNED8,
-                accessType: AccessType.READ_WRITE,
-            });
-
-            od.addSubEntry(0x2000, 10, {
-                parameterName: 'Sub-entry 10',
-                objectType: ObjectType.VAR,
-                dataType: DataType.UNSIGNED8,
-                accessType: AccessType.READ_WRITE,
-            });
 
             od.removeSubEntry(0x2000, 10);
             expect(entry.subNumber).to.equal(2);
@@ -501,23 +360,110 @@ describe('ObjectDictionary', function () {
             expect(entry[0].value).to.equal(0);
         });
 
+        it('should get a sub-entry', function () {
+            const sub = od.addSubEntry(0x2000, 1, sub8);
+
+            expect(sub.index).to.equal(0x2000);
+            expect(sub.subIndex).to.equal(1);
+
+            expect(od.getSubEntry(0x2000, 1)).to.equal(sub);
+            expect(od.getSubEntry('Test entry', 1)).to.equal(sub);
+            expect(entry.at(1)).to.equal(sub);
+            expect(entry[1]).to.equal(sub);
+
+            expect(od.getSubEntry(0x2000, 2)).to.equal(null);
+        });
+
         it('should not remove sub-entry 0', function () {
-            const od = new ObjectDictionary();
             expect(() => od.removeSubEntry(0x2000, 0)).to.throw(EdsError);
+            expect(entry[0]).to.exist;
+        });
+
+        it('should require an entry that has sub-entries', function () {
+            od.addEntry(0x2001, sub8);
+
+            expect(() => od.addSubEntry(0x2001, 1, sub8)).to.throw(EdsError);
+            expect(() => od.getSubEntry(0x2001, 1)).to.throw(EdsError);
+            expect(() => od.addSubEntry(0x3000, 1, sub8)).to.throw(EdsError);
+            expect(() => od.getSubEntry(0x3000, 1)).to.throw(EdsError);
+        });
+
+        it('should give the values of the sub-entries', function () {
+            od.addSubEntry(0x2000, 1, sub8).value = 1;
+            od.addSubEntry(0x2000, 2, {
+                ...sub8,
+                dataType: DataType.UNSIGNED16,
+            }).value = 2;
+
+            // Sub-entry 0 is not part of the data.
+            expect(entry.value).to.deep.equal([1, 2]);
+            expect(entry.raw).to.deep.equal(
+                [Buffer.from([1]), Buffer.from([2, 0])]);
+            expect(entry.size).to.equal(3);
+
+            expect(() => entry.value = 1).to.throw(EdsError);
+            expect(() => entry.raw = Buffer.alloc(3)).to.throw(EdsError);
         });
     });
 
-    describe('Scaling', function () {
-        it('should scale numeric values', function () {
-            const od = new ObjectDictionary();
-            const obj = od.addEntry(0x2000, {
+    describe('Values', function () {
+        let od;
+        let obj;
+
+        beforeEach(function () {
+            od = new ObjectDictionary();
+            obj = od.addEntry(0x2000, {
                 parameterName: 'VAR',
-                objectType: ObjectType.VAR,
-                dataType: DataType.UNSIGNED8,
-                accessType: AccessType.READ_WRITE,
+                dataType: DataType.INTEGER16,
                 defaultValue: 2,
             });
+        });
 
+        it('should start with the default value', function () {
+            expect(obj.value).to.equal(2);
+            expect(obj.raw).to.deep.equal(Buffer.from([2, 0]));
+        });
+
+        it('should convert between the value and the raw data', function () {
+            obj.value = -2;
+            expect(obj.raw).to.deep.equal(Buffer.from([0xFE, 0xFF]));
+
+            obj.raw = Buffer.from([0x34, 0x12]);
+            expect(obj.value).to.equal(0x1234);
+            expect(obj.valueOf()).to.equal(0x1234);
+        });
+
+        it('should emit update only when the value changes', function () {
+            const updates = [];
+            obj.on('update', (updated) => updates.push(updated.value));
+
+            obj.value = 2; // The same as the default value
+            obj.value = 3;
+            obj.value = 3;
+            obj.raw = Buffer.from([4, 0]);
+
+            expect(updates).to.deep.equal([3, 4]);
+        });
+
+        it('should emit update on the parent of a sub-entry', function () {
+            const parent = od.addEntry(0x2001, {
+                parameterName: 'ARRAY',
+                objectType: ObjectType.ARRAY,
+            });
+
+            const sub = od.addSubEntry(0x2001, 1, {
+                parameterName: 'Sub-entry',
+                dataType: DataType.UNSIGNED8,
+            });
+
+            const updates = [];
+            parent.on('update', (updated) => updates.push(updated));
+
+            sub.value = 1;
+            expect(updates).to.deep.equal([sub]);
+        });
+
+        it('should scale numeric values', function () {
             // 2 * 10 = 20
             obj.scaleFactor = 10;
             expect(obj.value).to.equal(20);
@@ -531,198 +477,348 @@ describe('ObjectDictionary', function () {
             obj.scaleFactor = 1;
             expect(obj.value).to.equal(10);
         });
+
+        it('should reset to the default values', function () {
+            od.setDeviceName('Default name', { saveDefault: true });
+            od.setDeviceName('Current name');
+            obj.value = 9;
+
+            od.reset();
+
+            expect(obj.value).to.equal(2);
+            expect(od.getDeviceName()).to.equal('Default name');
+        });
     });
 
-    describe('Accessors', function() {
-        it('should get 0x1002', function () {
-            const od = new ObjectDictionary();
-            od.setStatusRegister(100);
-            expect(od.getStatusRegister()).to.equal(100);
+    describe('Accessors', function () {
+        it('should get the value that was set', function () {
+            const accessors = [
+                [0x1002, 'StatusRegister', 0x12345678],
+                [0x1006, 'SyncCyclePeriod', 333],
+                [0x1008, 'DeviceName', 'node-canopen'],
+                [0x1009, 'HardwareVersion', 'A'],
+                [0x100A, 'SoftwareVersion', '1.0'],
+                [0x1015, 'EmcyInhibitTime', 100],
+                [0x1017, 'HeartbeatProducerTime', 500],
+                [0x1019, 'SyncOverflow', 10],
+            ];
+
+            for (const [index, name, value] of accessors) {
+                const od = new ObjectDictionary();
+                expect(od.getEntry(index), name).to.equal(undefined);
+
+                od['set' + name](value);
+                expect(od['get' + name](), name).to.equal(value);
+                expect(od.getEntry(index).value, name).to.equal(value);
+            }
         });
 
-        it('should get 0x1001', function () {
+        it('should set single flags of the error register (0x1001)', function () {
             const od = new ObjectDictionary();
 
-            od.setErrorRegister({ generic: true });
-            expect(od.getErrorRegister()).to.equal(1);
+            const flags = {
+                generic: 0x01,
+                current: 0x02,
+                voltage: 0x04,
+                temperature: 0x08,
+                communication: 0x10,
+                device: 0x20,
+                manufacturer: 0x80,
+            };
 
-            od.setErrorRegister({ current: true });
-            expect(od.getErrorRegister()).to.equal(3);
+            let expected = 0;
+            for (const [name, bit] of Object.entries(flags)) {
+                expected |= bit;
+                od.setErrorRegister({ [name]: true });
+                expect(od.getErrorRegister(), name).to.equal(expected);
+            }
 
-            od.setErrorRegister({ voltage: true });
-            expect(od.getErrorRegister()).to.equal(7);
+            for (const [name, bit] of Object.entries(flags)) {
+                expected &= ~bit;
+                od.setErrorRegister({ [name]: false });
+                expect(od.getErrorRegister(), name).to.equal(expected);
+            }
 
-            od.setErrorRegister({ temperature: true });
-            expect(od.getErrorRegister()).to.equal(15);
-
-            od.setErrorRegister({ generic: false, communication: true });
-            expect(od.getErrorRegister()).to.equal(30);
-
-            od.setErrorRegister({ current: false, device: true });
-            expect(od.getErrorRegister()).to.equal(60);
-
-            od.setErrorRegister({ voltage: false, manufacturer: true });
-            expect(od.getErrorRegister()).to.equal(184);
-
-            od.setErrorRegister({ temperature: false });
-            expect(od.getErrorRegister()).to.equal(176);
+            od.setErrorRegister(0x81);
+            expect(od.getErrorRegister()).to.equal(0x81);
         });
 
-        it('should get 0x1003', function () {
+        it('should keep the newest errors in the history (0x1003)', function () {
             const od = new ObjectDictionary();
+            expect(() => od.pushErrorHistory(0x1000)).to.throw(EdsError);
+
             od.setErrorHistoryLength(2);
+            expect(od.getErrorHistory()).to.deep.equal([]);
 
             od.pushErrorHistory(0x1000);
-            expect(od.getErrorHistory()[0].code).to.equal(0x1000);
-            expect(od.getErrorHistory()[0].info).to.equal(0);
-
             od.pushErrorHistory(0x2000, 'CO');
-            expect(od.getErrorHistory()[0].code).to.equal(0x2000);
-            expect(od.getErrorHistory()[0].info).to.equal(0x4f43);
+            expect(od.getErrorHistory()).to.deep.equal([
+                { code: 0x2000, info: 0x4f43 },
+                { code: 0x1000, info: 0 },
+            ]);
 
-            expect(od.getErrorHistory()[1].code).to.equal(0x1000);
-            expect(od.getErrorHistory()[1].info).to.equal(0);
-
+            // The oldest error drops out when the history is full.
             od.pushErrorHistory(0x3000, 7);
-            expect(od.getErrorHistory()[0].code).to.equal(0x3000);
-            expect(od.getErrorHistory()[0].info).to.equal(7);
-
-            expect(od.getErrorHistory()[1].code).to.equal(0x2000);
-            expect(od.getErrorHistory()[1].info).to.equal(0x4f43);
+            expect(od.getErrorHistory()).to.deep.equal([
+                { code: 0x3000, info: 7 },
+                { code: 0x2000, info: 0x4f43 },
+            ]);
         });
 
-        it('should get 0x1005', function () {
+        it('should keep the COB-ID and the flags of SYNC apart (0x1005)', function () {
             const od = new ObjectDictionary();
-            expect(od.getSyncCobId()).to.be.null;
-            expect(od.getSyncGenerationEnable()).to.be.false;
+            expect(od.getSyncCobId()).to.equal(null);
+            expect(od.getSyncGenerationEnable()).to.equal(false);
 
             od.setSyncCobId(0x80);
             od.setSyncGenerationEnable(true);
-
             expect(od.getSyncCobId()).to.equal(0x80);
-            expect(od.getSyncGenerationEnable()).to.be.true;
+            expect(od.getSyncGenerationEnable()).to.equal(true);
+
+            od.setSyncCobId(0x81);
+            expect(od.getSyncGenerationEnable()).to.equal(true);
+
+            od.setSyncGenerationEnable(false);
+            expect(od.getSyncCobId()).to.equal(0x81);
+            expect(od.getSyncGenerationEnable()).to.equal(false);
         });
 
-        it('should get 0x1006', function () {
+        it('should keep the COB-ID and the flags of TIME apart (0x1012)', function () {
             const od = new ObjectDictionary();
-            expect(od.getSyncCyclePeriod()).to.be.null;
-
-            od.setSyncCyclePeriod(333);
-            expect(od.getSyncCyclePeriod()).to.equal(333);
-        });
-
-        it('should get 0x1008', function () {
-            const od = new ObjectDictionary();
-            od.setDeviceName('node-canopen');
-            expect(od.getDeviceName()).to.equal('node-canopen');
-        });
-
-        it('should get 0x1009', function () {
-            const od = new ObjectDictionary();
-            od.setHardwareVersion('A');
-            expect(od.getHardwareVersion()).to.equal('A');
-        });
-
-        it('should get 0x1019', function () {
-            const od = new ObjectDictionary();
-            expect(od.getSyncOverflow()).to.be.null;
-
-            od.setSyncOverflow(10);
-            expect(od.getSyncOverflow()).to.equal(10);
-        });
-
-        it('should get 0x1012', function () {
-            const od = new ObjectDictionary();
-            expect(od.getTimeCobId()).to.be.null;
-            expect(od.getTimeProducerEnable()).to.be.false;
-            expect(od.getTimeConsumerEnable()).to.be.false;
+            expect(od.getTimeCobId()).to.equal(null);
+            expect(od.getTimeProducerEnable()).to.equal(false);
+            expect(od.getTimeConsumerEnable()).to.equal(false);
 
             od.setTimeCobId(0x100);
-            expect(od.getTimeCobId()).to.equal(0x100);
-
             od.setTimeProducerEnable(true);
-            expect(od.getTimeProducerEnable()).to.be.true;
-            expect(od.getTimeConsumerEnable()).to.be.false;
+            expect(od.getTimeCobId()).to.equal(0x100);
+            expect(od.getTimeProducerEnable()).to.equal(true);
+            expect(od.getTimeConsumerEnable()).to.equal(false);
+
             od.setTimeProducerEnable(false);
-
             od.setTimeConsumerEnable(true);
-            expect(od.getTimeProducerEnable()).to.be.false;
-            expect(od.getTimeConsumerEnable()).to.be.true;
-            od.setTimeConsumerEnable(false);
+            expect(od.getTimeCobId()).to.equal(0x100);
+            expect(od.getTimeProducerEnable()).to.equal(false);
+            expect(od.getTimeConsumerEnable()).to.equal(true);
 
-            expect(od.getTimeProducerEnable()).to.be.false;
-            expect(od.getTimeConsumerEnable()).to.be.false;
+            od.setTimeCobId(0x101);
+            expect(od.getTimeConsumerEnable()).to.equal(true);
         });
 
-        it('should get 0x100A', function () {
+        it('should keep the COB-ID and the flags of EMCY apart (0x1014)', function () {
             const od = new ObjectDictionary();
-            od.setSoftwareVersion('1.0');
-            expect(od.getSoftwareVersion()).to.equal('1.0');
-        });
-
-        it('should get 0x1014', function () {
-            const od = new ObjectDictionary();
-            expect(od.getEmcyCobId()).to.be.null;
-            expect(od.getEmcyValid()).to.be.false;
+            expect(od.getEmcyCobId()).to.equal(null);
+            expect(od.getEmcyValid()).to.equal(false);
 
             od.setEmcyCobId(0x8A);
             expect(od.getEmcyCobId()).to.equal(0x8A);
-            expect(od.getEmcyValid()).to.be.true;
+            expect(od.getEmcyValid()).to.equal(true);
+
+            od.setEmcyValid(false);
+            expect(od.getEmcyCobId()).to.equal(0x8A);
+            expect(od.getEmcyValid()).to.equal(false);
+
+            od.setEmcyValid(true);
+            expect(od.getEmcyCobId()).to.equal(0x8A);
+            expect(od.getEmcyValid()).to.equal(true);
         });
 
-        it('should get 0x1015', function () {
+        it('should manage the heartbeat consumers (0x1016)', function () {
             const od = new ObjectDictionary();
-            expect(od.getEmcyInhibitTime()).to.be.null;
-
-            od.setEmcyInhibitTime(100);
-            expect(od.getEmcyInhibitTime()).to.equal(100);
-        });
-
-        it('should get 0x1016', function () {
-            const od = new ObjectDictionary();
+            expect(od.getHeartbeatConsumers()).to.deep.equal([]);
 
             od.addHeartbeatConsumer(0xB, 100);
+            od.addHeartbeatConsumer(0xC, 200);
+            expect(od.getHeartbeatConsumers()).to.deep.equal([
+                { deviceId: 0xB, heartbeatTime: 100 },
+                { deviceId: 0xC, heartbeatTime: 200 },
+            ]);
 
-            const consumers = od.getHeartbeatConsumers();
-            expect(consumers[0].deviceId).to.equal(0xB);
-            expect(consumers[0].heartbeatTime).to.equal(100);
+            expect(() => od.addHeartbeatConsumer(0xB, 100)).to.throw(EdsError);
+            expect(() => od.addHeartbeatConsumer(0, 100)).to.throw(RangeError);
+            expect(() => od.addHeartbeatConsumer(128, 100))
+                .to.throw(RangeError);
+            expect(() => od.addHeartbeatConsumer(0xD, 0x10000))
+                .to.throw(RangeError);
 
             od.removeHeartbeatConsumer(0xB);
-            expect(od.getHeartbeatConsumers()).to.be.an('array').that.is.empty;
+            expect(od.getHeartbeatConsumers()).to.deep.equal([
+                { deviceId: 0xC, heartbeatTime: 200 },
+            ]);
         });
 
-        it('should get 0x1017', function () {
-            const od = new ObjectDictionary();
-            expect(od.getHeartbeatProducerTime()).to.be.null;
-
-            od.setHeartbeatProducerTime(500);
-            expect(od.getHeartbeatProducerTime()).to.equal(500);
-        });
-
-        it('should get 0x1018', function () {
+        it('should set parts of the identity (0x1018)', function () {
             const od = new ObjectDictionary();
             od.setIdentity({
-                vendorId: 1,
+                vendorId: 0xFFFFFFFF,
                 productCode: 2,
                 revisionNumber: 3,
                 serialNumber: 4,
             });
 
-            const identity = od.getIdentity();
-            expect(identity.vendorId).to.equal(1);
-            expect(identity.productCode).to.equal(2);
-            expect(identity.revisionNumber).to.equal(3);
-            expect(identity.serialNumber).to.equal(4);
+            od.setIdentity({ serialNumber: 5 });
+            expect(od.getIdentity()).to.deep.equal({
+                vendorId: 0xFFFFFFFF,
+                productCode: 2,
+                revisionNumber: 3,
+                serialNumber: 5,
+            });
         });
 
-        it('should get 0x1028', function () {
+        it('should manage the emergency consumers (0x1028)', function () {
             const od = new ObjectDictionary();
+            expect(od.getEmcyConsumers()).to.deep.equal([]);
 
-            od.addEmcyConsumer(0x3);
-            expect(od.getEmcyConsumers()[0]).to.equal(0x3);
+            od.addEmcyConsumer(0x8B);
+            od.addEmcyConsumer(0x8C);
+            expect(od.getEmcyConsumers()).to.deep.equal([0x8B, 0x8C]);
 
-            od.removeEmcyConsumer(0x3);
-            expect(od.getEmcyConsumers()).to.be.an('array').that.is.empty;
+            expect(() => od.addEmcyConsumer(0x8B)).to.throw(EdsError);
+            expect(() => od.addEmcyConsumer(0x800)).to.throw(RangeError);
+
+            od.removeEmcyConsumer(0x8B);
+            expect(od.getEmcyConsumers()).to.deep.equal([0x8C]);
+        });
+    });
+
+    describe('SDO parameters', function () {
+        const roles = [
+            ['Server', 'newSdoClient', 'removeSdoClient', 0x1200],
+            ['Client', 'newSdoServer', 'removeSdoServer', 0x1280],
+        ];
+
+        for (const [role, addEvent, removeEvent, index] of roles) {
+            it(`should manage the SDO ${role} parameters`, function () {
+                const od = new ObjectDictionary();
+                const add = `addSdo${role}Parameter`;
+                const get = `getSdo${role}Parameters`;
+                const remove = `removeSdo${role}Parameter`;
+
+                const events = [];
+                od.on(addEvent, (args) => events.push(['add', args.deviceId]));
+                od.on(removeEvent, (args) => events.push(['remove', args.deviceId]));
+
+                expect(od[get]()).to.deep.equal([]);
+
+                od[add](0xA, 0x123, 0x456);
+                od[add](0xB, 0x321, 0x654);
+
+                expect(od[get]()).to.deep.equal([
+                    { deviceId: 0xA, cobIdTx: 0x123, cobIdRx: 0x456 },
+                    { deviceId: 0xB, cobIdTx: 0x321, cobIdRx: 0x654 },
+                ]);
+
+                expect(od.getEntry(index)).to.exist;
+                expect(od.getEntry(index + 1)).to.exist;
+
+                od[remove](0xA);
+                expect(od[get]()).to.deep.equal([
+                    { deviceId: 0xB, cobIdTx: 0x321, cobIdRx: 0x654 },
+                ]);
+
+                expect(events).to.deep.equal(
+                    [['add', 0xA], ['add', 0xB], ['remove', 0xA]]);
+
+                expect(() => od[add](128)).to.throw(RangeError);
+            });
+        }
+    });
+
+    describe('PDO parameters', function () {
+        const directions = [
+            ['Receive', 'newRpdo', 'removeRpdo', 'nrOfRXPDO', 0x1400],
+            ['Transmit', 'newTpdo', 'removeTpdo', 'nrOfTXPDO', 0x1800],
+        ];
+
+        for (const [direction, addEvent, removeEvent, count, index]
+            of directions) {
+            it(`should manage the ${direction} PDOs`, function () {
+                const od = new ObjectDictionary();
+                const add = `add${direction}Pdo`;
+                const get = `get${direction}Pdos`;
+                const remove = `remove${direction}Pdo`;
+
+                const obj2000 = od.addEntry(0x2000, {
+                    parameterName: 'Word',
+                    dataType: DataType.UNSIGNED16,
+                });
+
+                od.addEntry(0x2001, {
+                    parameterName: 'Record',
+                    objectType: ObjectType.RECORD,
+                });
+
+                const obj2001sub3 = od.addSubEntry(0x2001, 3, {
+                    parameterName: 'Byte',
+                    dataType: DataType.UNSIGNED8,
+                });
+
+                const events = [];
+                od.on(addEvent, (pdo) => events.push(['add', pdo.cobId]));
+                od.on(removeEvent, (pdo) => events.push(['remove', pdo.cobId]));
+
+                od[add]({
+                    cobId: 0x18A,
+                    transmissionType: 1,
+                    inhibitTime: 20,
+                    dataObjects: [obj2000, obj2001sub3],
+                });
+
+                od[add]({ cobId: 0x18B, dataObjects: [obj2000] });
+
+                expect(od[count]).to.equal(2);
+
+                const [first, second] = od[get]();
+                expect(first).to.include({
+                    cobId: 0x18A,
+                    transmissionType: 1,
+                    inhibitTime: 20,
+                    dataSize: 3,
+                });
+
+                expect(first.dataObjects).to.deep.equal([obj2000, obj2001sub3]);
+
+                // The default is an event-driven PDO.
+                expect(second).to.include({
+                    cobId: 0x18B,
+                    transmissionType: 254,
+                    inhibitTime: 0,
+                    dataSize: 2,
+                });
+
+                // Mapping parameter: index, sub-index and bit length.
+                const mapping = od.getEntry(index + 0x200);
+                expect(mapping[0].value).to.equal(2);
+                expect(mapping[1].value).to.equal(0x20000010);
+                expect(mapping[2].value).to.equal(0x20010308);
+
+                expect(() => od[add]({ cobId: 0x18A, dataObjects: [obj2000] }))
+                    .to.throw(EdsError);
+
+                expect(od[remove](0x18A).cobId).to.equal(0x18A);
+                expect(od[remove](0x18A)).to.equal(null);
+                expect(od[get]().map((pdo) => pdo.cobId))
+                    .to.deep.equal([0x18B]);
+                expect(od[count]).to.equal(1);
+
+                expect(events).to.deep.equal(
+                    [['add', 0x18A], ['add', 0x18B], ['remove', 0x18A]]);
+            });
+        }
+
+        it('should keep the timing of a transmit PDO', function () {
+            const od = new ObjectDictionary();
+            od.addTransmitPdo({
+                cobId: 0x18A,
+                eventTime: 100,
+                syncStart: 3,
+                dataObjects: [od.getEntry(0x1001)],
+            });
+
+            expect(od.getTransmitPdos()[0]).to.include({
+                eventTime: 100,
+                syncStart: 3,
+            });
         });
     });
 });

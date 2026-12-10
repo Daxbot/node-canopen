@@ -1,104 +1,36 @@
-const chai = require('chai');
-const chaiAsPromised = require('chai-as-promised');
+const { expect } = require('chai');
+const { Device, ObjectDictionary } = require('../../index');
 const Protocol = require('../../source/protocol/protocol');
-const { DataType, ObjectDictionary } = require('../../index');
-
-const expect = chai.expect;
-chai.use(chaiAsPromised);
 
 describe('Protocol', function () {
-    it('should add ObjectDictionary callbacks', function (done) {
-        const eds = new ObjectDictionary();
-        expect(eds.listenerCount('newEntry')).to.equal(0);
-
-        const protocol = new Protocol(eds);
-        protocol.addEdsCallback('newEntry', () => done());
-        expect(eds.listenerCount('newEntry')).to.equal(1);
-
-        eds.addEntry(0x2000, {
-            parameterName: 'DataObject',
-            dataType: DataType.UNSIGNED8,
-        });
+    it('should require an ObjectDictionary', function () {
+        expect(() => new Protocol({})).to.throw(TypeError);
+        expect(() => new Protocol(new ObjectDictionary())).to.not.throw();
     });
 
-    it('should remove ObjectDictionary callbacks', function (done) {
-        const eds = new ObjectDictionary();
-        expect(eds.listenerCount('newEntry')).to.equal(0);
+    const modules = [
+        'emcy', 'lss', 'nmt', 'pdo', 'sdo', 'sdoServer', 'sync', 'time',
+    ];
 
-        const callback = () => {
-            done(new Error('should not be called'));
-        };
+    for (const name of modules) {
+        it(`should start and stop ${name} only once`, function () {
+            const module = new Device({ id: 0xA })[name];
 
-        const protocol = new Protocol(eds);
-        protocol.addEdsCallback('newEntry', callback);
-        expect(eds.listenerCount('newEntry')).to.equal(1);
+            const events = [];
+            module.on('start', () => events.push('start'));
+            module.on('stop', () => events.push('stop'));
 
-        protocol.removeEdsCallback('newEntry');
-        expect(eds.listenerCount('newEntry')).to.equal(0);
+            expect(module.started).to.equal(false);
 
-        // Should not invoke callback
-        eds.addEntry(0x2000, {
-            parameterName: 'DataObject',
-            dataType: DataType.UNSIGNED8,
+            module.start();
+            module.start();
+            expect(module.started).to.equal(true);
+
+            module.stop();
+            module.stop();
+            expect(module.started).to.equal(false);
+
+            expect(events).to.deep.equal(['start', 'stop']);
         });
-
-        done();
-    });
-
-    it('should add DataObject callbacks', function (done) {
-        const eds = new ObjectDictionary();
-        const protocol = new Protocol(eds);
-
-        const obj2000 = eds.addEntry(0x2000, {
-            parameterName: 'DataObject',
-            dataType: DataType.UNSIGNED8,
-        });
-
-        expect(obj2000.listenerCount('update')).to.equal(0);
-        protocol.addUpdateCallback(obj2000, () => done());
-        expect(obj2000.listenerCount('update')).to.equal(1);
-
-        obj2000.value++;
-    });
-
-    it('should remove DataObject callbacks', function (done) {
-        const eds = new ObjectDictionary();
-        const protocol = new Protocol(eds);
-
-        const obj2000 = eds.addEntry(0x2000, {
-            parameterName: 'DataObject',
-            dataType: DataType.UNSIGNED8,
-        });
-
-        const callback = () => {
-            done(new Error('should not be called'));
-        };
-
-        expect(obj2000.listenerCount('update')).to.equal(0);
-        protocol.addUpdateCallback(obj2000, callback);
-        expect(obj2000.listenerCount('update')).to.equal(1);
-        protocol.removeUpdateCallback(obj2000);
-        expect(obj2000.listenerCount('update')).to.equal(0);
-
-        obj2000.value++;
-        done();
-    });
-
-    it('should throw on repeated add', function (done) {
-        const eds = new ObjectDictionary();
-        const protocol = new Protocol(eds);
-
-        const obj2000 = eds.addEntry(0x2000, {
-            parameterName: 'DataObject',
-            dataType: DataType.UNSIGNED8,
-        });
-
-        protocol.addEdsCallback('newEntry', () => { });
-        expect(() => protocol.addEdsCallback('newEntry', () => { })).to.throw();
-
-        protocol.addUpdateCallback(obj2000, () => { });
-        expect(() => protocol.addUpdateCallback(obj2000, () => { })).to.throw();
-
-        done();
-    });
+    }
 });

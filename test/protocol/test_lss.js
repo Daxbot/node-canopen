@@ -1,183 +1,167 @@
-const chai = require('chai');
-const chaiAsPromised = require('chai-as-promised');
-const { ObjectDictionary, Device, LssMode } = require('../../index');
+const { LssError, LssMode } = require('../../index');
+const {
+    expect, connect, createDevice, stopAll, waitFor, collect,
+} = require('../helpers');
 
-const expect = chai.expect;
-chai.use(chaiAsPromised);
+const identityA = {
+    vendorId: 0x80000001,
+    productCode: 0,
+    revisionNumber: 0xFFFF0000,
+    serialNumber: 0x12345678,
+};
 
-/**
- * Returns a random unsigned 32-bit integer.
- *
- * @returns {number} - unsigned 32-bit integer.
- * @private
- */
-function rand32() {
-    return Math.floor(Math.random() * 0xffffffff);
-}
+const identityB = { ...identityA, serialNumber: 0x12345679 };
 
 describe('Lss', function () {
-    it('should emit start once', function (done) {
-        const device = new Device({ id: 0xA});
+    let master;
+    let nodeA;
+    let nodeB;
 
-        device.lss.on('start', () => done());
-        device.lss.start();
-        device.lss.start();
+    beforeEach(function () {
+        // The nodes have no id yet. The master gives them one.
+        master = createDevice({ id: 0x1 });
+        nodeA = createDevice({ enableLss: true });
+        nodeB = createDevice({ enableLss: true });
+
+        nodeA.od.setIdentity(identityA);
+        nodeB.od.setIdentity(identityB);
     });
 
-    it('should emit stop once', function (done) {
-        const device = new Device({ id: 0xA});
-        device.lss.start();
+    afterEach(stopAll);
 
-        device.lss.on('stop', () => done());
-        device.lss.stop();
-        device.lss.stop();
-    });
+    /**
+     * Switch node A to configuration mode.
+     */
+    async function selectNodeA() {
+        const changed = waitFor(nodeA.lss, 'changeMode');
 
-    it('should listen to ObjectDictionary#newEntry', function () {
-        const eds = new ObjectDictionary();
-        eds.removeEntry(0x1018);
+        // The consumer does not confirm the switch, so do not wait for the
+        // result of the request.
+        master.lss.switchModeSelective({ ...identityA, timeout: 20 })
+            .catch(() => {});
 
-        const device = new Device({ od: eds, enableLss: true });
-        expect(device.lss.identity.vendorId).to.be.null;
-        expect(device.lss.identity.productCode).to.be.null;
-        expect(device.lss.identity.revisionNumber).to.be.null;
-        expect(device.lss.identity.serialNumber).to.be.null;
-
-        eds.setIdentity({
-            vendorId: 1,
-            productCode: 2,
-            revisionNumber: 3,
-            serialNumber: 4,
-        });
-
-        expect(device.lss.identity.vendorId).to.equal(1);
-        expect(device.lss.identity.productCode).to.equal(2);
-        expect(device.lss.identity.revisionNumber).to.equal(3);
-        expect(device.lss.identity.serialNumber).to.equal(4);
-    });
-
-    it('should listen to ObjectDictionary#removeEntry', function () {
-        const device = new Device({ enableLss: true });
-        expect(device.lss.identity.vendorId).to.equal(0);
-        expect(device.lss.identity.productCode).to.equal(0);
-        expect(device.lss.identity.revisionNumber).to.equal(0);
-        expect(device.lss.identity.serialNumber).to.equal(0);
-
-        device.od.removeEntry(0x1018);
-        expect(device.lss.identity.vendorId).to.be.null;
-        expect(device.lss.identity.productCode).to.be.null;
-        expect(device.lss.identity.revisionNumber).to.be.null;
-        expect(device.lss.identity.serialNumber).to.be.null;
-    });
-
-    it('should listen to DataObject#update', function () {
-        const device = new Device({ enableLss: true });
-        device.od.setIdentity({
-            vendorId: 1,
-            productCode: 2,
-            revisionNumber: 3,
-            serialNumber: 4,
-        });
-
-        expect(device.lss.identity.vendorId).to.equal(1);
-        expect(device.lss.identity.productCode).to.equal(2);
-        expect(device.lss.identity.revisionNumber).to.equal(3);
-        expect(device.lss.identity.serialNumber).to.equal(4);
-    });
+        await changed;
+    }
 
     describe('Mode switching', function () {
-        it('should change mode (global)', function (done) {
-            const device = new Device({ loopback: true, enableLss: true });
-
-            device.lss.addListener('changeMode', (mode) => {
-                expect(mode).to.equal(LssMode.CONFIGURATION);
-                done();
-            });
-
-            device.lss.switchModeGlobal(LssMode.CONFIGURATION);
+        beforeEach(function () {
+            connect(master, nodeA, nodeB);
         });
 
-        it('should change mode (selective)', function (done) {
-            const device = new Device({ loopback: true, enableLss: true });
+        it('should switch all nodes', async function () {
+            for (const mode of [LssMode.CONFIGURATION, LssMode.OPERATION]) {
+                const changed = Promise.all([
+                    waitFor(nodeA.lss, 'changeMode'),
+                    waitFor(nodeB.lss, 'changeMode'),
+                ]);
 
-            const identity = {
-                vendorId: 1,
-                productCode: 2,
-                revisionNumber: 3,
-                serialNumber: 4,
-            };
+                master.lss.switchModeGlobal(mode);
 
-            device.lss.addListener('changeMode', (mode) => {
-                expect(mode).to.equal(LssMode.CONFIGURATION);
-                done();
-            });
-
-            device.od.setIdentity(identity);
-            device.lss.switchModeSelective(identity);
+                expect(await changed).to.deep.equal([mode, mode]);
+                expect(nodeA.lss.mode).to.equal(mode);
+                expect(nodeB.lss.mode).to.equal(mode);
+            }
         });
 
+        it('should switch only the node with the identity', async function () {
+            const other = collect(nodeB.lss, 'changeMode', 20);
+            await selectNodeA();
+
+            expect(nodeA.lss.mode).to.equal(LssMode.CONFIGURATION);
+            expect(await other).to.be.empty;
+            expect(nodeB.lss.mode).to.equal(LssMode.OPERATION);
+        });
     });
 
-    describe('Inquire', function () {
-        const device = new Device({ loopback: true, enableLss: true });
-        const identity = {
-            vendorId: 1,
-            productCode: 2,
-            revisionNumber: 3,
-            serialNumber: 4,
-        };
-
-        before(function () {
-            device.od.setIdentity(identity);
-            device.lss.switchModeSelective(identity);
+    describe('Configuration', function () {
+        beforeEach(function () {
+            connect(master, nodeA, nodeB);
         });
 
-        it('should inquire vendor-id', function (done) {
-            expect(device.lss.mode).to.equal(LssMode.CONFIGURATION);
-            device.lss.inquireVendorId().then((vendorId) => {
-                expect(vendorId).to.equal(identity.vendorId);
-                done();
-            });
+        it('should inquire the identity of the selected node', async function () {
+            await selectNodeA();
+
+            expect({
+                vendorId: await master.lss.inquireVendorId(),
+                productCode: await master.lss.inquireProductCode(),
+                revisionNumber: await master.lss.inquireRevisionNumber(),
+                serialNumber: await master.lss.inquireSerialNumber(),
+            }).to.deep.equal(identityA);
         });
 
-        it('should inquire product-code', function (done) {
-            expect(device.lss.mode).to.equal(LssMode.CONFIGURATION);
-            device.lss.inquireProductCode().then((productCode) => {
-                expect(productCode).to.equal(identity.productCode);
-                done();
-            });
+        it('should follow identity changes while it runs', async function () {
+            await selectNodeA();
+            nodeA.od.setIdentity({ ...identityA, serialNumber: 99 });
+
+            expect(await master.lss.inquireSerialNumber()).to.equal(99);
         });
 
-        it('should inquire revision-number', function (done) {
-            expect(device.lss.mode).to.equal(LssMode.CONFIGURATION);
-            device.lss.inquireRevisionNumber().then((revisionNumber) => {
-                expect(revisionNumber).to.equal(identity.revisionNumber);
-                done();
-            });
+        it('should set the id of the selected node', async function () {
+            await selectNodeA();
+            await master.lss.configureNodeId(0x30);
+
+            expect(nodeA.id).to.equal(0x30);
+            expect(nodeB.id).to.equal(undefined);
         });
 
-        it('should inquire serial-number', function (done) {
-            expect(device.lss.mode).to.equal(LssMode.CONFIGURATION);
-            device.lss.inquireSerialNumber().then((serialNumber) => {
-                expect(serialNumber).to.equal(identity.serialNumber);
-                done();
-            });
+        it('should report services that the node does not support', async function () {
+            await selectNodeA();
+
+            const requests = [
+                master.lss.configureBitTiming(0, 4),
+                master.lss.storeConfiguration(),
+            ];
+
+            for (const request of requests) {
+                const error = await request.then(() => null, (e) => e);
+                expect(error).to.be.an.instanceof(LssError);
+                expect(error.code).to.equal(1);
+            }
+        });
+
+        it('should time out if no node is selected', async function () {
+            await expect(master.lss.inquireVendorId(10))
+                .to.be.rejectedWith(LssError, 'timeout');
+            await expect(master.lss.configureNodeId(0x30, 10))
+                .to.be.rejectedWith(LssError, 'timeout');
+
+            expect(nodeA.id).to.equal(undefined);
         });
     });
 
     describe('Fastscan', function () {
-        it('should fastscan', async function () {
-            const device = new Device({ loopback: true, enableLss: true });
-            device.od.setIdentity({
-                vendorId: rand32(),
-                productCode: rand32(),
-                revisionNumber: rand32(),
-                serialNumber: rand32(),
+        // Fastscan finds one node, so only node A is on the bus.
+        it('should find the identity of a node', async function () {
+            connect(master, nodeA);
+
+            const identity = await master.lss.fastscan({ timeout: 10 });
+
+            expect(identity).to.deep.equal(identityA);
+            expect(nodeA.lss.mode).to.equal(LssMode.CONFIGURATION);
+        });
+
+        it('should use the parts of the identity that it gets', async function () {
+            connect(master, nodeA);
+
+            const identity = await master.lss.fastscan({
+                vendorId: identityA.vendorId,
+                revisionNumber: identityA.revisionNumber,
+                timeout: 10,
             });
 
-            const identity = await device.lss.fastscan({ timeout: 2 });
-            expect(device.lss.mode).to.equal(LssMode.CONFIGURATION);
-            expect(identity).to.deep.equal(device.od.getIdentity());
+            expect(identity).to.deep.equal(identityA);
+        });
+
+        it('should reject an identity that no node has', async function () {
+            connect(master, nodeA);
+
+            await expect(master.lss.fastscan({ vendorId: 5, timeout: 10 }))
+                .to.be.rejectedWith(LssError);
+        });
+
+        it('should return null if no node answers', async function () {
+            connect(master);
+            expect(await master.lss.fastscan({ timeout: 10 })).to.equal(null);
         });
     });
 });
