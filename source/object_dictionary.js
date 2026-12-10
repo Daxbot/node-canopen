@@ -896,21 +896,43 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Reset objects to their default values.
      *
+     * An entry or sub-entry that has no default value keeps its current
+     * value. Use the saveDefault option of the setters to give a default
+     * value to an entry.
+     *
      * @param {object} [options] - optional arguments.
      * @param {boolean} [options.communication] - reset only the
      * communication profile area [0x1000-0x1FFF].
      * @since 6.0.0
      */
     reset(options = {}) {
-        for (const entry of this.values()) {
-            if (entry.objectType !== ObjectType.VAR)
-                continue;
+        const restore = (obj) => {
+            if (obj.objectType !== ObjectType.VAR)
+                return;
 
+            if (obj.defaultValue === undefined || obj.defaultValue === null)
+                return;
+
+            obj.raw = typeToRaw(obj.defaultValue, obj.dataType);
+        };
+
+        for (const entry of this.values()) {
             if (options.communication
                 && (entry.index < 0x1000 || entry.index > 0x1FFF))
                 continue;
 
-            entry.value = entry.defaultValue;
+            if (!entry.subNumber) {
+                restore(entry);
+                continue;
+            }
+
+            // Sub-index 0 is the highest sub-index, which is not a value.
+            const maxSubIndex = entry.at(0).value;
+            for (let i = 1; i <= maxSubIndex; ++i) {
+                const sub = entry.at(i);
+                if (sub !== undefined)
+                    restore(sub);
+            }
         }
     }
 
