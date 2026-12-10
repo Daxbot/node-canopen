@@ -31,6 +31,7 @@ class Pdo extends Protocol {
         this.syncTpdo = {};
         this.syncCobId = null;
         this.updateFlags = {};
+        this.pendingWrites = {};
     }
 
     /**
@@ -306,11 +307,18 @@ class Pdo extends Protocol {
                 }
             }
             else {
-                // Send immediately on value change
+                // Send on value change. Wait until the current task ends,
+                // so that changes made together go out in one message.
                 for (const obj of pdo.dataObjects) {
                     const key = pdo.cobId.toString(16) + ':' + obj.key;
                     const callback = () => {
-                        this.write(pdo.cobId);
+                        if (this.pendingWrites[pdo.cobId])
+                            return;
+
+                        this.pendingWrites[pdo.cobId] = setImmediate(() => {
+                            delete this.pendingWrites[pdo.cobId];
+                            this.write(pdo.cobId);
+                        });
                     };
 
                     this.addUpdateCallback(obj, callback, key);
@@ -353,6 +361,9 @@ class Pdo extends Protocol {
                 }
             }
             else {
+                clearImmediate(this.pendingWrites[pdo.cobId]);
+                delete this.pendingWrites[pdo.cobId];
+
                 for (const obj of pdo.dataObjects) {
                     const key = pdo.cobId.toString(16) + ':' + obj.key;
                     this.removeUpdateCallback(obj, key);
