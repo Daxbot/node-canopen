@@ -1774,11 +1774,12 @@ class ObjectDictionary extends EventEmitter {
             });
         }
 
+        // Bit 31 is set when the EMCY object is not valid.
         const raw = Buffer.from(obj1014.raw);
         if (valid)
-            raw[3] |= (1 << 7);
-        else
             raw[3] &= ~(1 << 7);
+        else
+            raw[3] |= (1 << 7);
 
         obj1014.raw = raw;
         if (options.saveDefault)
