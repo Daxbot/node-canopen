@@ -2798,35 +2798,42 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Remove an RPDO communication/mapping parameter object.
      *
-     * @param {number} cobId - COB-ID used by the RPDO.
-     * @returns {object} removed RPDO.
+     * Pass a number to find the RPDO by its COB-ID. Pass an object with
+     * an index, such as an entry from getReceivePdos(), to remove the RPDO at
+     * that communication parameter index. Only the index form can remove a
+     * RPDO that is not valid, because such a RPDO has no usable COB-ID.
+     *
+     * @param {number | object} target - COB-ID used by the RPDO, or an
+     * object with the communication parameter index (since 6.3.0).
+     * @param {number} [target.index] - communication parameter index
+     * (0x1400..0x15FF).
+     * @returns {object | null} removed RPDO, or null if none matched. A
+     * RPDO that is not valid gives an object with only its index.
      * @since 6.0.0
      */
-    removeReceivePdo(cobId) {
-        for (let index of this.keys()) {
-            index = parseInt(index, 16);
-            if (index < 0x1400 || index > 0x15FF)
-                continue;
+    removeReceivePdo(target) {
+        const index = this._findPdoIndex(target, 0x1400, 0x15FF);
+        if (index === null)
+            return null;
 
-            const pdo = this._parsePdo(index);
-            if (pdo && pdo.cobId === cobId) {
-                this.removeEntry(index);
-                this.removeEntry(index + 0x200);
+        const pdo = this._tryParsePdo(index);
+        this.removeEntry(index);
+        if (this.getEntry(index + 0x200))
+            this.removeEntry(index + 0x200);
 
-                /**
-                 * A receive PDO was removed.
-                 *
-                 * @event ObjectDictionary#removeRpdo
-                 * @type {object}
-                 * @since 6.0.0
-                 */
-                this.emit('removeRpdo', pdo);
+        if (!pdo)
+            return { index };
 
-                return pdo;
-            }
-        }
+        /**
+         * A receive PDO was removed.
+         *
+         * @event ObjectDictionary#removeRpdo
+         * @type {object}
+         * @since 6.0.0
+         */
+        this.emit('removeRpdo', pdo);
 
-        return null;
+        return pdo;
     }
 
     /**
@@ -3037,35 +3044,93 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Remove a TPDO communication/mapping parameter object.
      *
-     * @param {number} cobId - COB-ID used by the TPDO.
-     * @returns {object} removed TPDO.
+     * Pass a number to find the TPDO by its COB-ID. Pass an object with
+     * an index, such as an entry from getTransmitPdos(), to remove the TPDO at
+     * that communication parameter index. Only the index form can remove a
+     * TPDO that is not valid, because such a TPDO has no usable COB-ID.
+     *
+     * @param {number | object} target - COB-ID used by the TPDO, or an
+     * object with the communication parameter index (since 6.3.0).
+     * @param {number} [target.index] - communication parameter index
+     * (0x1800..0x19FF).
+     * @returns {object | null} removed TPDO, or null if none matched. A
+     * TPDO that is not valid gives an object with only its index.
      * @since 6.0.0
      */
-    removeTransmitPdo(cobId) {
+    removeTransmitPdo(target) {
+        const index = this._findPdoIndex(target, 0x1800, 0x19FF);
+        if (index === null)
+            return null;
+
+        const pdo = this._tryParsePdo(index);
+        this.removeEntry(index);
+        if (this.getEntry(index + 0x200))
+            this.removeEntry(index + 0x200);
+
+        if (!pdo)
+            return { index };
+
+        /**
+         * A transmit PDO was removed.
+         *
+         * @event ObjectDictionary#removeTpdo
+         * @type {object}
+         * @since 6.0.0
+         */
+        this.emit('removeTpdo', pdo);
+
+        return pdo;
+    }
+
+    /**
+     * Find the communication parameter index of a PDO to remove.
+     *
+     * @param {number | object} target - COB-ID, or an object with an index.
+     * @param {number} first - first communication parameter index.
+     * @param {number} last - last communication parameter index.
+     * @returns {number | null} the index, or null if no PDO matched.
+     * @private
+     */
+    _findPdoIndex(target, first, last) {
+        if (target !== null && typeof target === 'object') {
+            const index = target.index;
+            if (index < first || index > last || !this.getEntry(index))
+                return null;
+
+            return index;
+        }
+
         for (let index of this.keys()) {
             index = parseInt(index, 16);
-            if (index < 0x1800 || index > 0x19FF)
+            if (index < first || index > last)
                 continue;
 
             const pdo = this._parsePdo(index);
-            if (pdo && pdo.cobId === cobId) {
-                this.removeEntry(index);
-                this.removeEntry(index + 0x200);
-
-                /**
-                 * A transmit PDO was removed.
-                 *
-                 * @event ObjectDictionary#newTpdo
-                 * @type {object}
-                 * @since 6.0.0
-                 */
-                this.emit('removeTpdo', pdo);
-
-                return pdo;
-            }
+            if (pdo && pdo.cobId === target)
+                return index;
         }
 
         return null;
+    }
+
+    /**
+     * Parse a PDO, but give null for a PDO that is not valid or not
+     * supported, instead of an error.
+     *
+     * @param {number} index - PDO communication parameter index.
+     * @returns {object | null} parsed PDO data, or null.
+     * @private
+     */
+    _tryParsePdo(index) {
+        try {
+            return this._parsePdo(index);
+        }
+        catch (e) {
+            if (e instanceof EdsError)
+                return null;
+
+            throw e;
+        }
     }
 
     /**
@@ -3131,6 +3196,7 @@ class ObjectDictionary extends EventEmitter {
         const syncStart = commEntry.at(6) ? commEntry.at(6).value : 0;
 
         const pdo = {
+            index,
             cobId,
             transmissionType,
             inhibitTime,
