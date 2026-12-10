@@ -63,6 +63,9 @@ const LssCommand = {
     SWITCH_MODE_PRODUCT_CODE: 65,
     SWITCH_MODE_REVISION_NUMBER: 66,
     SWITCH_MODE_SERIAL_NUMBER: 67,
+
+    /** Switch mode selective response. */
+    SWITCH_MODE_SELECTIVE: 68,
     FASTSCAN: 81,
     INQUIRE_VENDOR_ID: 90,
     INQUIRE_PRODUCT_CODE: 91,
@@ -386,7 +389,8 @@ class Lss extends Protocol {
      * @param {number} args.productCode - LSS consumer product-code.
      * @param {number} args.revisionNumber - LSS consumer revision-number.
      * @param {number} args.serialNumber - LSS consumer serial-number.
-     * @param {number} [args.timeout] - time until promise is rejected.
+     * @param {number} [args.timeout] - time until promise is rejected
+     * (default 20 ms).
      * @returns {Promise<LssMode>} - the actual mode of the LSS consumer.
      * @see CiA305 "Switch Mode Selective" (§3.9.2)
      */
@@ -404,12 +408,18 @@ class Lss extends Protocol {
             };
         }
 
+        const timeout = args.timeout || 20;
+
         return new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
                 reject(new LssError('timeout'));
-            }, args.timeout);
+            }, timeout);
 
-            this.pending[68] = { resolve, timer };
+            // The consumer confirms that it is in configuration mode.
+            this.pending[LssCommand.SWITCH_MODE_SELECTIVE] = {
+                resolve: () => resolve(LssMode.CONFIGURATION),
+                timer,
+            };
 
             const data = Buffer.alloc(4);
 
@@ -794,8 +804,11 @@ class Lss extends Protocol {
 
                 case LssCommand.SWITCH_MODE_SERIAL_NUMBER:
                     this.select[3] = data.readUInt32LE(1);
-                    if (checkLssAddress(this.identity, this.select))
+                    if (checkLssAddress(this.identity, this.select)) {
                         this.setMode(LssMode.CONFIGURATION);
+                        this._sendLssResponse(
+                            LssCommand.SWITCH_MODE_SELECTIVE);
+                    }
                     return;
             }
 
