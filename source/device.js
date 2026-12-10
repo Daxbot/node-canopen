@@ -77,7 +77,10 @@ class Device extends EventEmitter {
             args.enableLss = this.od.lssSupported;
 
         if (args.enableLss) {
-            this.lss.addListener('changeDeviceId', (id) => this.id = id);
+            this.lss.addListener('changeDeviceId', (id) => {
+                // The id 255 means "not configured" (CiA305)
+                this.id = (id === 0xFF) ? undefined : id;
+            });
             this.lss.start();
         }
     }

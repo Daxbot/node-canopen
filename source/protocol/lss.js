@@ -818,9 +818,17 @@ class Lss extends Protocol {
 
             switch (cs) {
                 case LssCommand.CONFIGURE_NODE_ID:
+                    // Valid ids are [1-127], and 255 for "not configured"
+                    if ((data[1] < 1 || data[1] > 0x7F) && data[1] !== 0xFF) {
+                        // Error: Node-ID out of range
+                        this._sendLssResponse(cs, 1);
+                        return;
+                    }
+
                     try {
                         /**
-                         * LssCommand.CONFIGURE_NODE_ID was received.
+                         * LssCommand.CONFIGURE_NODE_ID was received. The
+                         * value 255 means that the device has no id.
                          *
                          * @event Lss#changeDeviceId
                          * @type {number}

@@ -109,6 +109,25 @@ describe('Lss', function () {
 
             expect(nodeA.id).to.equal(0x30);
             expect(nodeB.id).to.equal(undefined);
+
+            // The id 255 removes the configuration.
+            await master.lss.configureNodeId(255);
+            expect(nodeA.id).to.equal(undefined);
+        });
+
+        it('should reject an id that is out of range', async function () {
+            await selectNodeA();
+            await master.lss.configureNodeId(0x30);
+
+            for (const id of [0, 128, 200]) {
+                const error = await master.lss.configureNodeId(id)
+                    .then(() => null, (e) => e);
+
+                expect(error, id).to.be.an.instanceof(LssError);
+                expect(error.code, id).to.equal(1);
+            }
+
+            expect(nodeA.id).to.equal(0x30);
         });
 
         it('should report services that the node does not support', async function () {
