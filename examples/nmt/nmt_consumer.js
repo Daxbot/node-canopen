@@ -20,7 +20,7 @@ async function main(device, consumerId) {
             resolve();
         });
 
-        device.nmt.addListener('heartbeat', (deviceId) => {
+        device.nmt.addListener('heartbeat', ({ deviceId }) => {
             console.log('Heartbeat detected for 0x' +  deviceId.toString(16));
         });
 
