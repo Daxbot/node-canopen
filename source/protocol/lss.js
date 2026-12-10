@@ -6,7 +6,6 @@
 
 const Protocol = require('./protocol');
 const { ObjectDictionary } = require('../object_dictionary');
-const { deprecate } = require('util');
 
 /**
  * Check an Lss address against the device address.
@@ -145,86 +144,6 @@ class Lss extends Protocol {
      */
     get mode() {
         return this._mode;
-    }
-
-    /**
-     * Vendor id.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#getIdentity} instead.
-     */
-    get vendorId() {
-        return this.od.getSubEntry(0x1018, 1).value;
-    }
-
-    /**
-     * Vendor id.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#setIdentity} instead.
-     */
-    set vendorId(value) {
-        this.od.getSubEntry(0x1018, 1).value = value;
-    }
-
-    /**
-     * Product code.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#getIdentity} instead.
-     */
-    get productCode() {
-        return this.od.getSubEntry(0x1018, 2).value;
-    }
-
-    /**
-     * Product code.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#setIdentity} instead.
-     */
-    set productCode(value) {
-        this.od.getSubEntry(0x1018, 2).value = value;
-    }
-
-    /**
-     * Revision number.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#getIdentity} instead.
-     */
-    get revisionNumber() {
-        return this.od.getSubEntry(0x1018, 3).value;
-    }
-
-    /**
-     * Revision number.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#setIdentity} instead.
-     */
-    set revisionNumber(value) {
-        this.od.getSubEntry(0x1018, 3).value = value;
-    }
-
-    /**
-     * Serial number.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#getIdentity} instead.
-     */
-    get serialNumber() {
-        return this.od.getSubEntry(0x1018, 4).value;
-    }
-
-    /**
-     * Serial number.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#setIdentity} instead.
-     */
-    set serialNumber(value) {
-        this.od.getSubEntry(0x1018, 4).value = value;
     }
 
     /**
@@ -1040,18 +959,5 @@ class Lss extends Protocol {
         this.send(0x7e4, sendBuffer);
     }
 }
-
-////////////////////////////////// Deprecated //////////////////////////////////
-
-/**
- * Initialize the device and audit the object dictionary.
- *
- * @deprecated Use {@link Lss#start} instead.
- * @function
- */
-Lss.prototype.init = deprecate(
-    function() {
-        this.start();
-    }, 'Lss.init() is deprecated. Use Lss.start() instead.');
 
 module.exports = exports = { LssMode, LssError, Lss };

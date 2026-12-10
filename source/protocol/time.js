@@ -9,7 +9,6 @@ const { ObjectDictionary } = require('../object_dictionary');
 const { DataType, EdsError } = require('canopen-eds');
 const rawToType = require('../functions/raw_to_type');
 const typeToRaw = require('../functions/type_to_raw');
-const { deprecate } = require('util');
 
 /**
  * CANopen TIME protocol handler.
@@ -28,66 +27,6 @@ class Time extends Protocol {
         this._consume = false;
         this._produce = false;
         this._cobId = null;
-    }
-
-    /**
-     * Get object 0x1012 [bit 30] - Time producer enable.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link ObjectDictionary#getTimeProducerEnable} instead.
-     */
-    get produce() {
-        return this.od.getTimeProducerEnable();
-    }
-
-    /**
-     * Set object 0x1012 [bit 30] - Time producer enable.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link ObjectDictionary#setTimeProducerEnable} instead.
-     */
-    set produce(enable) {
-        this.od.setTimeProducerEnable(enable);
-    }
-
-    /**
-     * Get object 0x1012 [bit 31] - Time consumer enable.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link ObjectDictionary#getTimeConsumerEnable} instead.
-     */
-    get consume() {
-        return this.od.getTimeConsumerEnable();
-    }
-
-    /**
-     * Set object 0x1012 [bit 31] - Time consumer enable.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link ObjectDictionary#setTimeConsumerEnable} instead.
-     */
-    set consume(enable) {
-        this.od.setTimeConsumerEnable(enable);
-    }
-
-    /**
-     * Get object 0x1012 - COB-ID TIME.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#getTimeCobId} instead.
-     */
-    get cobId() {
-        return this.od.getTimeCobId();
-    }
-
-    /**
-     * Set object 0x1012 - COB-ID TIME.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#setTimeCobId} instead.
-     */
-    set cobId(cobId) {
-        this.od.setTimeCobId(cobId);
     }
 
     /**
@@ -228,29 +167,5 @@ class Time extends Protocol {
         this._cobId = null;
     }
 }
-
-////////////////////////////////// Deprecated //////////////////////////////////
-
-/**
- * Initialize the device and audit the object dictionary.
- *
- * @deprecated Use {@link Time#start} instead.
- * @function
- */
-Time.prototype.init = deprecate(
-    function () {
-        const { ObjectType, DataType } = require('canopen-eds');
-
-        let obj1012 = this.od.getEntry(0x1012);
-        if(obj1012 === undefined) {
-            obj1012 = this.od.addEntry(0x1012, {
-                parameterName:  'COB-ID TIME',
-                objectType:     ObjectType.VAR,
-                dataType:       DataType.UNSIGNED32,
-            });
-        }
-
-        this.start();
-    }, 'Time.init() is deprecated. Use Time.start() instead.');
 
 module.exports = exports = { Time };

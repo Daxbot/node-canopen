@@ -6,7 +6,6 @@
 
 const Protocol = require('./protocol');
 const { DataObject, ObjectDictionary } = require('../object_dictionary');
-const { deprecate } = require('util');
 
 /**
  * NMT internal states.
@@ -90,40 +89,6 @@ class Nmt extends Protocol {
      */
     get state() {
         return this._state;
-    }
-
-    /**
-     * Consumer heartbeat timers (deprecated).
-     *
-     * @type {Array}
-     * @deprecated
-     */
-    get timers() {
-        let timers = {};
-        for(const [key, consumer] of Object.entries(this.consumers))
-            timers[key] = consumer.timer;
-
-        return timers;
-    }
-
-    /**
-     * Get object 0x1017 - Producer heartbeat time.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#getHeartbeatProducerTime} instead.
-     */
-    get producerTime() {
-        return this.getHeartbeatProducerTime();
-    }
-
-    /**
-     * Set object 0x1017 - Producer heartbeat time.
-     *
-     * @type {number}
-     * @deprecated Use {@link ObjectDictionary#setHeartbeatProducerTime} instead.
-     */
-    set producerTime(value) {
-        this.od.setHeartbeatProducerTime(value);
     }
 
     /**
@@ -598,89 +563,5 @@ class Nmt extends Protocol {
         this.emit('reset', resetNode);
     }
 }
-
-////////////////////////////////// Deprecated //////////////////////////////////
-
-/**
- * Initialize the device and audit the object dictionary.
- *
- * @deprecated Use {@link Nmt#start} instead.
- * @function
- */
-Nmt.prototype.init = deprecate(
-    function () {
-        const { ObjectType, DataType } = require('canopen-eds');
-
-        let obj1016 = this.od.getEntry(0x1016);
-        if(obj1016 === undefined) {
-            obj1016 = this.od.addEntry(0x1016, {
-                parameterName:  'Consumer heartbeat time',
-                objectType:     ObjectType.ARRAY,
-            });
-        }
-
-        let obj1017 = this.od.getEntry(0x1017);
-        if(obj1017 === undefined) {
-            obj1017 = this.od.addEntry(0x1017, {
-                parameterName:  'Producer heartbeat time',
-                objectType:     ObjectType.VAR,
-                dataType:       DataType.UNSIGNED32,
-            });
-        }
-
-        this.start();
-    }, 'Nmt.init() is deprecated. Use Nmt.start() instead.');
-
-/**
- * Get an entry from 0x1016 (Consumer heartbeat time).
- *
- * @param {number} deviceId - device COB-ID of the entry to get.
- * @returns {DataObject | null} the matching entry or null.
- * @deprecated Use {@link Nmt#getConsumerTime} instead.
- * @function
- */
-Nmt.prototype.getConsumer = deprecate(
-    function (deviceId) {
-        const obj1016 = this.od.getEntry(0x1016);
-        if (obj1016) {
-            const maxSubIndex = obj1016.at(0).value;
-            for (let i = 1; i <= maxSubIndex; ++i) {
-                const subObj = obj1016.at(i);
-                if (!subObj)
-                    continue;
-
-                if (subObj.raw.readUInt8(2) === deviceId)
-                    return subObj;
-            }
-        }
-
-        return null;
-    }, 'Nmt.getConsumer() is deprecated. Use Nmt.getConsumerTime() instead.');
-
-/**
- * Add an entry to 0x1016 (Consumer heartbeat time).
- *
- * @param {number} deviceId - device COB-ID to add.
- * @param {number} timeout - milliseconds before a timeout is reported.
- * @param {number} [subIndex] - sub-index to store the entry, optional.
- * @deprecated Use {@link ObjectDictionary#addHeartbeatConsumer} instead.
- * @function
- */
-Nmt.prototype.addConsumer = deprecate(
-    function (deviceId, timeout, subIndex) {
-        this.od.addHeartbeatConsumer(deviceId, timeout, { subIndex });
-    }, 'Nmt.addConsumer() is deprecated. Use ObjectDictionary.addConsumer() instead.');
-
-/**
- * Remove an entry from 0x1016 (Consumer heartbeat time).
- *
- * @param {number} deviceId - device COB-ID of the entry to remove.
- * @deprecated Use {@link ObjectDictionary#removeHeartbeatConsumer} instead.
- * @function
- */
-Nmt.prototype.removeConsumer = deprecate(
-    function (deviceId) {
-        this.od.removeHeartbeatConsumer(deviceId);
-    }, 'Nmt.removeConsumer() is deprecated. Use ObjectDictionary.removeHeartbeatConsumer() instead.');
 
 module.exports = exports = { NmtState, Nmt };

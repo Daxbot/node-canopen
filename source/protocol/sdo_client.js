@@ -11,7 +11,6 @@ const { SdoCode, SdoTransfer, ClientCommand, ServerCommand } = require('./sdo');
 const calculateCrc = require('../functions/crc');
 const rawToType = require('../functions/raw_to_type');
 const typeToRaw = require('../functions/type_to_raw');
-const { deprecate } = require('util');
 
 /**
  * Queue of pending transfers.
@@ -917,73 +916,5 @@ class SdoClient extends Protocol {
         transfer.reject(code);
     }
 }
-
-////////////////////////////////// Deprecated //////////////////////////////////
-
-/**
- * Initialize the device and audit the object dictionary.
- *
- * @deprecated Use {@link SdoClient#start()} instead.
- * @function
- */
-SdoClient.prototype.init = deprecate(
-    function () {
-        this.start();
-    }, 'SdoClient.init() is deprecated. Use SdoClient.start() instead.');
-
-/**
- * Get an SDO client parameter entry.
- *
- * @param {number} serverId - server COB-ID of the entry to get.
- * @returns {DataObject | null} the matching entry.
- * @deprecated Use {@link ObjectDictionary.getSdoClientParameters} instead.
- * @function
- */
-SdoClient.prototype.getServer = deprecate(
-    function (serverId) {
-        for (let [index, entry] of this.od.entries()) {
-            index = parseInt(index, 16);
-            if (index < 0x1280 || index > 0x12FF)
-                continue;
-
-            if (entry.at(3).value === serverId)
-                return entry;
-        }
-
-        return null;
-
-    }, 'SdoClient.getServer() is deprecated. Use ObjectDictionary.getSdoClientParameters() instead.');
-
-/**
- * Add an SDO client parameter entry.
- *
- * @param {number} serverId - server COB-ID to add.
- * @param {number} cobIdTx - Sdo COB-ID for outgoing messages (to server).
- * @param {number} cobIdRx - Sdo COB-ID for incoming messages (from server).
- * @deprecated Use {@link ObjectDictionary#addSdoClientParameter} instead.
- * @function
- */
-SdoClient.prototype.addServer = deprecate(
-    function (serverId, cobIdTx=0x600, cobIdRx=0x580) {
-        if((cobIdTx & 0x7F) == 0x0)
-            cobIdTx |= serverId;
-
-        if((cobIdRx & 0x7F) == 0x0)
-            cobIdRx |= serverId;
-
-        this.od.addSdoClientParameter(serverId, cobIdTx, cobIdRx);
-    }, 'SdoClient.addServer() is deprecated. Use ObjectDictionary.addSdoClientParameter() instead.');
-
-/**
- * Remove an SDO client parameter entry.
- *
- * @param {number} serverId - server COB-ID of the entry to remove.
- * @deprecated Use {@link ObjectDictionary#removeSdoClientParameter} instead.
- * @function
- */
-SdoClient.prototype.removeServer = deprecate(
-    function (serverId) {
-        this.od.removeSdoClientParameter(serverId);
-    }, 'SdoClient.removeServer() is deprecated. Use ObjectDictionary.removeSdoClientParameter instead.');
 
 module.exports = exports = { SdoClient };

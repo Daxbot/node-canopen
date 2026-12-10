@@ -6,11 +6,10 @@
 
 const Protocol = require('./protocol');
 const { AccessType } = require('canopen-eds');
-const { DataObject, ObjectDictionary } = require('../object_dictionary');
+const { ObjectDictionary } = require('../object_dictionary');
 const { SdoCode, SdoTransfer, ClientCommand, ServerCommand } = require('./sdo');
 const calculateCrc = require('../functions/crc');
 const rawToType = require('../functions/raw_to_type');
-const { deprecate } = require('util');
 
 /**
  * CANopen SDO protocol handler (Server).
@@ -768,71 +767,5 @@ class SdoServer extends Protocol {
         transfer.reject(code);
     }
 }
-
-////////////////////////////////// Deprecated //////////////////////////////////
-
-/**
- * Initialize the device and audit the object dictionary.
- *
- * @deprecated Use {@link SdoServer#start} instead.
- * @function
- */
-SdoServer.prototype.init = deprecate(function () {
-    this.start();
-}, 'SdoServer.init() is deprecated. Use SdoServer.start() instead.');
-
-/**
- * Get an SDO client parameter entry.
- *
- * @param {number} clientId - server COB-ID of the entry to get.
- * @returns {DataObject | null} the matching entry.
- * @deprecated Use {@link ObjectDictionary#getSdoServerParameters} instead.
- * @function
- */
-SdoServer.prototype.getClient = deprecate(
-    function (clientId) {
-        for (let [index, entry] of this.od.entries()) {
-            index = parseInt(index, 16);
-            if (index < 0x1200 || index > 0x127F)
-                continue;
-
-            if (entry.at(3) !== undefined && entry.at(3).value === clientId)
-                return entry;
-        }
-
-        return null;
-    }, 'SdoServer.getClient() is deprecated. Use ObjectDictionary.getSdoServerParameters() instead.');
-
-/**
- * Add an SDO server parameter entry.
- *
- * @param {number} clientId - client COB-ID to add.
- * @param {number} cobIdTx - Sdo COB-ID for outgoing messages (to client).
- * @param {number} cobIdRx - Sdo COB-ID for incoming messages (from client).
- * @deprecated Use {@link ObjectDictionary#addSdoServerParameter} instead.
- * @function
- */
-SdoServer.prototype.addClient = deprecate(
-    function (clientId, cobIdTx=0x580, cobIdRx=0x600) {
-        if((cobIdTx & 0x7F) == 0x0)
-            cobIdTx |= clientId;
-
-        if((cobIdRx & 0x7F) == 0x0)
-            cobIdRx |= clientId;
-
-        this.od.addSdoServerParameter(clientId, cobIdTx, cobIdRx);
-    }, 'SdoServer.addClient() is deprecated. Use ObjectDictionary.addSdoServerParameter() instead.');
-
-/**
- * Remove an SDO server parameter entry.
- *
- * @param {number} clientId - client COB-ID of the entry to remove.
- * @deprecated Use {@link ObjectDictionary#removeSdoServerParameter} instead.
- * @function
- */
-SdoServer.prototype.removeClient = deprecate(
-    function (clientId) {
-        this.od.removeSdoServerParameter(clientId);
-    }, 'SdoServer.removeClient() is deprecated. Use ObjectDictionary.removeSdoServerParameter() instead.');
 
 module.exports = exports = { SdoServer };
