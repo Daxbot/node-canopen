@@ -180,6 +180,121 @@ describe('Pdo', function () {
         });
     });
 
+    describe('Valid bit', function () {
+        // Bit 31 of the COB-ID turns a PDO off. The PDOs are in the first
+        // slots: the TPDO at 0x1800 and the RPDO at 0x1400.
+        const off = 0x8000018A;
+
+        beforeEach(function () {
+            producer.od.addTransmitPdo({
+                cobId: 0x18A,
+                transmissionType: 254,
+                dataObjects: addDataObjects(producer),
+            });
+
+            producer.nmt.startNode();
+            consumer.nmt.startNode();
+        });
+
+        it('should stop a TPDO when bit 31 is set', async function () {
+            producer.setValueArray(0x1800, 1, off);
+            producer.setValue(0x2000, 1);
+            await sleep(20);
+
+            expect(sent(0x18A)).to.equal(0);
+            expect(() => producer.pdo.write(0x18A)).to.throw(EdsError);
+        });
+
+        it('should start a TPDO when bit 31 is cleared', async function () {
+            producer.setValueArray(0x1800, 1, off);
+            producer.setValueArray(0x1800, 1, 0x18A);
+
+            const received = waitFor(consumer.pdo, 'pdo');
+            producer.setValue(0x2000, 1);
+
+            await received;
+            expect(sent(0x18A)).to.equal(1);
+            expect(consumer.getValue(0x2000)).to.equal(1);
+        });
+
+        it('should stop and start an RPDO with bit 31', async function () {
+            consumer.setValueArray(0x1400, 1, off);
+
+            let received = collect(consumer.pdo, 'pdo', 20);
+            producer.setValue(0x2000, 1);
+            expect(await received).to.be.empty;
+            expect(consumer.getValue(0x2000)).to.equal(0);
+
+            consumer.setValueArray(0x1400, 1, 0x18A);
+
+            received = waitFor(consumer.pdo, 'pdo');
+            producer.setValue(0x2000, 2);
+            await received;
+            expect(consumer.getValue(0x2000)).to.equal(2);
+        });
+
+        it('should use the new mapping when the TPDO is turned on',
+            async function () {
+                producer.setValueArray(0x1800, 1, off);
+                producer.setValueArray(0x1A00, 0, 1);
+                producer.setValueArray(0x1800, 1, 0x18A);
+
+                producer.setValue(0x2000, 3);
+                await sleep(20);
+
+                const messages = bus.filter((m) => m.id === 0x18A);
+                expect(messages).to.have.lengthOf(1);
+                expect(messages[0].data).to.deep.equal(Buffer.from([3]));
+            });
+
+        it('should follow a write to bit 31 over SDO', async function () {
+            producer.od.addSdoServerParameter(consumer.id, 0x58A, 0x60A);
+            consumer.od.addSdoClientParameter(producer.id, 0x60A, 0x58A);
+
+            await consumer.sdo.download({
+                serverId: producer.id,
+                index: 0x1800,
+                subIndex: 1,
+                dataType: DataType.UNSIGNED32,
+                data: off,
+            });
+
+            producer.setValue(0x2000, 1);
+            await sleep(20);
+            expect(sent(0x18A)).to.equal(0);
+
+            await consumer.sdo.download({
+                serverId: producer.id,
+                index: 0x1800,
+                subIndex: 1,
+                dataType: DataType.UNSIGNED32,
+                data: 0x18A,
+            });
+
+            const received = waitFor(consumer.pdo, 'pdo');
+            producer.setValue(0x2000, 2);
+            await received;
+            expect(consumer.getValue(0x2000)).to.equal(2);
+        });
+
+        it('should not start a TPDO when bit 31 is set before start',
+            async function () {
+                producer.stop();
+                producer.setValueArray(0x1800, 1, off);
+                producer.start();
+                producer.nmt.startNode();
+
+                producer.setValue(0x2000, 1);
+                await sleep(20);
+                expect(sent(0x18A)).to.equal(0);
+
+                producer.setValueArray(0x1800, 1, 0x18A);
+                producer.setValue(0x2000, 2);
+                await sleep(20);
+                expect(sent(0x18A)).to.equal(1);
+            });
+    });
+
     describe('Timing', function () {
         it('should send on the event timer', async function () {
             producer.od.addTransmitPdo({
