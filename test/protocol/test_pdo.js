@@ -81,7 +81,9 @@ describe('Pdo', function () {
         });
 
         it('should copy mapped values to the consumer', async function () {
-            const received = waitFor(consumer.pdo, 'pdo');
+            // Each change sends a PDO. Wait for the one with both values.
+            const received = waitFor(consumer.pdo, 'pdo',
+                () => consumer.getValue(0x2001) === -2);
 
             producer.setRawArray(0x2002, 1, Buffer.from([4, 3, 2, 1]));
             producer.setValue(0x2001, -2);
@@ -96,14 +98,20 @@ describe('Pdo', function () {
             expect(consumer.getValueArray(0x2002, 1)).to.equal(0x01020304);
         });
 
-        it('should send on request', async function () {
+        it('should send when a mapped sub-entry changes', async function () {
             const received = waitFor(consumer.pdo, 'pdo');
-
             producer.setValueArray(0x2002, 1, 7);
-            producer.pdo.write(0x18A);
 
             await received;
             expect(consumer.getValueArray(0x2002, 1)).to.equal(7);
+        });
+
+        it('should send on request', async function () {
+            producer.pdo.write(0x18A);
+            producer.pdo.write(0x18A);
+            await sleep(20);
+
+            expect(sent(0x18A)).to.equal(2);
         });
 
         it('should not send a TPDO that is not mapped', function () {
