@@ -31,16 +31,11 @@ describe('Lss', function () {
 
     /**
      * Switch node A to configuration mode.
+     *
+     * @returns {Promise<number>} the mode that node A confirms.
      */
-    async function selectNodeA() {
-        const changed = waitFor(nodeA.lss, 'changeMode');
-
-        // The consumer does not confirm the switch, so do not wait for the
-        // result of the request.
-        master.lss.switchModeSelective({ ...identityA, timeout: 20 })
-            .catch(() => {});
-
-        await changed;
+    function selectNodeA() {
+        return master.lss.switchModeSelective(identityA);
     }
 
     describe('Mode switching', function () {
@@ -65,10 +60,22 @@ describe('Lss', function () {
 
         it('should switch only the node with the identity', async function () {
             const other = collect(nodeB.lss, 'changeMode', 20);
-            await selectNodeA();
 
+            expect(await selectNodeA()).to.equal(LssMode.CONFIGURATION);
             expect(nodeA.lss.mode).to.equal(LssMode.CONFIGURATION);
             expect(await other).to.be.empty;
+            expect(nodeB.lss.mode).to.equal(LssMode.OPERATION);
+        });
+
+        it('should time out if no node has the identity', async function () {
+            const request = master.lss.switchModeSelective({
+                ...identityA,
+                serialNumber: 1,
+                timeout: 10,
+            });
+
+            await expect(request).to.be.rejectedWith(LssError, 'timeout');
+            expect(nodeA.lss.mode).to.equal(LssMode.OPERATION);
             expect(nodeB.lss.mode).to.equal(LssMode.OPERATION);
         });
     });
