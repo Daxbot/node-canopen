@@ -1,6 +1,6 @@
 const Device = require('./source/device');
-const { EdsError, DataObject, Eds } = require('./source/eds');
-const { ObjectType, AccessType, DataType } = require('./source/types');
+const { DataObject, ObjectDictionary } = require('./source/object_dictionary');
+const { ObjectType, AccessType, DataType, EdsError } = require('canopen-eds');
 
 const {
     EmcyType,
@@ -24,7 +24,7 @@ const {
 module.exports = exports = {
     Device,
     DataObject,
-    Eds,
+    ObjectDictionary,
     EdsError,
     SdoError,
     SdoCode,

@@ -1,138 +1,143 @@
 /**
- * @file Implements a CANopen Electronic Data Sheet (EDS)
+ * @file Implements a CANopen Object Dictionary (OD)
  * @author Wilkins White
  * @copyright 2024 Daxbot
  */
 
 // External modules
-const { EOL } = require('os');
 const EventEmitter = require('events');
+const path = require('path');
 const fs = require('fs');
-const ini = require('ini');
+
+const { ObjectType, AccessType, DataType, Eds, EdsError, parseEds } = require('canopen-eds');
+const { parseXdd } = require('canopen-xdd');
 
 // Local modules
-const { ObjectType, AccessType, DataType, } = require('./types');
 const rawToType = require('./functions/raw_to_type');
 const typeToRaw = require('./functions/type_to_raw');
 
 /**
- * Parse EDS date and time.
+ * Copy a model object. A model holds only plain objects, arrays and
+ * primitive values.
  *
- * @param {string} time - time string (hh:mm[AM|PM]).
- * @param {string} date - date string (mm-dd-yyyy).
- * @returns {Date} parsed Date.
+ * @param {*} value - the value to copy.
+ * @returns {*} the copy.
  * @private
  */
-function parseDate(time, date) {
-    const postMeridiem = time.includes('PM');
+function copyModel(value) {
+    if (Array.isArray(value))
+        return value.map(copyModel);
 
-    time = time
-        .replace('AM', '')
-        .replace('PM', '');
+    if (value !== null && typeof value === 'object') {
+        const copy = {};
+        for (const [key, item] of Object.entries(value))
+            copy[key] = copyModel(item);
 
-    let [hours, minutes] = time.split(':');
-    let [month, day, year] = date.split('-');
+        return copy;
+    }
 
-    hours = parseInt(hours);
-    minutes = parseInt(minutes);
-    month = parseInt(month);
-    day = parseInt(day);
-    year = parseInt(year);
-
-    if (postMeridiem)
-        hours += 12;
-
-    return new Date(year, month - 1, day, hours, minutes);
+    return value;
 }
 
 /**
- * Helper method to turn EDS file data into {@link DataObject} data.
+ * Convert an entry of a canopen-eds model to {@link DataObject} creation data.
  *
- * @param {object} data - EDS style data to convert.
- * @returns {object} DataObject style data.
+ * The model has fields that DataObject does not accept for every object type,
+ * for example pdoMapping on a DOMAIN. This function passes only the fields
+ * that apply to the object type, and leaves out fields that are not set.
+ *
+ * @param {object} entry - model entry.
+ * @returns {object} DataObject creation data.
  * @private
  */
-function edsToEntry(data) {
-    return {
-        parameterName: data['ParameterName'],
-        subNumber: parseInt(data['SubNumber']) || undefined,
-        objectType: parseInt(data['ObjectType']) || undefined,
-        dataType: parseInt(data['DataType']) || undefined,
-        lowLimit: parseInt(data['LowLimit']) || undefined,
-        highLimit: parseInt(data['HighLimit']) || undefined,
-        accessType: data['AccessType'],
-        defaultValue: data['DefaultValue'],
-        pdoMapping: data['PDOMapping'],
-        objFlags: parseInt(data['ObjFlags']) || undefined,
-        compactSubObj: parseInt(data['CompactSubObj']) || undefined
+function modelToEntry(entry) {
+    const objectType = entry.objectType || ObjectType.VAR;
+    const data = {
+        parameterName: entry.parameterName,
+        objectType,
+        objFlags: entry.objFlags,
     };
-}
 
-/**
- * Formats a {@link DataObject} for writing to an EDS file.
- *
- * @param {DataObject} entry - DataObject style data to convert.
- * @returns {object} EDS style data.
- * @private
- */
-function entryToEds(entry) {
-    if(!DataObject.isDataObject(entry))
-        throw new TypeError('entry is not a DataObject');
+    const parseLimit = (limit) => {
+        if (limit === undefined || limit === null || limit === '')
+            return undefined;
 
-    let data = {};
+        return (typeof limit === 'string') ? parseInt(limit) : limit;
+    };
 
-    data['ParameterName'] = entry.parameterName;
-    data['ObjectType'] = `0x${entry.objectType.toString(16)}`;
+    switch (objectType) {
+        case ObjectType.DEFTYPE:
+        case ObjectType.VAR:
+            data.dataType = entry.dataType;
+            data.accessType = entry.accessType;
+            data.defaultValue = entry.defaultValue;
+            data.pdoMapping = entry.pdoMapping;
+            data.lowLimit = parseLimit(entry.lowLimit);
+            data.highLimit = parseLimit(entry.highLimit);
+            break;
+        case ObjectType.DOMAIN:
+            data.dataType = entry.dataType;
+            data.accessType = entry.accessType;
+            data.defaultValue = entry.defaultValue;
+            break;
+        case ObjectType.DEFSTRUCT:
+        case ObjectType.ARRAY:
+        case ObjectType.RECORD:
+            if (entry.compactSubObj) {
+                data.compactSubObj = entry.compactSubObj;
+                data.dataType = entry.dataType;
+                data.accessType = entry.accessType;
+                data.defaultValue = entry.defaultValue;
+                data.pdoMapping = entry.pdoMapping;
+            }
+            break;
+    }
 
-    if (entry.subNumber !== undefined)
-        data['SubNumber'] = `0x${entry.subNumber.toString(16)}`;
-
-    if (entry.dataType !== undefined)
-        data['DataType'] = `0x${entry.dataType.toString(16)}`;
-
-    if (entry.lowLimit !== undefined)
-        data['LowLimit'] = entry.lowLimit.toString();
-
-    if (entry.highLimit !== undefined)
-        data['HighLimit'] = entry.highLimit.toString();
-
-    if (entry.accessType !== undefined)
-        data['AccessType'] = entry.accessType;
-
-    if (entry.defaultValue !== undefined)
-        data['DefaultValue'] = entry.defaultValue.toString();
-
-    if (entry.pdoMapping !== undefined)
-        data['PDOMapping'] = (entry.pdoMapping) ? '1' : '0';
-
-    if (entry.objFlags !== undefined)
-        data['ObjFlags'] = entry.objFlags.toString();
-
-    if (entry.compactSubObj !== undefined)
-        data['CompactSubObj'] = (entry.compactSubObj) ? '1' : '0';
+    for (const [key, value] of Object.entries(data)) {
+        if (value === undefined)
+            delete data[key];
+    }
 
     return data;
 }
 
 /**
- * Errors generated due to an improper EDS configuration.
+ * Convert a {@link DataObject} to an entry of a canopen-eds model.
  *
- * @param {string} message - error message.
+ * The fields of the original model entry that DataObject does not use, for
+ * example storageLocation, are kept.
+ *
+ * @param {DataObject} obj - the DataObject to convert.
+ * @param {object} [original] - the model entry that obj was loaded from.
+ * @returns {object} model entry.
+ * @private
  */
-class EdsError extends Error {
-    constructor(message) {
-        super(message);
+function entryToModel(obj, original = {}) {
+    const entry = copyModel(original);
+    delete entry.subObjects;
 
-        this.name = this.constructor.name;
-        Error.captureStackTrace(this, this.constructor);
+    entry.parameterName = obj.parameterName;
+    entry.objectType = obj.objectType;
+
+    for (const key of ['dataType', 'accessType', 'pdoMapping', 'objFlags',
+        'compactSubObj']) {
+        if (obj[key] !== undefined)
+            entry[key] = obj[key];
     }
+
+    for (const key of ['defaultValue', 'lowLimit', 'highLimit']) {
+        if (obj[key] !== undefined)
+            entry[key] = String(obj[key]);
+    }
+
+    return entry;
 }
 
 /**
  * A CANopen Data Object.
  *
- * DataObjects should not be created directly, use {@link Eds#addEntry} or
- * {@link Eds#addSubEntry} instead.
+ * DataObjects should not be created directly, use {@link ObjectDictionary#addEntry} or
+ * {@link ObjectDictionary#addSubEntry} instead.
  *
  * @param {string} key - object index key (e.g., 1018sub3)
  * @param {object} data - creation parameters.
@@ -153,8 +158,16 @@ class DataObject extends EventEmitter {
     constructor(key, data) {
         super();
 
-        Object.assign(this, data);
-        this.parent = null;
+        // subNumber is a computed getter, so do not copy it.
+        const rest = { ...data };
+        delete rest.subNumber;
+        Object.assign(this, rest);
+        Object.defineProperty(this, 'parent', {
+            value: null,
+            writable: true,
+            enumerable: false,
+            configurable: true,
+        });
 
         this.key = key;
         if (this.key === undefined)
@@ -247,8 +260,8 @@ class DataObject extends EventEmitter {
                     }
                 }
 
-                // Create sub-objects array
-                this._subObjects = [];
+                // Create sub-objects map
+                this._subObjects = new Map();
                 Object.defineProperty(this, '_subObjects', {
                     enumerable: false
                 });
@@ -301,7 +314,7 @@ class DataObject extends EventEmitter {
     }
 
     /**
-     * The Eds index.
+     * The ObjectDictionary index.
      *
      * @type {number}
      */
@@ -310,7 +323,7 @@ class DataObject extends EventEmitter {
     }
 
     /**
-     * The Eds subIndex.
+     * The ObjectDictionary subIndex.
      *
      * @type {number | null}
      */
@@ -419,6 +432,18 @@ class DataObject extends EventEmitter {
     }
 
     /**
+     * Number of sub-entries including sub-index 0, or undefined for VAR/DOMAIN.
+     *
+     * @type {number | undefined}
+     */
+    get subNumber() {
+        if (!this._subObjects)
+            return undefined;
+
+        return this._subObjects.size;
+    }
+
+    /**
      * Size of the raw data in bytes including sub-entries.
      *
      * @type {number}
@@ -428,11 +453,9 @@ class DataObject extends EventEmitter {
             return this.raw.length;
 
         let size = 0;
-        for (let i = 1; i <= this._subObjects[0].value; ++i) {
-            if (this._subObjects[i] === undefined)
-                continue;
-
-            size += this._subObjects[i].size;
+        for (const [k, sub] of this._subObjects) {
+            if (k === 0) continue;
+            size += sub.size;
         }
 
         return size;
@@ -448,11 +471,9 @@ class DataObject extends EventEmitter {
             return this._raw;
 
         const data = [];
-        for (let i = 1; i <= this._subObjects[0].value; ++i) {
-            if (this._subObjects[i] === undefined)
-                continue;
-
-            data.push(this._subObjects[i].raw);
+        for (const [k, sub] of this._subObjects) {
+            if (k === 0) continue;
+            data.push(sub.raw);
         }
 
         return data;
@@ -467,7 +488,7 @@ class DataObject extends EventEmitter {
         if (raw === undefined || raw === null)
             raw = typeToRaw(0, this.dataType);
 
-        if(this.raw && Buffer.compare(raw, this.raw) == 0)
+        if (this.raw && Buffer.compare(raw, this.raw) == 0)
             return;
 
         this._raw = raw;
@@ -478,18 +499,15 @@ class DataObject extends EventEmitter {
      * The cooked value.
      *
      * @type {number | bigint | string | Date}
-     * @see {@link Eds.typeToRaw}
      */
     get value() {
         if (!this.subNumber)
             return rawToType(this.raw, this.dataType, this.scaleFactor);
 
         const data = [];
-        for (let i = 1; i <= this._subObjects[0].value; ++i) {
-            if (this._subObjects[i] === undefined)
-                continue;
-
-            data.push(this._subObjects[i].value);
+        for (const [k, sub] of this._subObjects) {
+            if (k === 0) continue;
+            data.push(sub.value);
         }
 
         return data;
@@ -546,7 +564,7 @@ class DataObject extends EventEmitter {
         if (!this._subObjects)
             throw new TypeError('not an Array type');
 
-        return this._subObjects[index];
+        return this._subObjects.get(index);
     }
 
     /**
@@ -556,7 +574,7 @@ class DataObject extends EventEmitter {
      * @param {DataObject | object} data - An existing {@link DataObject} or
      * the data to create one.
      * @returns {DataObject} new DataObject.
-     * @see {@link Eds#addSubEntry}
+     * @see {@link ObjectDictionary#addSubEntry}
      * @private
      */
     addSubObject(subIndex, data) {
@@ -565,9 +583,14 @@ class DataObject extends EventEmitter {
 
         const key = this.key + 'sub' + subIndex;
         const entry = new DataObject(key, data);
-        entry.parent = this;
+        Object.defineProperty(entry, 'parent', {
+            value: this,
+            writable: true,
+            enumerable: false,
+            configurable: true,
+        });
 
-        this._subObjects[subIndex] = entry;
+        this._subObjects.set(subIndex, entry);
 
         // Allow access to the sub-object using bracket notation
         if (!Object.prototype.hasOwnProperty.call(this, subIndex)) {
@@ -577,15 +600,8 @@ class DataObject extends EventEmitter {
         }
 
         // Update max sub-index
-        if (this._subObjects[0].value < subIndex)
-            this._subObjects[0]._raw.writeUInt8(subIndex);
-
-        // Update subNumber
-        this.subNumber = 1;
-        for (let i = 1; i <= this._subObjects[0].value; ++i) {
-            if (this._subObjects[i] !== undefined)
-                this.subNumber += 1;
-        }
+        if (this._subObjects.get(0).value < subIndex)
+            this._subObjects.get(0)._raw.writeUInt8(subIndex);
 
         return entry;
     }
@@ -595,32 +611,20 @@ class DataObject extends EventEmitter {
      *
      * @param {number} subIndex - sub-entry index to remove.
      * @returns {DataObject} removed DataObject.
-     * @see {@link Eds#removeSubEntry}
+     * @see {@link ObjectDictionary#removeSubEntry}
      * @private
      */
     removeSubObject(subIndex) {
         if (!this._subObjects)
             throw new TypeError('not an Array type');
 
-        const obj = this._subObjects[subIndex];
-        delete this._subObjects[subIndex];
+        const obj = this._subObjects.get(subIndex);
+        this._subObjects.delete(subIndex);
 
         // Update max sub-index
-        if (subIndex >= this._subObjects[0].value) {
-            // Find the next highest sub-index
-            for (let i = subIndex; i >= 0; --i) {
-                if (this._subObjects[i] !== undefined) {
-                    this._subObjects[0]._raw.writeUInt8(i);
-                    break;
-                }
-            }
-        }
-
-        // Update subNumber
-        this.subNumber = 1;
-        for (let i = 1; i <= this._subObjects[0].value; ++i) {
-            if (this._subObjects[i] !== undefined)
-                this.subNumber += 1;
+        if (subIndex >= this._subObjects.get(0).value) {
+            const maxSubIndex = Math.max(...this._subObjects.keys());
+            this._subObjects.get(0)._raw.writeUInt8(maxSubIndex);
         }
 
         return obj;
@@ -634,7 +638,7 @@ class DataObject extends EventEmitter {
      * @private
      */
     _emitUpdate(obj) {
-        if(this.parent) {
+        if (this.parent) {
             this.parent._emitUpdate(this);
         }
         else {
@@ -649,111 +653,44 @@ class DataObject extends EventEmitter {
 }
 
 /**
- * A CANopen Electronic Data Sheet.
+ * A CANopen Object Dictionary.
  *
- * This class provides methods for loading and saving CANopen EDS v4.0 files.
+ * This class holds the {@link DataObject} entries of a device. Use
+ * canopen-eds or canopen-xdd to read and write the device description files,
+ * or {@link ObjectDictionary.fromFile} to read one directly.
  *
- * @param {object} info - file info.
- * @param {string} info.fileName - file name.
- * @param {string} info.fileVersion - file version.
- * @param {string} info.fileRevision - file revision.
- * @param {string} info.description - What the file is for.
- * @param {Date} info.creationDate - When the file was created.
- * @param {string} info.createdBy - Who created the file.
- * @param {string} info.vendorName - The device vendor name.
- * @param {number} info.vendorNumber - the device vendor number.
- * @param {string} info.productName - the device product name.
- * @param {number} info.productNumber - the device product number.
- * @param {number} info.revisionNumber - the device revision number.
- * @param {string} info.orderCode - the device order code.
- * @param {Array<number>} info.baudRates - supported buadrates
- * @param {boolean} info.lssSupported - true if LSS is supported.
+ * @param {Eds | object} [source] - a canopen-eds Eds, or a model object as
+ * parseEds and parseXdd return it. The default is a new Eds, which has the
+ * mandatory entries.
  * @see CiA306 "Electronic data sheet specification for CANopen"
  */
-class Eds extends EventEmitter {
-    constructor(info = {}) {
+class ObjectDictionary extends EventEmitter {
+    constructor(source) {
         super();
 
-        this.fileInfo = {
-            EDSVersion: '4.0'
-        };
+        if (source === undefined)
+            source = new Eds();
 
-        this.deviceInfo = {
-            SimpleBootUpMaster: 0,
-            SimpleBootUpSlave: 0,
-            Granularity: 8,
-            DynamicChannelsSupported: 0,
-            CompactPDO: 0,
-            GroupMessaging: 0,
-        };
+        if (source instanceof Eds)
+            source = source.model;
 
-        this.dummyUsage = {};
-        this._dataObjects = {};
-        this.comments = [];
-        this.nameLookup = {};
+        if (!source || typeof source !== 'object')
+            throw new TypeError('source must be an Eds or a model object');
 
-        if(typeof info === 'object') {
-            // fileInfo
-            this.fileName = info.fileName || '';
-            this.fileVersion = info.fileVersion || 1;
-            this.fileRevision = info.fileRevision || 1;
-            this.description = info.description || '';
-            this.creationDate = info.creationDate || new Date();
-            this.createdBy = info.createdBy || 'node-canopen';
-
-            // deviceInfo
-            this.vendorName = info.vendorName || '';
-            this.vendorNumber = info.vendorNumber || 0;
-            this.productName = info.productName || '';
-            this.productNumber = info.productNumber || 0;
-            this.revisionNumber = info.revisionNumber || 0;
-            this.orderCode = info.orderCode || '';
-            this.baudRates = info.baudRates || [];
-            this.lssSupported = info.lssSupported || false;
-
-            // Add default data types
-            for (const [name, index] of Object.entries(DataType)) {
-                this.addEntry(index, {
-                    parameterName: name,
-                    objectType: ObjectType.DEFTYPE,
-                    dataType: DataType[name],
-                    accessType: AccessType.READ_WRITE,
-                });
-            }
-
-            // Add mandatory objects (0x1000, 0x1001, 0x1018)
-            this.addEntry(0x1000, {
-                parameterName: 'Device type',
-                objectType: ObjectType.VAR,
-                dataType: DataType.UNSIGNED32,
-                accessType: AccessType.READ_ONLY,
-            });
-
-            this.setErrorRegister(0);
-
-            this.setIdentity({
-                vendorId: info.vendorNumber,
-                productCode: info.productNumber,
-                revisionNumber: info.revisionNumber,
-                serialNumber: 0,
-            });
-        }
-        else if(typeof info === 'string') {
-            this.load(info);
-        }
+        this._loadModel(source);
     }
 
     /**
-     * Constructs and returns the Eds DataObjects keyed by decimal string. This
-     * is provided to support old tools. For new code use the new Eds iterator
+     * Constructs and returns the DataObjects keyed by decimal string. This
+     * is provided to support old tools. For new code use the iterator
      * methods (keyed by hex string) instead.
      *
      * @type {object}
-     * @deprecated Use {@link Eds#entries} instead.
+     * @deprecated Use {@link ObjectDictionary#entries} instead.
      */
     get dataObjects() {
         const entries = {};
-        for(const entry of this.values())
+        for (const entry of this.values())
             entries[entry.index] = entry;
 
         return entries;
@@ -764,316 +701,16 @@ class Eds extends EventEmitter {
     }
 
     /**
-     * File name.
-     *
-     * @type {string}
-     */
-    get fileName() {
-        return this.fileInfo['FileName'];
-    }
-
-    set fileName(value) {
-        this.fileInfo['FileName'] = String(value);
-    }
-
-    /**
-     * File version (8-bit unsigned integer).
-     *
-     * @type {number}
-     */
-    get fileVersion() {
-        return this.fileInfo['FileVersion'];
-    }
-
-    set fileVersion(value) {
-        this.fileInfo['FileVersion'] = Number(value);
-    }
-
-    /**
-     * File revision (8-bit unsigned integer).
-     *
-     * @type {number}
-     */
-    get fileRevision() {
-        return this.fileInfo['FileRevision'];
-    }
-
-    set fileRevision(value) {
-        this.fileInfo['FileRevision'] = Number(value);
-    }
-
-    /**
-     * File description.
-     *
-     * @type {string}
-     */
-    get description() {
-        return this.fileInfo['Description'];
-    }
-
-    set description(value) {
-        this.fileInfo['Description'] = String(value);
-    }
-
-    /**
-     * File creation time.
-     *
-     * @type {Date}
-     */
-    get creationDate() {
-        const time = this.fileInfo['CreationTime'];
-        const date = this.fileInfo['CreationDate'];
-        return parseDate(time, date);
-    }
-
-    set creationDate(value) {
-        const hours = value.getHours().toString().padStart(2, '0');
-        const minutes = value.getMinutes().toString().padStart(2, '0');
-        const time = hours + ':' + minutes;
-
-        const month = (value.getMonth() + 1).toString().padStart(2, '0');
-        const day = value.getDate().toString().padStart(2, '0');
-        const year = value.getFullYear().toString();
-        const date = month + '-' + day + '-' + year;
-
-        this.fileInfo['CreationTime'] = time;
-        this.fileInfo['CreationDate'] = date;
-    }
-
-    /**
-     * Name or description of the file creator (max 245 characters).
-     *
-     * @type {string}
-     */
-    get createdBy() {
-        return this.fileInfo['CreatedBy'];
-    }
-
-    set createdBy(value) {
-        this.fileInfo['CreatedBy'] = String(value);
-    }
-
-    /**
-     * Time of the last modification.
-     *
-     * @type {Date}
-     */
-    get modificationDate() {
-        const time = this.fileInfo['ModificationTime'];
-        const date = this.fileInfo['ModificationDate'];
-        return parseDate(time, date);
-    }
-
-    set modificationDate(value) {
-        const hours = value.getHours().toString().padStart(2, '0');
-        const minutes = value.getMinutes().toString().padStart(2, '0');
-        const time = hours + ':' + minutes;
-
-        const month = (value.getMonth() + 1).toString().padStart(2, '0');
-        const day = value.getDate().toString().padStart(2, '0');
-        const year = value.getFullYear().toString();
-        const date = month + '-' + day + '-' + year;
-
-        this.fileInfo['ModificationTime'] = time;
-        this.fileInfo['ModificationDate'] = date;
-    }
-
-    /**
-     * Name or description of the last modifier (max 244 characters).
-     *
-     * @type {string}
-     */
-    get modifiedBy() {
-        return this.fileInfo['ModifiedBy'];
-    }
-
-    set modifiedBy(value) {
-        this.fileInfo['ModifiedBy'] = String(value);
-    }
-
-    /**
-     * Vendor name (max 244 characters).
-     *
-     * @type {string}
-     */
-    get vendorName() {
-        return this.deviceInfo['VendorName'];
-    }
-
-    set vendorName(value) {
-        this.deviceInfo['VendorName'] = String(value);
-    }
-
-    /**
-     * Unique vendor ID (32-bit unsigned integer).
-     *
-     * @type {number}
-     */
-    get vendorNumber() {
-        return this.deviceInfo['VendorNumber'];
-    }
-
-    set vendorNumber(value) {
-        this.deviceInfo['VendorNumber'] = Number(value);
-    }
-
-    /**
-     * Product name (max 243 characters).
-     *
-     * @type {string}
-     */
-    get productName() {
-        return this.deviceInfo['ProductName'];
-    }
-
-    set productName(value) {
-        this.deviceInfo['ProductName'] = String(value);
-    }
-
-    /**
-     * Product code (32-bit unsigned integer).
-     *
-     * @type {number}
-     */
-    get productNumber() {
-        return this.deviceInfo['ProductNumber'];
-    }
-
-    set productNumber(value) {
-        this.deviceInfo['ProductNumber'] = Number(value);
-    }
-
-    /**
-     * Revision number (32-bit unsigned integer).
-     *
-     * @type {number}
-     */
-    get revisionNumber() {
-        return this.deviceInfo['RevisionNumber'];
-    }
-
-    set revisionNumber(value) {
-        this.deviceInfo['RevisionNumber'] = Number(value);
-    }
-
-    /**
-     * Product order code (max 245 characters).
-     *
-     * @type {string}
-     */
-    get orderCode() {
-        return this.deviceInfo['OrderCode'];
-    }
-
-    set orderCode(value) {
-        this.deviceInfo['OrderCode'] = String(value);
-    }
-
-    /**
-     * Supported baud rates.
-     *
-     * @type {Array<number>}
-     */
-    get baudRates() {
-        let rates = [];
-
-        if (parseInt(this.deviceInfo['BaudRate_10']))
-            rates.push(10000);
-        if (parseInt(this.deviceInfo['BaudRate_20']))
-            rates.push(20000);
-        if (parseInt(this.deviceInfo['BaudRate_50']))
-            rates.push(50000);
-        if (parseInt(this.deviceInfo['BaudRate_125']))
-            rates.push(125000);
-        if (parseInt(this.deviceInfo['BaudRate_250']))
-            rates.push(250000);
-        if (parseInt(this.deviceInfo['BaudRate_500']))
-            rates.push(500000);
-        if (parseInt(this.deviceInfo['BaudRate_800']))
-            rates.push(800000);
-        if (parseInt(this.deviceInfo['BaudRate_1000']))
-            rates.push(1000000);
-
-        return rates;
-    }
-
-    set baudRates(rates) {
-        this.deviceInfo['BaudRate_10'] = rates.includes(10000) ? '1' : '0';
-        this.deviceInfo['BaudRate_20'] = rates.includes(20000) ? '1' : '0';
-        this.deviceInfo['BaudRate_50'] = rates.includes(50000) ? '1' : '0';
-        this.deviceInfo['BaudRate_125'] = rates.includes(125000) ? '1' : '0';
-        this.deviceInfo['BaudRate_250'] = rates.includes(250000) ? '1' : '0';
-        this.deviceInfo['BaudRate_500'] = rates.includes(500000) ? '1' : '0';
-        this.deviceInfo['BaudRate_800'] = rates.includes(800000) ? '1' : '0';
-        this.deviceInfo['BaudRate_1000'] = rates.includes(1e6) ? '1' : '0';
-    }
-
-    /**
-     * Indicates simple boot-up master functionality (not supported).
+     * Indicates if LSS functionality is supported.
      *
      * @type {boolean}
      */
-    get simpleBootUpMaster() {
-        return !!parseInt(this.deviceInfo['SimpleBootUpMaster']);
+    get lssSupported() {
+        return !!this.deviceInfo.lssSupported;
     }
 
-    set simpleBootUpMaster(value) {
-        this.deviceInfo['SimpleBootUpMaster'] = (value) ? 1 : 0;
-    }
-
-    /**
-     * Indicates simple boot-up slave functionality (not supported).
-     *
-     * @type {boolean}
-     */
-    get simpleBootUpSlave() {
-        return !!parseInt(this.deviceInfo['SimpleBootUpSlave']);
-    }
-
-    set simpleBootUpSlave(value) {
-        this.deviceInfo['SimpleBootUpSlave'] = (value) ? 1 : 0;
-    }
-
-    /**
-     * Provides the granularity allowed for the mapping on this device - most
-     * devices support a granularity of 8. (8-bit integer, max 64).
-     *
-     * @type {number}
-     */
-    get granularity() {
-        return parseInt(this.deviceInfo['Granularity']);
-    }
-
-    set granularity(value) {
-        this.deviceInfo['Granularity'] = value;
-    }
-
-    /**
-     * Indicates the facility of dynamic variable generation (not supported).
-     *
-     * @type {boolean}
-     * @see CiA302
-     */
-    get dynamicChannelsSupported() {
-        return !!parseInt(this.deviceInfo['DynamicChannelsSupported']);
-    }
-
-    set dynamicChannelsSupported(value) {
-        this.deviceInfo['DynamicChannelsSupported'] = (value) ? 1 : 0;
-    }
-
-    /**
-     * Indicates the facility of multiplexed PDOs (not supported).
-     *
-     * @type {boolean}
-     * @see CiA301
-     */
-    get groupMessaging() {
-        return !!parseInt(this.deviceInfo['GroupMessaging']);
-    }
-
-    set groupMessaging(value) {
-        this.deviceInfo['GroupMessaging'] = (value) ? 1 : 0;
+    set lssSupported(value) {
+        this.deviceInfo.lssSupported = !!value;
     }
 
     /**
@@ -1109,162 +746,137 @@ class Eds extends EventEmitter {
     }
 
     /**
-     * Indicates if LSS functionality is supported.
+     * Create a new ObjectDictionary from an EDS or XDD file.
      *
-     * @type {boolean}
+     * @param {string} filePath - path to the file. The extension selects the
+     * format: .eds, or .xdd and .xml for XDD.
+     * @returns {ObjectDictionary} new ObjectDictionary object.
+     * @since 7.0.0
      */
-    get lssSupported() {
-        return !!(this.deviceInfo['LSS_Supported']);
-    }
+    static fromFile(filePath) {
+        const ext = path.extname(filePath).toLowerCase();
 
-    set lssSupported(value) {
-        this.deviceInfo['LSS_Supported'] = (value) ? 1 : 0;
-    }
+        let parse;
+        switch (ext) {
+            case '.eds':
+                parse = parseEds;
+                break;
+            case '.xdd':
+            case '.xml':
+                parse = parseXdd;
+                break;
+            default:
+                throw new TypeError(`unsupported file extension: ${ext}`);
+        }
 
-    /**
-     * Returns true if the object is an instance of Eds.
-     *
-     * @param {object} obj - object to test.
-     * @returns {boolean} true if obj is Eds.
-     * @since 6.0.0
-     */
-    static isEds(obj) {
-        return obj instanceof Eds;
-    }
-
-    /**
-     * Create a new Eds from a file path.
-     *
-     * @param {string} path - path to file.
-     * @returns {Eds} new Eds object.
-     * @since 6.0.0
-     */
-    static fromFile(path) {
-        const eds = new Eds();
-        eds.load(path);
-        return eds;
+        return new ObjectDictionary(parse(fs.readFileSync(filePath, 'utf-8')));
     }
 
     /**
-     * Read and parse an EDS file.
+     * Return the contents as a canopen-eds model object. Pass the model to
+     * serializeEds or serializeXdd to write a file.
      *
-     * @param {string} path - path to file.
+     * Each entry gets its default value, not its current value. Use the
+     * saveDefault option of the setters to change a default value.
+     *
+     * @returns {object} model object.
+     * @since 7.0.0
      */
-    load(path) {
-        // Parse EDS file
-        const file = ini.parse(fs.readFileSync(path, 'utf-8'));
+    toModel() {
+        const objects = {};
+        for (const entry of this.values()) {
+            const original = this._modelObjects[entry.index];
+            const out = entryToModel(entry, original);
 
-        // Clear existing entries
+            if (entry.subNumber) {
+                const maxSubIndex = entry.at(0).value;
+                const originalSubs = (original && original.subObjects) || {};
+
+                out.subObjects = {};
+                for (let i = 0; i <= maxSubIndex; ++i) {
+                    const sub = entry.at(i);
+                    if (sub !== undefined)
+                        out.subObjects[i] = entryToModel(sub, originalSubs[i]);
+                }
+
+                out.subObjects[0].defaultValue = String(maxSubIndex);
+            }
+
+            objects[entry.index] = out;
+        }
+
+        const model = copyModel({
+            fileInfo: this.fileInfo,
+            deviceInfo: this.deviceInfo,
+            dummyUsage: this.dummyUsage,
+            comments: this.comments,
+        });
+
+        model.deviceInfo.nrOfRXPDO = this.nrOfRXPDO;
+        model.deviceInfo.nrOfTXPDO = this.nrOfTXPDO;
+        model.objects = objects;
+
+        return model;
+    }
+
+    /**
+     * Load a model object, and remove all existing entries.
+     *
+     * @param {object} model - model object.
+     * @throws {EdsError} if an entry of the model is not valid.
+     * @private
+     */
+    _loadModel(model) {
+        model = copyModel(model);
+
+        this.fileInfo = model.fileInfo || {};
+        this.deviceInfo = model.deviceInfo || {};
+        this.dummyUsage = model.dummyUsage || {};
+        this.comments = model.comments || [];
+
+        // Keep the model entries for the fields that DataObject does not use.
+        this._modelObjects = model.objects || {};
+
         this._dataObjects = {};
         this.nameLookup = {};
 
-        // Extract header fields
-        this.fileInfo = file['FileInfo'];
-        this.deviceInfo = file['DeviceInfo'];
-        this.dummyUsage = file['DummyUsage'];
-        this.comments = file['Comments'];
+        for (const [key, entry] of Object.entries(this._modelObjects)) {
+            const index = Number(key);
+            const hex = '0x' + index.toString(16).padStart(4, '0');
 
-        // Construct data objects.
-        const entries = Object.entries(file);
-        const indexMatch = RegExp('^[0-9A-Fa-f]{4}$');
-        const subIndexMatch = RegExp('^([0-9A-Fa-f]{4})sub([0-9A-Fa-f]+)$');
-
-        entries
-            .filter(([key]) => {
-                return indexMatch.test(key);
-            })
-            .forEach(([key, data]) => {
-                const index = parseInt(key, 16);
-                this.addEntry(index, edsToEntry(data));
-            });
-
-        entries
-            .filter(([key]) => {
-                return subIndexMatch.test(key);
-            })
-            .forEach(([key, data]) => {
-                let [index, subIndex] = key.split('sub');
-                index = parseInt(index, 16);
-                subIndex = parseInt(subIndex, 16);
-                this.addSubEntry(index, subIndex, edsToEntry(data));
-            });
-    }
-
-    /**
-     * Write an EDS file.
-     *
-     * @param {string} path - path to file, defaults to fileName.
-     * @param {object} [options] - optional inputs.
-     * @param {Date} [options.modificationDate] - file modification date to file.
-     * @param {Date} [options.modifiedBy] - file modification date to file.
-     */
-    save(path, options = {}) {
-        if (!path)
-            path = this.fileName;
-
-        this.modificationDate = options.modificationDate || new Date();
-        this.modifiedBy = options.modifiedBy || '';
-
-        this.deviceInfo['NrOfTXPDO'] = this.nrOfTXPDO;
-        this.deviceInfo['NrOfRXPDO'] = this.nrOfRXPDO;
-
-        const fd = fs.openSync(path, 'w');
-
-        // Write header fields
-        this._write(fd, ini.encode(this.fileInfo, { section: 'FileInfo' }));
-        this._write(fd, ini.encode(this.deviceInfo, { section: 'DeviceInfo' }));
-        this._write(fd, ini.encode(this.dummyUsage, { section: 'DummyUsage' }));
-        this._write(fd, ini.encode(this.comments, { section: 'Comments' }));
-
-        // Sort data objects
-        let mandObjects = {};
-        let mandCount = 0;
-
-        let optObjects = {};
-        let optCount = 0;
-
-        let mfrObjects = {};
-        let mfrCount = 0;
-
-        for (const key of this.keys()) {
-            let index = parseInt(key, 16);
-
-            if ([0x1000, 0x1001, 0x1018].includes(index)) {
-                mandCount += 1;
-                mandObjects[mandCount] = '0x' + key;
+            let parent;
+            try {
+                parent = this.addEntry(index, modelToEntry(entry));
             }
-            else if (index >= 0x1000 && index < 0x1FFF) {
-                optCount += 1;
-                optObjects[optCount] = '0x' + key;
+            catch (e) {
+                throw new EdsError(`${hex}: ${e.message}`);
             }
-            else if (index >= 0x2000 && index < 0x5FFF) {
-                mfrCount += 1;
-                mfrObjects[mfrCount] = '0x' + key;
+
+            if (!parent.subNumber)
+                continue;
+
+            const subs = entry.subObjects || {};
+            for (const [subKey, sub] of Object.entries(subs)) {
+                const subIndex = Number(subKey);
+                if (subIndex === 0)
+                    continue;
+
+                try {
+                    this.addSubEntry(index, subIndex, modelToEntry(sub));
+                }
+                catch (e) {
+                    throw new EdsError(`${hex}sub${subIndex}: ${e.message}`);
+                }
             }
-            else if (index >= 0x6000 && index < 0xFFFF) {
-                optCount += 1;
-                optObjects[optCount] = '0x' + key;
+
+            // Sub-index 0 holds the highest sub-index, which can be more
+            // than the highest sub-index that the model defines.
+            if (subs[0] !== undefined) {
+                const maxSubIndex = parseInt(subs[0].defaultValue);
+                if (maxSubIndex > parent.at(0).value)
+                    parent.at(0).value = maxSubIndex;
             }
         }
-
-        // Write data objects
-        mandObjects['SupportedObjects'] = mandCount;
-        this._write(fd, ini.encode(mandObjects, { section: 'MandatoryObjects' }));
-
-        this._writeObjects(fd, mandObjects);
-
-        optObjects['SupportedObjects'] = optCount;
-        this._write(fd, ini.encode(optObjects, { section: 'OptionalObjects' }));
-
-        this._writeObjects(fd, optObjects);
-
-        mfrObjects['SupportedObjects'] = mfrCount;
-        this._write(fd, ini.encode(
-            mfrObjects, { section: 'ManufacturerObjects' }));
-
-        this._writeObjects(fd, mfrObjects);
-
-        fs.closeSync(fd);
     }
 
     /**
@@ -1304,7 +916,7 @@ class Eds extends EventEmitter {
      */
     reset() {
         for (const entry of this.values()) {
-            if(entry.objectType === ObjectType.VAR)
+            if (entry.objectType === ObjectType.VAR)
                 entry.value = entry.defaultValue;
         }
     }
@@ -1355,10 +967,10 @@ class Eds extends EventEmitter {
      * @param {number} index - index of the data object.
      * @param {object} data - data passed to the {@link DataObject} constructor.
      * @returns {DataObject} - the newly created entry.
-     * @fires Eds#newEntry
+     * @fires ObjectDictionary#newEntry
      */
     addEntry(index, data) {
-        if(typeof index !== 'number')
+        if (typeof index !== 'number')
             throw new TypeError('index must be a number');
 
         const key = index.toString(16).padStart(4, '0');
@@ -1370,7 +982,7 @@ class Eds extends EventEmitter {
         /**
          * A DataObject was added to the Eds.
          *
-         * @event Eds#newEntry
+         * @event ObjectDictionary#newEntry
          * @type {DataObject}
          */
         this.emit('newEntry', entry);
@@ -1390,7 +1002,7 @@ class Eds extends EventEmitter {
      *
      * @param {number} index - index of the data object.
      * @returns {DataObject} the deleted entry.
-     * @fires Eds#removeEntry
+     * @fires ObjectDictionary#removeEntry
      */
     removeEntry(index) {
         const entry = this.getEntry(index);
@@ -1408,7 +1020,7 @@ class Eds extends EventEmitter {
         /**
          * A DataObject was removed from the Eds.
          *
-         * @event Eds#removeEntry
+         * @event ObjectDictionary#removeEntry
          * @type {DataObject}
          */
         this.emit('removeEntry', entry);
@@ -1434,7 +1046,7 @@ class Eds extends EventEmitter {
                 `${index.toString(16)} does not support sub objects`);
         }
 
-        return entry[subIndex] || null;
+        return entry.at(subIndex) || null;
     }
 
     /**
@@ -1478,7 +1090,7 @@ class Eds extends EventEmitter {
                 `${index.toString(16)} does not support sub objects`);
         }
 
-        if (entry[subIndex] === undefined)
+        if (entry.at(subIndex) === undefined)
             return;
 
         // Delete the entry
@@ -1638,7 +1250,7 @@ class Eds extends EventEmitter {
 
         const obj1003 = this.getEntry(0x1003);
         if (obj1003) {
-            const maxSubIndex = obj1003[0].value;
+            const maxSubIndex = obj1003.at(0).value;
             for (let i = 1; i <= maxSubIndex; ++i) {
                 const subObj = obj1003.at(i);
                 const code = subObj.raw.readUInt16LE(0);
@@ -1667,7 +1279,7 @@ class Eds extends EventEmitter {
         if (!obj1003)
             throw new EdsError();
 
-        const maxSubIndex = obj1003[0].value;
+        const maxSubIndex = obj1003.at(0).value;
         if (maxSubIndex > 1) {
             // Shift buffers
             for (let i = maxSubIndex; i > 1; --i)
@@ -2238,7 +1850,7 @@ class Eds extends EventEmitter {
 
         const obj1016 = this.getEntry(0x1016);
         if (obj1016) {
-            const maxSubIndex = obj1016[0].value;
+            const maxSubIndex = obj1016.at(0).value;
             for (let i = 1; i <= maxSubIndex; ++i) {
                 const subObj = obj1016.at(i);
                 if (!subObj)
@@ -2284,7 +1896,7 @@ class Eds extends EventEmitter {
             });
         }
 
-        for (let i = 1; i <= obj1016[0].value; ++i) {
+        for (let i = 1; i <= obj1016.at(0).value; ++i) {
             const subObj = obj1016.at(i);
             if (subObj && subObj.raw.readUInt8(2) === deviceId) {
                 deviceId = '0x' + deviceId.toString(16);
@@ -2296,7 +1908,7 @@ class Eds extends EventEmitter {
         if (!subIndex) {
             // Find first empty index
             for (let i = 1; i <= 255; ++i) {
-                if (obj1016[i] === undefined) {
+                if (obj1016.at(i) === undefined) {
                     subIndex = i;
                     break;
                 }
@@ -2331,7 +1943,7 @@ class Eds extends EventEmitter {
     removeHeartbeatConsumer(deviceId) {
         const obj1016 = this.getEntry(0x1016);
         if (obj1016 !== undefined) {
-            const maxSubIndex = obj1016[0].value;
+            const maxSubIndex = obj1016.at(0).value;
             for (let i = 1; i <= maxSubIndex; ++i) {
                 const subObj = obj1016.at(i);
                 if (subObj === undefined)
@@ -2395,10 +2007,10 @@ class Eds extends EventEmitter {
         const obj1018 = this.getEntry(0x1018);
         if (obj1018) {
             return {
-                vendorId: obj1018[1].value,
-                productCode: obj1018[2].value,
-                revisionNumber: obj1018[3].value,
-                serialNumber: obj1018[4].value,
+                vendorId: obj1018.at(1).value,
+                productCode: obj1018.at(2).value,
+                revisionNumber: obj1018.at(3).value,
+                serialNumber: obj1018.at(4).value,
             };
         }
 
@@ -2459,27 +2071,27 @@ class Eds extends EventEmitter {
         }
 
         if (identity.vendorId !== undefined) {
-            obj1018[1].value = identity.vendorId;
+            obj1018.at(1).value = identity.vendorId;
             if (options.saveDefault)
-                obj1018[1].defaultValue = identity.vendorId;
+                obj1018.at(1).defaultValue = identity.vendorId;
         }
 
         if (identity.productCode !== undefined) {
-            obj1018[2].value = identity.productCode;
+            obj1018.at(2).value = identity.productCode;
             if (options.saveDefault)
-                obj1018[2].defaultValue = identity.productCode;
+                obj1018.at(2).defaultValue = identity.productCode;
         }
 
         if (identity.revisionNumber !== undefined) {
-            obj1018[3].value = identity.revisionNumber;
+            obj1018.at(3).value = identity.revisionNumber;
             if (options.saveDefault)
-                obj1018[3].defaultValue = identity.revisionNumber;
+                obj1018.at(3).defaultValue = identity.revisionNumber;
         }
 
         if (identity.serialNumber !== undefined) {
-            obj1018[4].value = identity.serialNumber;
+            obj1018.at(4).value = identity.serialNumber;
             if (options.saveDefault)
-                obj1018[4].defaultValue = identity.serialNumber;
+                obj1018.at(4).defaultValue = identity.serialNumber;
         }
     }
 
@@ -2535,7 +2147,7 @@ class Eds extends EventEmitter {
 
         const obj1028 = this.getEntry(0x1028);
         if (obj1028) {
-            const maxSubIndex = obj1028[0].value;
+            const maxSubIndex = obj1028.at(0).value;
             for (let i = 1; i <= maxSubIndex; ++i) {
                 const subEntry = obj1028.at(i);
                 if (!subEntry)
@@ -2575,7 +2187,7 @@ class Eds extends EventEmitter {
             });
         }
 
-        for (let i = 1; i <= obj1028[0].value; ++i) {
+        for (let i = 1; i <= obj1028.at(0).value; ++i) {
             const subObj = this.getSubEntry(0x1028, i);
             if (subObj && subObj.raw.readUInt16LE() === cobId) {
                 cobId = '0x' + cobId.toString(16);
@@ -2587,7 +2199,7 @@ class Eds extends EventEmitter {
         if (!subIndex) {
             // Find first empty index
             for (let i = 1; i <= 255; ++i) {
-                if (obj1028[i] === undefined) {
+                if (obj1028.at(i) === undefined) {
                     subIndex = i;
                     break;
                 }
@@ -2617,8 +2229,8 @@ class Eds extends EventEmitter {
     removeEmcyConsumer(cobId) {
         const obj1028 = this.getEntry(0x1028);
         if (obj1028 !== undefined) {
-            for (let i = 1; i <= obj1028._subObjects[0].value; ++i) {
-                const subObject = obj1028._subObjects[i];
+            for (let i = 1; i <= obj1028.at(0).value; ++i) {
+                const subObject = obj1028.at(i);
                 if (subObject === undefined)
                     continue;
 
@@ -2649,7 +2261,7 @@ class Eds extends EventEmitter {
                 continue;
 
             const result = this._parseSdoParameter(entry);
-            if(result) {
+            if (result) {
                 parameters.push({
                     cobIdRx: result[0],
                     cobIdTx: result[1],
@@ -2741,7 +2353,7 @@ class Eds extends EventEmitter {
         /**
          * A SDO server parameter object was added.
          *
-         * @event Eds#newSdoClient
+         * @event ObjectDictionary#newSdoClient
          * @type {object}
          */
         this.emit('newSdoClient', { deviceId, cobIdRx, cobIdTx });
@@ -2760,13 +2372,13 @@ class Eds extends EventEmitter {
                 continue;
 
             const result = this._parseSdoParameter(entry);
-            if(result && result[2] === deviceId) {
+            if (result && result[2] === deviceId) {
                 this.removeEntry(index);
 
                 /**
                  * A SDO server parameter object was removed.
                  *
-                 * @event Eds#removeSdoClient
+                 * @event ObjectDictionary#removeSdoClient
                  * @type {object}
                  */
                 this.emit('removeSdoClient', {
@@ -2795,7 +2407,7 @@ class Eds extends EventEmitter {
                 continue;
 
             const result = this._parseSdoParameter(entry);
-            if(result) {
+            if (result) {
                 parameters.push({
                     cobIdTx: result[0],
                     cobIdRx: result[1],
@@ -2887,7 +2499,7 @@ class Eds extends EventEmitter {
         /**
          * An SDO client parameter object was added.
          *
-         * @event Eds#newSdoServer
+         * @event ObjectDictionary#newSdoServer
          * @type {object}
          */
         this.emit('newSdoServer', { deviceId, cobIdRx, cobIdTx });
@@ -2912,7 +2524,7 @@ class Eds extends EventEmitter {
                 /**
                  * An SDO client parameter object was removed.
                  *
-                 * @event Eds#removeSdoServer
+                 * @event ObjectDictionary#removeSdoServer
                  * @type {object}
                  */
                 this.emit('removeSdoServer', {
@@ -3113,14 +2725,11 @@ class Eds extends EventEmitter {
         /**
          * A new receive PDO was mapped.
          *
-         * @event Eds#newRpdo
+         * @event ObjectDictionary#newRpdo
          * @type {object}
          * @since 6.0.0
          */
         this.emit('newRpdo', this._parsePdo(index));
-
-        // Update deviceInfo
-        this.deviceInfo['NrOfRXPDO'] = this.nrOfRXPDO;
     }
 
     /**
@@ -3141,13 +2750,10 @@ class Eds extends EventEmitter {
                 this.removeEntry(index);
                 this.removeEntry(index + 0x200);
 
-                // Update deviceInfo
-                this.deviceInfo['NrOfRXPDO'] = this.nrOfRXPDO;
-
                 /**
                  * A transmit PDO was removed.
                  *
-                 * @event Eds#newTpdo
+                 * @event ObjectDictionary#newTpdo
                  * @type {object}
                  * @since 6.0.0
                  */
@@ -3351,13 +2957,10 @@ class Eds extends EventEmitter {
                 mapSub.defaultValue = value;
         }
 
-        // Update deviceInfo
-        this.deviceInfo['NrOfTXPDO'] = this.nrOfTXPDO;
-
         /**
          * A new transmit PDO was mapped.
          *
-         * @event Eds#newTpdo
+         * @event ObjectDictionary#newTpdo
          * @type {object}
          * @since 6.0.0
          */
@@ -3382,13 +2985,10 @@ class Eds extends EventEmitter {
                 this.removeEntry(index);
                 this.removeEntry(index + 0x200);
 
-                // Update deviceInfo
-                this.deviceInfo['NrOfTXPDO'] = this.nrOfTXPDO;
-
                 /**
                  * A transmit PDO was removed.
                  *
-                 * @event Eds#newTpdo
+                 * @event ObjectDictionary#newTpdo
                  * @type {object}
                  * @since 6.0.0
                  */
@@ -3428,10 +3028,10 @@ class Eds extends EventEmitter {
          *   bit 30         RTR allowed.
          *   bit 31         PDO valid.
          */
-        if (commEntry[1] === undefined)
+        if (commEntry.at(1) === undefined)
             throw new EdsError('missing PDO COB-ID');
 
-        let cobId = commEntry[1].value;
+        let cobId = commEntry.at(1).value;
         if (!cobId || ((cobId >> 31) & 0x1) == 0x1)
             return;
 
@@ -3443,28 +3043,25 @@ class Eds extends EventEmitter {
         /* sub-index 2 (mandatory):
          *   bit 0..7       Transmission type.
          */
-        if (commEntry[2] === undefined)
+        if (commEntry.at(2) === undefined)
             throw new EdsError('missing PDO transmission type');
 
-        const transmissionType = commEntry[2].value;
+        const transmissionType = commEntry.at(2).value;
 
         /* sub-index 3 (optional):
          *   bit 0..15      Inhibit time.
          */
-        const inhibitTime = (commEntry[3] !== undefined)
-            ? commEntry[3].value : 0;
+        const inhibitTime = commEntry.at(3) ? commEntry.at(3).value : 0;
 
         /* sub-index 5 (optional):
          *   bit 0..15      Event timer value.
          */
-        const eventTime = (commEntry[5] !== undefined)
-            ? commEntry[5].value : 0;
+        const eventTime = commEntry.at(5) ? commEntry.at(5).value : 0;
 
         /* sub-index 6 (optional):
          *   bit 0..7       SYNC start value.
          */
-        const syncStart = (commEntry[6] !== undefined)
-            ? commEntry[6].value : 0;
+        const syncStart = commEntry.at(6) ? commEntry.at(6).value : 0;
 
         let pdo = {
             cobId,
@@ -3476,19 +3073,19 @@ class Eds extends EventEmitter {
             dataSize: 0,
         };
 
-        if (mapEntry[0].value == 0xFE)
+        if (mapEntry.at(0).value == 0xFE)
             throw new EdsError('SAM-MPDO not supported');
 
-        if (mapEntry[0].value == 0xFF)
+        if (mapEntry.at(0).value == 0xFF)
             throw new EdsError('DAM-MPDO not supported');
 
-        if (mapEntry[0].value > 0x40) {
+        if (mapEntry.at(0).value > 0x40) {
             throw new EdsError('invalid PDO mapping value '
-                + `(${mapEntry[0].value})`);
+                + `(${mapEntry.at(0).value})`);
         }
 
-        for (let i = 1; i <= mapEntry[0].value; ++i) {
-            if (mapEntry[i].raw.length == 0)
+        for (let i = 1; i <= mapEntry.at(0).value; ++i) {
+            if (mapEntry.at(i).raw.length == 0)
                 continue;
 
             /* sub-index 1+:
@@ -3496,14 +3093,14 @@ class Eds extends EventEmitter {
              *   bit 8..15      Sub-index.
              *   bit 16..31     Index.
              */
-            const dataLength = mapEntry[i].raw.readUInt8(0);
-            const dataSubIndex = mapEntry[i].raw.readUInt8(1);
-            const dataIndex = mapEntry[i].raw.readUInt16LE(2);
+            const dataLength = mapEntry.at(i).raw.readUInt8(0);
+            const dataSubIndex = mapEntry.at(i).raw.readUInt8(1);
+            const dataIndex = mapEntry.at(i).raw.readUInt16LE(2);
 
             let obj = this.getEntry(dataIndex);
-            if(obj) {
+            if (obj) {
                 if (dataSubIndex)
-                    obj = obj[dataSubIndex];
+                    obj = obj.at(dataSubIndex);
 
                 pdo.dataObjects.push(obj);
                 pdo.dataSize += dataLength / 8;
@@ -3522,14 +3119,17 @@ class Eds extends EventEmitter {
      * @private
      */
     _parseSdoParameter(entry) {
-        let result = [];
-
-        const subObj1 = entry[1];
-        if(!subObj1)
+        if (entry.subNumber === undefined)
             return null;
 
-        const subObj2 = entry[2];
-        if(!subObj2)
+        let result = [];
+
+        const subObj1 = entry.at(1);
+        if (!subObj1)
+            return null;
+
+        const subObj2 = entry.at(2);
+        if (!subObj2)
             return null;
 
         const cobIdRx = subObj1.value;
@@ -3544,63 +3144,13 @@ class Eds extends EventEmitter {
 
         result[1] = cobIdTx & 0x7FF;
 
-        const subObj3 = entry[3];
-        if(subObj3)
-            result[2] = subObj3.value;
-        else
-            result[2] = 0;
+        const subObj3 = entry.at(3);
+        result[2] = subObj3 ? subObj3.value : 0;
 
         return result;
     }
-
-    /**
-     * Helper method to write strings to an EDS file.
-     *
-     * @param {number} fd - file descriptor to write.
-     * @param {string} data - string to write.
-     * @private
-     */
-    _write(fd, data) {
-        const nullMatch = new RegExp('=null', 'g');
-        data = data.replace(nullMatch, '=');
-        if (data.length > 0)
-            fs.writeSync(fd, data + EOL);
-    }
-
-
-    /**
-     * Helper method to write objects to an EDS file.
-     *
-     * @param {number} fd - file descriptor to write.
-     * @param {object} objects - objects to write.
-     * @private
-     */
-    _writeObjects(fd, objects) {
-        for (const [key, value] of Object.entries(objects)) {
-            if (key == 'SupportedObjects')
-                continue;
-
-            const index = parseInt(value, 16);
-            const dataObject = this._dataObjects[index.toString(16)];
-
-            // Write top level object
-            const section = index.toString(16);
-            this._write(fd, ini.encode(entryToEds(dataObject), {
-                section: section
-            }));
-
-            // Write sub-objects
-            for (let i = 0; i < dataObject.subNumber; i++) {
-                if (dataObject[i]) {
-                    const subSection = section + 'sub' + i;
-                    const subObject = dataObject[i];
-                    this._write(fd, ini.encode(entryToEds(subObject), {
-                        section: subSection
-                    }));
-                }
-            }
-        }
-    }
 }
 
-module.exports = exports = { EdsError, DataObject, Eds };
+module.exports = exports = {
+    EdsError, DataObject, ObjectDictionary,
+};
