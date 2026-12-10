@@ -252,6 +252,11 @@ describe('Sdo', function () {
                     objectType: ObjectType.RECORD,
                 });
 
+                server.od.addEntry(0x3004, {
+                    parameterName: 'Empty domain',
+                    objectType: ObjectType.DOMAIN,
+                });
+
                 const download = (index, data, subIndex) => {
                     return client.sdo.download({
                         serverId: server.id,
@@ -279,6 +284,7 @@ describe('Sdo', function () {
                     [download(0x3003, 1, 5), SdoCode.BAD_SUB_INDEX],
                     [download(0x3000, 1), SdoCode.READ_ONLY],
                     [upload(0x3001), SdoCode.WRITE_ONLY],
+                    [upload(0x3004), SdoCode.NO_DATA],
                     [download(0x3002, 9), SdoCode.VALUE_LOW],
                     [download(0x3002, 21), SdoCode.VALUE_HIGH],
                 ];
