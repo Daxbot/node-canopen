@@ -3163,6 +3163,9 @@ class ObjectDictionary extends EventEmitter {
             dataSize: 0,
         };
 
+        if (mapEntry.at(0) === undefined)
+            throw new EdsError('missing PDO mapping count');
+
         if (mapEntry.at(0).value === 0xFE)
             throw new EdsError('SAM-MPDO not supported');
 
@@ -3175,6 +3178,9 @@ class ObjectDictionary extends EventEmitter {
         }
 
         for (let i = 1; i <= mapEntry.at(0).value; ++i) {
+            if (mapEntry.at(i) === undefined)
+                throw new EdsError(`missing PDO mapping entry (${i})`);
+
             if (mapEntry.at(i).raw.length === 0)
                 continue;
 

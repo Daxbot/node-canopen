@@ -9,6 +9,29 @@ const { EdsError } = require('canopen-eds');
 const { DataObject, ObjectDictionary } = require('../object_dictionary');
 
 /**
+ * Test for a TPDO communication parameter index.
+ *
+ * @param {number} index - object index.
+ * @returns {boolean} true if the index is in 0x1800..0x19FF.
+ * @private
+ */
+function isTransmitIndex(index) {
+    return index >= 0x1800 && index <= 0x19FF;
+}
+
+/**
+ * Test for an RPDO or TPDO communication parameter index.
+ *
+ * @param {number} index - object index.
+ * @returns {boolean} true if the index is in 0x1400..0x15FF or
+ * 0x1800..0x19FF.
+ * @private
+ */
+function isCommIndex(index) {
+    return (index >= 0x1400 && index <= 0x15FF) || isTransmitIndex(index);
+}
+
+/**
  * CANopen PDO protocol handler.
  *
  * The process data object (PDO) protocol follows a producer-consumer structure
@@ -32,6 +55,7 @@ class Pdo extends Protocol {
         this.syncCobId = null;
         this.updateFlags = {};
         this.pendingWrites = {};
+        this.activePdos = {};
     }
 
     /**
@@ -71,18 +95,27 @@ class Pdo extends Protocol {
             this.addEdsCallback('removeEntry', (obj) => this._removeEntry(obj));
 
             this.receiveMap = {};
-            for (const pdo of this.od.getReceivePdos())
-                this._addRpdo(pdo);
-
-            this.addEdsCallback('newRpdo', (pdo) => this._addRpdo(pdo));
-            this.addEdsCallback('removeRpdo', (pdo) => this._removeRpdo(pdo));
-
             this.transmitMap = {};
-            for (const pdo of this.od.getTransmitPdos())
-                this._addTpdo(pdo);
+            this.activePdos = {};
 
-            this.addEdsCallback('newTpdo', (pdo) => this._addTpdo(pdo));
-            this.addEdsCallback('removeTpdo', (pdo) => this._removeTpdo(pdo));
+            for (const pdo of this.od.getReceivePdos())
+                this._startPdo(pdo);
+
+            for (const pdo of this.od.getTransmitPdos())
+                this._startPdo(pdo);
+
+            // Follow writes to the communication parameters, so that a
+            // change to bit 31 of the COB-ID turns the PDO off or on.
+            for (const entry of this.od.values()) {
+                if (isCommIndex(entry.index))
+                    this._watchPdo(entry);
+            }
+
+            const refresh = (pdo) => this._refreshPdo(pdo.index);
+            this.addEdsCallback('newRpdo', refresh);
+            this.addEdsCallback('removeRpdo', refresh);
+            this.addEdsCallback('newTpdo', refresh);
+            this.addEdsCallback('removeTpdo', refresh);
 
             super.start();
         }
@@ -104,15 +137,16 @@ class Pdo extends Protocol {
 
             this.removeEdsCallback('newRpdo');
             this.removeEdsCallback('removeRpdo');
-
-            for (const pdo of this.od.getReceivePdos())
-                this._removeRpdo(pdo);
-
             this.removeEdsCallback('newTpdo');
             this.removeEdsCallback('removeTpdo');
 
-            for (const pdo of this.od.getTransmitPdos())
-                this._removeTpdo(pdo);
+            for (const entry of this.od.values()) {
+                if (isCommIndex(entry.index))
+                    this._unwatchPdo(entry);
+            }
+
+            for (const pdo of Object.values(this.activePdos))
+                this._stopPdo(pdo);
 
             super.stop();
         }
@@ -187,6 +221,10 @@ class Pdo extends Protocol {
             this.addUpdateCallback(entry, (obj) => this._parse1005(obj));
             this._parse1005(entry);
         }
+        else if (isCommIndex(entry.index)) {
+            this._watchPdo(entry);
+            this._refreshPdo(entry.index);
+        }
     }
 
     /**
@@ -200,6 +238,95 @@ class Pdo extends Protocol {
             this.removeUpdateCallback(entry);
             this._clear1005();
         }
+        else if (isCommIndex(entry.index)) {
+            this._unwatchPdo(entry);
+            this._refreshPdo(entry.index);
+        }
+        else if (isCommIndex(entry.index - 0x200)) {
+            this._refreshPdo(entry.index - 0x200);
+        }
+    }
+
+    /**
+     * Listen for writes to a PDO communication parameter.
+     *
+     * @param {DataObject} entry - PDO communication parameter.
+     * @private
+     */
+    _watchPdo(entry) {
+        const key = 'pdo:' + entry.key;
+        if (!this.callbacks[key]) {
+            this.addUpdateCallback(
+                entry, () => this._refreshPdo(entry.index), key);
+        }
+    }
+
+    /**
+     * Stop listening for writes to a PDO communication parameter.
+     *
+     * @param {DataObject} entry - PDO communication parameter.
+     * @private
+     */
+    _unwatchPdo(entry) {
+        const key = 'pdo:' + entry.key;
+        if (this.callbacks[key])
+            this.removeUpdateCallback(entry, key);
+    }
+
+    /**
+     * Parse a PDO again and restart it, or stop it if it is no longer valid.
+     *
+     * A PDO can be part-way through a change, for example while a master
+     * writes its parameters one at a time. A PDO that does not parse is
+     * stopped until a later write makes it complete.
+     *
+     * @param {number} index - PDO communication parameter index.
+     * @private
+     */
+    _refreshPdo(index) {
+        let pdo = null;
+        try {
+            pdo = this.od._parsePdo(index);
+        }
+        catch (e) {
+            if (!(e instanceof EdsError))
+                throw e;
+        }
+
+        const current = this.activePdos[index];
+        if (current)
+            this._stopPdo(current);
+
+        if (pdo)
+            this._startPdo(pdo);
+    }
+
+    /**
+     * Start an RPDO or a TPDO.
+     *
+     * @param {object} pdo - PDO data.
+     * @private
+     */
+    _startPdo(pdo) {
+        this.activePdos[pdo.index] = pdo;
+        if (isTransmitIndex(pdo.index))
+            this._addTpdo(pdo);
+        else
+            this._addRpdo(pdo);
+    }
+
+    /**
+     * Stop an RPDO or a TPDO.
+     *
+     * @param {object} pdo - PDO data.
+     * @private
+     */
+    _stopPdo(pdo) {
+        delete this.activePdos[pdo.index];
+        if (isTransmitIndex(pdo.index))
+            this._removeTpdo(pdo);
+        else
+            this._removeRpdo(pdo);
     }
 
     /**
