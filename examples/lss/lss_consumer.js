@@ -28,7 +28,7 @@ async function main(device) {
             console.log('Changed mode to',
                 (mode) ? 'CONFIGURATION' : 'OPERATION');
 
-            if(mode == LssMode.OPERATION)
+            if(mode === LssMode.OPERATION)
                 resolve();
         });
 

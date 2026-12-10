@@ -258,7 +258,7 @@ class EmcyMessage {
      * @returns {Buffer} encoded data.
      */
     toBuffer() {
-        let data = Buffer.alloc(8);
+        const data = Buffer.alloc(8);
         data.writeUInt16LE(this.code);
         data.writeUInt8(this.register, 2);
         this.info.copy(data, 3);
@@ -399,10 +399,10 @@ class Emcy extends Protocol {
      * @override
      */
     receive({ id, data }) {
-        if (data.length != 8)
+        if (data.length !== 8)
             return;
 
-        for (let cobId of this.consumers) {
+        for (const cobId of this.consumers) {
             if (id === cobId) {
                 /**
                  * An emergency message was received.
@@ -484,7 +484,7 @@ class Emcy extends Protocol {
         const rtr = (value >> 29) & 0x1;
         const cobId = value & 0x7FF;
 
-        if(rtr != 0x1) {
+        if(rtr !== 0x1) {
             this._valid = !valid;
             this._cobId = cobId;
         }

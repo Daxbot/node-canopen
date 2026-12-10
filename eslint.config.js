@@ -69,7 +69,27 @@ module.exports = [
             'no-unused-vars': ['error', { 'caughtErrors': 'none' }],
             'no-console': 'error',
             'camelcase': 'error',
-            'semi': 'error'
+            'semi': 'error',
+            'eqeqeq': ['error', 'always', { 'null': 'ignore' }],
+            'prefer-const': ['error', { 'destructuring': 'all' }],
+            'consistent-return': 'error',
+            'no-promise-executor-return': 'error',
+            'no-shadow': 'error',
+            'no-use-before-define': [
+                'error',
+                {
+                    'functions': false,
+                    'classes': false
+                }
+            ],
+            'no-var': 'error',
+            'no-throw-literal': 'error',
+            'prefer-promise-reject-errors': 'error',
+            'array-callback-return': 'error',
+            'no-self-compare': 'error',
+            'no-unmodified-loop-condition': 'error',
+            'no-template-curly-in-string': 'error',
+            'no-constructor-return': 'error'
         },
     },
 ];

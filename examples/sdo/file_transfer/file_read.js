@@ -68,7 +68,7 @@ async function main(device, serverId, infile, outfile) {
 
     console.log('Got', data.length, 'bytes');
 
-    await fs.writeFile(outfile, data)
+    await fs.writeFile(outfile, data);
 
     device.stop();
 }

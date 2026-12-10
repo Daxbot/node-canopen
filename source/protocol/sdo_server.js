@@ -148,7 +148,7 @@ class SdoServer extends Protocol {
 
             // Awknowledge block
             if (client.blockFinished
-                || client.blockSequence == this.blockSize) {
+                || client.blockSequence === this.blockSize) {
 
                 const header = (ServerCommand.BLOCK_DOWNLOAD << 5)
                     | (2 << 0); // Block download response
@@ -267,8 +267,8 @@ class SdoServer extends Protocol {
                 }
             }
 
-            if (entry.accessType == AccessType.CONSTANT
-                || entry.accessType == AccessType.READ_ONLY) {
+            if (entry.accessType === AccessType.CONSTANT
+                || entry.accessType === AccessType.READ_ONLY) {
                 this._abortTransfer(client, SdoCode.READ_ONLY);
                 return;
             }
@@ -335,7 +335,7 @@ class SdoServer extends Protocol {
             }
         }
 
-        if (entry.accessType == AccessType.WRITE_ONLY) {
+        if (entry.accessType === AccessType.WRITE_ONLY) {
             this._abortTransfer(client, SdoCode.WRITE_ONLY);
             return;
         }
@@ -389,18 +389,18 @@ class SdoServer extends Protocol {
      * @private
      */
     _uploadSegment(client, data) {
-        if ((data[0] & 0x10) != (client.toggle << 4)) {
+        if ((data[0] & 0x10) !== (client.toggle << 4)) {
             this._abortTransfer(client, SdoCode.TOGGLE_BIT);
             return;
         }
 
         const sendBuffer = Buffer.alloc(8);
-        let count = Math.min(7, (client.data.length - client.size));
+        const count = Math.min(7, (client.data.length - client.size));
         client.data.copy(
             sendBuffer, 1, client.size, client.size + count);
 
         let header = (client.toggle << 4) | (7 - count) << 1;
-        if (client.size == client.data.length) {
+        if (client.size === client.data.length) {
             header |= 1;
             client.resolve();
         }
@@ -422,7 +422,7 @@ class SdoServer extends Protocol {
      * @private
      */
     _downloadSegment(client, data) {
-        if ((data[0] & 0x10) != (client.toggle << 4)) {
+        if ((data[0] & 0x10) !== (client.toggle << 4)) {
             this._abortTransfer(client, SdoCode.TOGGLE_BIT);
             return;
         }
@@ -448,8 +448,8 @@ class SdoServer extends Protocol {
                 }
             }
 
-            if (entry.accessType == AccessType.CONSTANT
-                || entry.accessType == AccessType.READ_ONLY) {
+            if (entry.accessType === AccessType.CONSTANT
+                || entry.accessType === AccessType.READ_ONLY) {
                 this._abortTransfer(client, SdoCode.READ_ONLY);
                 return;
             }
@@ -557,7 +557,7 @@ class SdoServer extends Protocol {
             }
         }
 
-        if (entry.accessType == AccessType.WRITE_ONLY) {
+        if (entry.accessType === AccessType.WRITE_ONLY) {
             this._abortTransfer(client, SdoCode.WRITE_ONLY);
             return;
         }
@@ -704,8 +704,8 @@ class SdoServer extends Protocol {
             }
 
             // Check that the entry has write access
-            if (entry.accessType == AccessType.CONSTANT
-                || entry.accessType == AccessType.READ_ONLY) {
+            if (entry.accessType === AccessType.CONSTANT
+                || entry.accessType === AccessType.READ_ONLY) {
                 this._abortTransfer(client, SdoCode.READ_ONLY);
                 return;
             }

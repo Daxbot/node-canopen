@@ -132,7 +132,7 @@ class Pdo extends Protocol {
             const counter = data[1];
             for (const pdo of Object.values(this.syncTpdo)) {
                 if (pdo.started) {
-                    if (pdo.transmissionType == 0) {
+                    if (pdo.transmissionType === 0) {
                         // Acyclic - send only if data changed
                         if (this.updateFlags[pdo.cobId]) {
                             this.updateFlags[pdo.cobId] = false;
@@ -213,7 +213,7 @@ class Pdo extends Protocol {
         const rtr = (value >> 29) & 0x1;
         const cobId = value & 0x7FF;
 
-        if(rtr != 0x1)
+        if(rtr !== 0x1)
             this.syncCobId = cobId;
         else
             this._clear1005();
@@ -266,7 +266,7 @@ class Pdo extends Protocol {
 
             this.syncTpdo[pdo.cobId] = pdo;
 
-            if (pdo.transmissionType == 0) {
+            if (pdo.transmissionType === 0) {
                 // Acyclic - remember that the data changed
                 this.updateFlags[pdo.cobId] = false;
                 for (const obj of pdo.dataObjects) {
@@ -279,7 +279,7 @@ class Pdo extends Protocol {
                 }
             }
         }
-        else if (pdo.transmissionType == 0xFE) {
+        else if (pdo.transmissionType === 0xFE) {
             if (pdo.eventTime > 0) {
                 // Send on a timer
                 const timer = setInterval(
@@ -337,7 +337,7 @@ class Pdo extends Protocol {
         if (pdo.transmissionType < 0xF1) {
             delete this.syncTpdo[pdo.cobId];
 
-            if (pdo.transmissionType == 0) {
+            if (pdo.transmissionType === 0) {
                 delete this.updateFlags[pdo.cobId];
                 for (const obj of pdo.dataObjects) {
                     const key = pdo.cobId.toString(16) + ':' + obj.key;
@@ -345,7 +345,7 @@ class Pdo extends Protocol {
                 }
             }
         }
-        else if (pdo.transmissionType == 0xFE) {
+        else if (pdo.transmissionType === 0xFE) {
             if (pdo.eventTime > 0) {
                 clearInterval(this.eventTimers[pdo.cobId]);
                 delete this.eventTimers[pdo.cobId];

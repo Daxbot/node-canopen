@@ -130,7 +130,7 @@ class SdoClient extends Protocol {
         const blockInterval = args.blockInterval;
         const cobIdRx = args.cobIdRx || null;
 
-        let server = this._getServer({ deviceId, cobIdRx });
+        const server = this._getServer({ deviceId, cobIdRx });
         if (!server) {
             // User must call ObjectDictionary#addSdoClientParameter() first.
             const id = deviceId.toString(16);
@@ -200,7 +200,7 @@ class SdoClient extends Protocol {
         const blockInterval = args.blockInterval;
         const cobIdRx = args.cobIdRx || null;
 
-        let server = this._getServer({ deviceId, cobIdRx });
+        const server = this._getServer({ deviceId, cobIdRx });
         if (!server) {
             // User must call ObjectDictionary#addSdoClientParameter() first.
             const id = deviceId.toString(16);
@@ -330,7 +330,7 @@ class SdoClient extends Protocol {
 
             // Acknowledge block
             if (transfer.blockFinished
-                || transfer.blockSequence == this.blockSize) {
+                || transfer.blockSequence === this.blockSize) {
 
                 const header = (ClientCommand.BLOCK_UPLOAD << 5)
                     | (2 << 0); // Block upload response
@@ -510,7 +510,7 @@ class SdoClient extends Protocol {
         if (!transfer.active)
             return;
 
-        if ((data[0] & 0x10) != (transfer.toggle << 4)) {
+        if ((data[0] & 0x10) !== (transfer.toggle << 4)) {
             this._abortTransfer(transfer, SdoCode.TOGGLE_BIT);
             return;
         }
@@ -521,7 +521,7 @@ class SdoClient extends Protocol {
         const buffer = Buffer.concat([transfer.data, payload], size);
 
         if (data[0] & 1) {
-            if (transfer.size != size) {
+            if (transfer.size !== size) {
                 this._abortTransfer(transfer, SdoCode.BAD_LENGTH);
                 return;
             }
@@ -600,7 +600,7 @@ class SdoClient extends Protocol {
         let header = (ClientCommand.DOWNLOAD_SEGMENT << 5)
             | ((7 - transfer.size) << 1);
 
-        if (transfer.data.length == transfer.size)
+        if (transfer.data.length === transfer.size)
             header |= 1;
 
         sendBuffer.writeUInt8(header);
@@ -620,12 +620,12 @@ class SdoClient extends Protocol {
         if (!transfer.active)
             return;
 
-        if ((data[0] & 0x10) != (transfer.toggle << 4)) {
+        if ((data[0] & 0x10) !== (transfer.toggle << 4)) {
             this._abortTransfer(transfer, SdoCode.TOGGLE_BIT);
             return;
         }
 
-        if (transfer.size == transfer.data.length) {
+        if (transfer.size === transfer.data.length) {
             transfer.resolve();
             return;
         }
@@ -644,7 +644,7 @@ class SdoClient extends Protocol {
             | (transfer.toggle << 4)
             | ((7 - count) << 1);
 
-        if (transfer.size == transfer.data.length)
+        if (transfer.size === transfer.data.length)
             header |= 1;
 
         sendBuffer.writeUInt8(header);
@@ -713,7 +713,7 @@ class SdoClient extends Protocol {
             else {
                 // If blockInterval is undefined, then default to 1 ms
                 setTimeout(() => this._blockDownloadProcess(transfer),
-                    transfer.blockInterval || 1)
+                    transfer.blockInterval || 1);
             }
         }
 

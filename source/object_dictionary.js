@@ -488,7 +488,7 @@ class DataObject extends EventEmitter {
         if (raw === undefined || raw === null)
             raw = typeToRaw(0, this.dataType);
 
-        if (this.raw && Buffer.compare(raw, this.raw) == 0)
+        if (this.raw && Buffer.compare(raw, this.raw) === 0)
             return;
 
         this._raw = raw;
@@ -944,7 +944,7 @@ class ObjectDictionary extends EventEmitter {
      * @since 6.0.0
      */
     findEntry(name) {
-        let result = this.nameLookup[name];
+        const result = this.nameLookup[name];
         if (result !== undefined)
             return result;
 
@@ -1027,7 +1027,7 @@ class ObjectDictionary extends EventEmitter {
         this.nameLookup[entry.parameterName].splice(
             this.nameLookup[entry.parameterName].indexOf(entry), 1);
 
-        if (this.nameLookup[entry.parameterName].length == 0)
+        if (this.nameLookup[entry.parameterName].length === 0)
             delete this.nameLookup[entry.parameterName];
 
         delete this._dataObjects[entry.key];
@@ -3023,7 +3023,7 @@ class ObjectDictionary extends EventEmitter {
      * Parse a pair of PDO communication/mapping parameters.
      *
      * @param {number} index - PDO communication parameter index.
-     * @returns {object} parsed PDO data.
+     * @returns {object | null} parsed PDO data, or null if the PDO is not valid.
      * @private
      */
     _parsePdo(index) {
@@ -3050,10 +3050,10 @@ class ObjectDictionary extends EventEmitter {
             throw new EdsError('missing PDO COB-ID');
 
         let cobId = commEntry.at(1).value;
-        if (!cobId || ((cobId >> 31) & 0x1) == 0x1)
-            return;
+        if (!cobId || ((cobId >> 31) & 0x1) === 0x1)
+            return null;
 
-        if (((cobId >> 29) & 0x1) == 0x1)
+        if (((cobId >> 29) & 0x1) === 0x1)
             throw new EdsError('CAN extended frames are not supported');
 
         cobId &= 0x7FF;
@@ -3081,7 +3081,7 @@ class ObjectDictionary extends EventEmitter {
          */
         const syncStart = commEntry.at(6) ? commEntry.at(6).value : 0;
 
-        let pdo = {
+        const pdo = {
             cobId,
             transmissionType,
             inhibitTime,
@@ -3091,10 +3091,10 @@ class ObjectDictionary extends EventEmitter {
             dataSize: 0,
         };
 
-        if (mapEntry.at(0).value == 0xFE)
+        if (mapEntry.at(0).value === 0xFE)
             throw new EdsError('SAM-MPDO not supported');
 
-        if (mapEntry.at(0).value == 0xFF)
+        if (mapEntry.at(0).value === 0xFF)
             throw new EdsError('DAM-MPDO not supported');
 
         if (mapEntry.at(0).value > 0x40) {
@@ -3103,7 +3103,7 @@ class ObjectDictionary extends EventEmitter {
         }
 
         for (let i = 1; i <= mapEntry.at(0).value; ++i) {
-            if (mapEntry.at(i).raw.length == 0)
+            if (mapEntry.at(i).raw.length === 0)
                 continue;
 
             /* sub-index 1+:
@@ -3140,7 +3140,7 @@ class ObjectDictionary extends EventEmitter {
         if (entry.subNumber === undefined)
             return null;
 
-        let result = [];
+        const result = [];
 
         const subObj1 = entry.at(1);
         if (!subObj1)
@@ -3151,13 +3151,13 @@ class ObjectDictionary extends EventEmitter {
             return null;
 
         const cobIdRx = subObj1.value;
-        if (!cobIdRx || ((cobIdRx >> 29) & 0x1) == 0x1)
+        if (!cobIdRx || ((cobIdRx >> 29) & 0x1) === 0x1)
             throw new EdsError('CAN extended frames are not supported');
 
         result[0] = cobIdRx & 0x7FF;
 
         const cobIdTx = subObj2.value;
-        if (!cobIdTx || ((cobIdTx >> 29) & 0x1) == 0x1)
+        if (!cobIdTx || ((cobIdTx >> 29) & 0x1) === 0x1)
             throw new EdsError('CAN extended frames are not supported');
 
         result[1] = cobIdTx & 0x7FF;
