@@ -2658,7 +2658,8 @@ class ObjectDictionary extends EventEmitter {
             accessType: options.accessType || AccessType.READ_WRITE,
         });
 
-        commSub2.value = pdo.transmissionType || 254;
+        commSub2.value = (pdo.transmissionType !== undefined)
+            ? pdo.transmissionType : 254;
         if (options.saveDefault)
             commSub2.defaultValue = commSub2.value;
 
@@ -2888,7 +2889,8 @@ class ObjectDictionary extends EventEmitter {
             accessType: options.accessType || AccessType.READ_WRITE,
         });
 
-        commSub2.value = pdo.transmissionType || 254;
+        commSub2.value = (pdo.transmissionType !== undefined)
+            ? pdo.transmissionType : 254;
         if (options.saveDefault)
             commSub2.defaultValue = commSub2.value;
 
