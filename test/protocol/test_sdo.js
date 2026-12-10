@@ -303,6 +303,146 @@ describe('Sdo', function () {
         });
     }
 
+    describe('Simultaneous block transfers', function () {
+        // Each transfer has its own data, and is long enough for more than
+        // one block, so that the blocks of different transfers interleave.
+        const blockData = (i) => pattern(50 + i).map((b) => b ^ (i + 1));
+
+        it('should queue block transfers to one server', async function () {
+            client.sdo.setBlockSize(3);
+            server.sdoServer.setBlockSize(3);
+
+            const transfers = [];
+            for (let i = 0; i < 4; ++i) {
+                server.od.addEntry(0x3000 + i, {
+                    parameterName: `Upload ${i}`,
+                    objectType: ObjectType.DOMAIN,
+                }).raw = blockData(i);
+
+                server.od.addEntry(0x3100 + i, {
+                    parameterName: `Download ${i}`,
+                    objectType: ObjectType.DOMAIN,
+                });
+
+                transfers.push(client.sdo.upload({
+                    serverId: server.id,
+                    index: 0x3000 + i,
+                    blockTransfer: true,
+                }));
+
+                transfers.push(client.sdo.download({
+                    serverId: server.id,
+                    index: 0x3100 + i,
+                    data: blockData(i + 4),
+                    blockTransfer: true,
+                }));
+            }
+
+            const results = await Promise.all(transfers);
+            for (let i = 0; i < 4; ++i) {
+                expect(results[2 * i]).to.deep.equal(blockData(i));
+                expect(server.getRaw(0x3100 + i))
+                    .to.deep.equal(blockData(i + 4));
+            }
+        });
+
+        it('should run block transfers to many servers', async function () {
+            const [master, ...servers] = createBus(0x1, 0x2, 0x3, 0x4);
+            master.sdo.setBlockSize(3);
+
+            for (const device of servers) {
+                const cobIdRx = 0x600 + device.id;
+                const cobIdTx = 0x580 + device.id;
+
+                device.od.addSdoServerParameter(master.id, cobIdTx, cobIdRx);
+                master.od.addSdoClientParameter(device.id, cobIdRx, cobIdTx);
+
+                device.od.addEntry(0x3000, {
+                    parameterName: 'Upload',
+                    objectType: ObjectType.DOMAIN,
+                }).raw = blockData(device.id);
+
+                device.od.addEntry(0x3001, {
+                    parameterName: 'Download',
+                    objectType: ObjectType.DOMAIN,
+                });
+
+                device.sdoServer.setBlockSize(3);
+                device.start();
+            }
+
+            master.start();
+
+            const [uploads] = await Promise.all([
+                Promise.all(servers.map((device) => master.sdo.upload({
+                    serverId: device.id,
+                    index: 0x3000,
+                    blockTransfer: true,
+                }))),
+                Promise.all(servers.map((device) => master.sdo.download({
+                    serverId: device.id,
+                    index: 0x3001,
+                    data: blockData(device.id + 0x10),
+                    blockTransfer: true,
+                }))),
+            ]);
+
+            for (const [i, device] of servers.entries()) {
+                expect(uploads[i]).to.deep.equal(blockData(device.id));
+                expect(device.getRaw(0x3001))
+                    .to.deep.equal(blockData(device.id + 0x10));
+            }
+        });
+
+        it('should serve block transfers to many clients', async function () {
+            const [device, ...clients] = createBus(0x1, 0x2, 0x3, 0x4);
+            device.sdoServer.setBlockSize(3);
+
+            for (const master of clients) {
+                const cobIdRx = 0x640 + master.id;
+                const cobIdTx = 0x5C0 + master.id;
+
+                device.od.addSdoServerParameter(master.id, cobIdTx, cobIdRx);
+                master.od.addSdoClientParameter(device.id, cobIdRx, cobIdTx);
+
+                device.od.addEntry(0x3000 + master.id, {
+                    parameterName: `Upload ${master.id}`,
+                    objectType: ObjectType.DOMAIN,
+                }).raw = blockData(master.id);
+
+                device.od.addEntry(0x3100 + master.id, {
+                    parameterName: `Download ${master.id}`,
+                    objectType: ObjectType.DOMAIN,
+                });
+
+                master.sdo.setBlockSize(3);
+                master.start();
+            }
+
+            device.start();
+
+            const [uploads] = await Promise.all([
+                Promise.all(clients.map((master) => master.sdo.upload({
+                    serverId: device.id,
+                    index: 0x3000 + master.id,
+                    blockTransfer: true,
+                }))),
+                Promise.all(clients.map((master) => master.sdo.download({
+                    serverId: device.id,
+                    index: 0x3100 + master.id,
+                    data: blockData(master.id + 0x10),
+                    blockTransfer: true,
+                }))),
+            ]);
+
+            for (const [i, master] of clients.entries()) {
+                expect(uploads[i]).to.deep.equal(blockData(master.id));
+                expect(device.getRaw(0x3100 + master.id))
+                    .to.deep.equal(blockData(master.id + 0x10));
+            }
+        });
+    });
+
     describe('Client', function () {
         it('should run the transfers of a server one at a time', async function () {
             const transfers = [];
