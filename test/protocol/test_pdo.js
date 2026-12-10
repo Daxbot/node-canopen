@@ -188,6 +188,41 @@ describe('Pdo', function () {
             expect(consumer.getValue(0x2000)).to.equal(5);
         });
 
+        it('should send on SYNC only after a change', async function () {
+            producer.od.setSyncCobId(0x80);
+            producer.od.addTransmitPdo({
+                cobId: 0x18A,
+                transmissionType: 0,
+                dataObjects: addDataObjects(producer),
+            });
+
+            consumer.od.setSyncCobId(0x80);
+            consumer.od.setSyncGenerationEnable(true);
+
+            producer.nmt.startNode();
+            consumer.nmt.startNode();
+
+            // No change, so the SYNC sends nothing.
+            consumer.sync.write();
+            await sleep(20);
+            expect(sent(0x18A)).to.equal(0);
+
+            // A change waits for the next SYNC.
+            producer.setValue(0x2000, 1);
+            producer.setValue(0x2000, 2);
+            await sleep(20);
+            expect(sent(0x18A)).to.equal(0);
+
+            const received = waitFor(consumer.pdo, 'pdo');
+            consumer.sync.write();
+            consumer.sync.write();
+            await received;
+            await sleep(20);
+
+            expect(sent(0x18A)).to.equal(1);
+            expect(consumer.getValue(0x2000)).to.equal(2);
+        });
+
         it('should send on every n-th SYNC', async function () {
             producer.od.setSyncCobId(0x80);
             producer.od.addTransmitPdo({

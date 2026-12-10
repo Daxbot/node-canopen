@@ -133,7 +133,10 @@ class Pdo extends Protocol {
                 if (pdo.started) {
                     if (pdo.transmissionType == 0) {
                         // Acyclic - send only if data changed
-                        this.write(pdo.cobId, true);
+                        if (this.updateFlags[pdo.cobId]) {
+                            this.updateFlags[pdo.cobId] = false;
+                            this.write(pdo.cobId);
+                        }
                     }
                     else if (++pdo.counter >= pdo.transmissionType) {
                         // Cyclic - send every 'n' sync objects
@@ -261,6 +264,19 @@ class Pdo extends Protocol {
             }
 
             this.syncTpdo[pdo.cobId] = pdo;
+
+            if (pdo.transmissionType == 0) {
+                // Acyclic - remember that the data changed
+                this.updateFlags[pdo.cobId] = false;
+                for (const obj of pdo.dataObjects) {
+                    const key = pdo.cobId.toString(16) + ':' + obj.key;
+                    const callback = () => {
+                        this.updateFlags[pdo.cobId] = true;
+                    };
+
+                    this.addUpdateCallback(obj, callback, key);
+                }
+            }
         }
         else if (pdo.transmissionType == 0xFE) {
             if (pdo.eventTime > 0) {
@@ -312,6 +328,14 @@ class Pdo extends Protocol {
     _removeTpdo(pdo) {
         if (pdo.transmissionType < 0xF1) {
             delete this.syncTpdo[pdo.cobId];
+
+            if (pdo.transmissionType == 0) {
+                delete this.updateFlags[pdo.cobId];
+                for (const obj of pdo.dataObjects) {
+                    const key = pdo.cobId.toString(16) + ':' + obj.key;
+                    this.removeUpdateCallback(obj, key);
+                }
+            }
         }
         else if (pdo.transmissionType == 0xFE) {
             if (pdo.eventTime > 0) {

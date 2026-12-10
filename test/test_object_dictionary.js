@@ -858,12 +858,14 @@ describe('ObjectDictionary', function () {
             const od = new ObjectDictionary();
             od.addTransmitPdo({
                 cobId: 0x18A,
+                transmissionType: 0,
                 eventTime: 100,
                 syncStart: 3,
                 dataObjects: [od.getEntry(0x1001)],
             });
 
             expect(od.getTransmitPdos()[0]).to.include({
+                transmissionType: 0,
                 eventTime: 100,
                 syncStart: 3,
             });
