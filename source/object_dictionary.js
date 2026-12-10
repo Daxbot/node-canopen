@@ -2779,13 +2779,13 @@ class ObjectDictionary extends EventEmitter {
                 this.removeEntry(index + 0x200);
 
                 /**
-                 * A transmit PDO was removed.
+                 * A receive PDO was removed.
                  *
-                 * @event ObjectDictionary#newTpdo
+                 * @event ObjectDictionary#removeRpdo
                  * @type {object}
                  * @since 6.0.0
                  */
-                this.emit('removeTpdo', pdo);
+                this.emit('removeRpdo', pdo);
 
                 return pdo;
             }
