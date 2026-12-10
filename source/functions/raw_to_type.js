@@ -12,7 +12,7 @@ function rawToString(raw) {
     raw = raw.toString();
 
     const end = raw.indexOf('\0');
-    if (end != -1)
+    if (end !== -1)
         raw = raw.substring(0, end);
 
     return raw;

@@ -15,7 +15,7 @@ const fs = require('fs/promises');
  * @param {number} clientId - device id of the SDO client.
  */
 async function main(device, clientId) {
-    return new Promise((resolve) => {
+    return new Promise(() => {
         // Add the SDO server parameters.
         const cobIdTx = 0x580 | clientId; // client to server
         const cobIdRx = 0x600 | clientId; // server to client
@@ -67,7 +67,7 @@ async function main(device, clientId) {
                     .catch((e) => console.error('Error writing file', e));
             }
         });
-    })
+    });
 }
 
 if (require.main === module) {

@@ -189,7 +189,7 @@ class Lss extends Protocol {
         let productCode = args.productCode;
         let revisionNumber = args.revisionNumber;
         let serialNumber = args.serialNumber;
-        let timeout = args.timeout || 20;
+        const timeout = args.timeout || 20;
         let timeoutFlag = false;
 
         // Initiate fastscan

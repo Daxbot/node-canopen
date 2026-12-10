@@ -193,7 +193,7 @@ class Device extends EventEmitter {
      * @param {number} message.len - CAN message length in bytes.
      */
     receive(message) {
-        if (message.id == 0x0) {
+        if (message.id === 0x0) {
             // Reserve COB-ID 0x0 for NMT
             this.nmt.receive(message);
         }

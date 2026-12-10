@@ -146,7 +146,7 @@ class Time extends Protocol {
         const rtr = (value >> 29) & 0x1;
         const cobId = value & 0x7FF;
 
-        if(rtr != 0x1) {
+        if(rtr !== 0x1) {
             this._consume = !!consume;
             this._produce = !!produce;
             this._cobId = cobId;

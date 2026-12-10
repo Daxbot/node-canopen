@@ -9,10 +9,11 @@ const fs = require('fs/promises');
  *
  * @param {string} name - file name.
  * @param {number} size - file size in bytes.
+ * @returns {Promise} resolves when the file is written.
  */
 async function main(name, size) {
     console.log('Generating', size, 'bytes of random data');
-    data = Buffer.alloc(size);
+    const data = Buffer.alloc(size);
     for (let i = 0; i < data.length; ++i)
         data[i] = Math.floor(Math.random() * 0xff);
 

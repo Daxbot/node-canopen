@@ -185,7 +185,7 @@ class Sync extends Protocol {
         const rtr = (value >> 29) & 0x1;
         const cobId = value & 0x7FF;
 
-        if(rtr != 0x1) {
+        if(rtr !== 0x1) {
             this._generate = !!gen;
             this._cobId = cobId;
         }

@@ -161,7 +161,7 @@ class Nmt extends Protocol {
         if (!timeout && this.consumers[deviceId])
             return this.consumers[deviceId].state;
 
-        let interval = this.getConsumerTime(deviceId);
+        const interval = this.getConsumerTime(deviceId);
         if (interval === null)
             throw new ReferenceError(`NMT consumer ${deviceId} does not exist`);
 
@@ -319,12 +319,12 @@ class Nmt extends Protocol {
      * @override
      */
     receive({ id, data }) {
-        if ((id & 0x7FF) == 0x0) {
+        if ((id & 0x7FF) === 0x0) {
             const nodeId = data[1];
-            if (nodeId == 0 || nodeId == this.deviceId)
+            if (nodeId === 0 || nodeId === this.deviceId)
                 this._handleNmt(data[0]);
         }
-        else if ((id & 0x700) == 0x700) {
+        else if ((id & 0x700) === 0x700) {
             const deviceId = id & 0x7F;
             const consumer = this.consumers[deviceId];
             if (consumer) {

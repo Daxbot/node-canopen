@@ -12,7 +12,7 @@ function stringToRaw(value) {
     let raw = (value) ? Buffer.from(value) : Buffer.alloc(0);
 
     const end = raw.indexOf('\0');
-    if (end != -1)
+    if (end !== -1)
         raw = raw.subarray(0, end);
 
     return raw;
@@ -103,7 +103,7 @@ function typeToRaw(value, type, scaleFactor=1.0) {
             break;
         case DataType.INTEGER56:
         case DataType.INTEGER64:
-            if (typeof value != 'bigint')
+            if (typeof value !== 'bigint')
                 value = BigInt(value);
 
             raw = Buffer.alloc(8);
@@ -111,7 +111,7 @@ function typeToRaw(value, type, scaleFactor=1.0) {
             break;
         case DataType.UNSIGNED56:
         case DataType.UNSIGNED64:
-            if (typeof value != 'bigint')
+            if (typeof value !== 'bigint')
                 value = BigInt(value);
 
             raw = Buffer.alloc(8);

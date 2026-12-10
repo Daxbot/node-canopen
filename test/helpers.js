@@ -118,7 +118,9 @@ async function collect(emitter, eventName, ms) {
  * @returns {Promise} resolves after the time.
  */
 function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    return new Promise((resolve) => {
+        setTimeout(resolve, ms);
+    });
 }
 
 module.exports = exports = {
