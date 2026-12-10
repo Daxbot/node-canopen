@@ -852,6 +852,35 @@ describe('ObjectDictionary', function () {
                 expect(events).to.deep.equal(
                     [['add', 0x18A], ['add', 0x18B], ['remove', 0x18A]]);
             });
+
+            it(`should skip a ${direction} PDO that is not valid`, function () {
+                const od = new ObjectDictionary();
+                const add = `add${direction}Pdo`;
+                const get = `get${direction}Pdos`;
+                const remove = `remove${direction}Pdo`;
+
+                const obj2000 = od.addEntry(0x2000, {
+                    parameterName: 'Word',
+                    dataType: DataType.UNSIGNED16,
+                });
+
+                const events = [];
+                od.on(addEvent, (pdo) => events.push(['add', pdo.cobId]));
+                od.on(removeEvent, (pdo) => events.push(['remove', pdo.cobId]));
+
+                // Bit 31 of the COB-ID marks the PDO as not valid.
+                od[add]({ cobId: 0x8000018A, dataObjects: [obj2000] });
+                od[add]({ cobId: 0x18B, dataObjects: [obj2000] });
+
+                expect(od[get]().map((pdo) => pdo.cobId))
+                    .to.deep.equal([0x18B]);
+
+                expect(od[remove](0x18B).cobId).to.equal(0x18B);
+                expect(od[remove](0x18C)).to.equal(null);
+
+                expect(events).to.deep.equal(
+                    [['add', 0x18B], ['remove', 0x18B]]);
+            });
         }
 
         it('should keep the timing of a transmit PDO', function () {

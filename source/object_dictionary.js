@@ -2782,14 +2782,17 @@ class ObjectDictionary extends EventEmitter {
                 mapSub.defaultValue = value;
         }
 
-        /**
-         * A new receive PDO was mapped.
-         *
-         * @event ObjectDictionary#newRpdo
-         * @type {object}
-         * @since 6.0.0
-         */
-        this.emit('newRpdo', this._parsePdo(index));
+        const parsed = this._parsePdo(index);
+        if (parsed) {
+            /**
+             * A new receive PDO was mapped.
+             *
+             * @event ObjectDictionary#newRpdo
+             * @type {object}
+             * @since 6.0.0
+             */
+            this.emit('newRpdo', parsed);
+        }
     }
 
     /**
@@ -2806,7 +2809,7 @@ class ObjectDictionary extends EventEmitter {
                 continue;
 
             const pdo = this._parsePdo(index);
-            if (pdo.cobId === cobId) {
+            if (pdo && pdo.cobId === cobId) {
                 this.removeEntry(index);
                 this.removeEntry(index + 0x200);
 
@@ -3018,14 +3021,17 @@ class ObjectDictionary extends EventEmitter {
                 mapSub.defaultValue = value;
         }
 
-        /**
-         * A new transmit PDO was mapped.
-         *
-         * @event ObjectDictionary#newTpdo
-         * @type {object}
-         * @since 6.0.0
-         */
-        this.emit('newTpdo', this._parsePdo(index));
+        const parsed = this._parsePdo(index);
+        if (parsed) {
+            /**
+             * A new transmit PDO was mapped.
+             *
+             * @event ObjectDictionary#newTpdo
+             * @type {object}
+             * @since 6.0.0
+             */
+            this.emit('newTpdo', parsed);
+        }
     }
 
     /**
@@ -3042,7 +3048,7 @@ class ObjectDictionary extends EventEmitter {
                 continue;
 
             const pdo = this._parsePdo(index);
-            if (pdo.cobId === cobId) {
+            if (pdo && pdo.cobId === cobId) {
                 this.removeEntry(index);
                 this.removeEntry(index + 0x200);
 
