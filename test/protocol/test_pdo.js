@@ -81,9 +81,7 @@ describe('Pdo', function () {
         });
 
         it('should copy mapped values to the consumer', async function () {
-            // Each change sends a PDO. Wait for the one with both values.
-            const received = waitFor(consumer.pdo, 'pdo',
-                () => consumer.getValue(0x2001) === -2);
+            const received = waitFor(consumer.pdo, 'pdo');
 
             producer.setRawArray(0x2002, 1, Buffer.from([4, 3, 2, 1]));
             producer.setValue(0x2001, -2);
@@ -105,6 +103,37 @@ describe('Pdo', function () {
             await received;
             expect(consumer.getValueArray(0x2002, 1)).to.equal(7);
         });
+
+        it('should send changes made together in one message',
+            async function () {
+                producer.setValue(0x2000, 1);
+                producer.setValue(0x2001, 2);
+                producer.setValueArray(0x2002, 1, 3);
+                await sleep(20);
+
+                expect(sent(0x18A)).to.equal(1);
+                expect(consumer.getValue(0x2000)).to.equal(1);
+                expect(consumer.getValue(0x2001)).to.equal(2);
+                expect(consumer.getValueArray(0x2002, 1)).to.equal(3);
+            });
+
+        it('should send each later change', async function () {
+            producer.setValue(0x2000, 1);
+            await sleep(5);
+            producer.setValue(0x2000, 2);
+            await sleep(20);
+
+            expect(sent(0x18A)).to.equal(2);
+        });
+
+        it('should not send a change made just before removal',
+            async function () {
+                producer.setValue(0x2000, 1);
+                producer.od.removeTransmitPdo(0x18A);
+                await sleep(20);
+
+                expect(sent(0x18A)).to.equal(0);
+            });
 
         it('should send on request', async function () {
             producer.pdo.write(0x18A);
