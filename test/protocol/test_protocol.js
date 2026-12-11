@@ -3,6 +3,26 @@ const { Device, ObjectDictionary } = require('../../index');
 const Protocol = require('../../source/protocol/protocol');
 
 describe('Protocol', function () {
+    it('should report a fault as an event', function () {
+        const protocol = new Protocol(new ObjectDictionary());
+
+        // A fault with no listener is not an error.
+        protocol.reportFault(0x1000);
+
+        const faults = [];
+        protocol.addListener('fault', (fault) => faults.push(fault));
+        protocol.reportFault(0x8210, Buffer.from([1]));
+
+        expect(faults).to.deep.equal([
+            { code: 0x8210, info: Buffer.from([1]) },
+        ]);
+
+        const cleared = [];
+        protocol.addListener('faultCleared', (fault) => cleared.push(fault));
+        protocol.clearFault(0x8210, Buffer.from([1]));
+        expect(cleared).to.deep.equal(faults);
+    });
+
     it('should require an ObjectDictionary', function () {
         expect(() => new Protocol({})).to.throw(TypeError);
         expect(() => new Protocol(new ObjectDictionary())).to.not.throw();

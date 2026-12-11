@@ -5,6 +5,7 @@
  */
 
 const Protocol = require('./protocol');
+const { EmcyCode } = require('./emcy');
 const { DataObject, ObjectDictionary } = require('../object_dictionary');
 
 /**
@@ -323,6 +324,8 @@ class Nmt extends Protocol {
      * @fires Nmt#changeState
      * @fires Nmt#heartbeat
      * @fires Nmt#timeout
+     * @fires Protocol#fault
+     * @fires Protocol#faultCleared
      * @override
      */
     receive({ id, data }) {
@@ -355,6 +358,13 @@ class Nmt extends Protocol {
                     this.emit('heartbeat', { deviceId, state });
                 }
 
+                if (state !== NmtState.INITIALIZING && consumer.fault) {
+                    // The heartbeat is back
+                    consumer.fault = false;
+                    this.clearFault(
+                        EmcyCode.HEARTBEAT, Buffer.from([deviceId]));
+                }
+
                 if (state === NmtState.INITIALIZING) {
                     // Boot-up. Monitoring starts with the next heartbeat.
                     clearTimeout(consumer.timer);
@@ -373,6 +383,11 @@ class Nmt extends Protocol {
                          * @type {number}
                          */
                         this.emit('timeout', deviceId);
+
+                        // The error info is the node-ID of the producer.
+                        consumer.fault = true;
+                        this.reportFault(
+                            EmcyCode.HEARTBEAT, Buffer.from([deviceId]));
                     }, consumer.interval);
                 }
                 else {
@@ -465,12 +480,15 @@ class Nmt extends Protocol {
             }
         }
 
+        const removed = [];
         for (const [deviceId, old] of Object.entries(this.consumers)) {
             if(consumers[deviceId] !== old)
-                clearTimeout(old.timer);
+                removed.push([deviceId, old]);
         }
 
         this.consumers = consumers;
+        for (const [deviceId, old] of removed)
+            this._removeConsumer(Number(deviceId), old);
     }
 
     /**
@@ -479,10 +497,30 @@ class Nmt extends Protocol {
      * @private
      */
     _clear1016() {
-        for (const consumer of Object.values(this.consumers))
-            clearTimeout(consumer.timer);
+        const removed = Object.entries(this.consumers);
 
         this.consumers = {};
+        for (const [deviceId, consumer] of removed)
+            this._removeConsumer(Number(deviceId), consumer);
+    }
+
+    /**
+     * Stop a heartbeat consumer that is no longer in use.
+     *
+     * @param {number} deviceId - node-ID of the producer.
+     * @param {object} consumer - consumer data.
+     * @fires Protocol#faultCleared
+     * @private
+     */
+    _removeConsumer(deviceId, consumer) {
+        clearTimeout(consumer.timer);
+        consumer.timer = null;
+
+        // A producer that is not monitored has no fault.
+        if (consumer.fault) {
+            consumer.fault = false;
+            this.clearFault(EmcyCode.HEARTBEAT, Buffer.from([deviceId]));
+        }
     }
 
     /**

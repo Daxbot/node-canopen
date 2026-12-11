@@ -98,6 +98,58 @@ class Protocol extends EventEmitter {
     }
 
     /**
+     * Report a fault that the module found.
+     *
+     * A module does not know the other modules. It reports a fault as an
+     * event, and the owner of the module decides what to do. A Device
+     * sets the error register and sends the fault as an emergency object.
+     * Call clearFault() when the fault ends.
+     *
+     * @param {number} code - emergency error code.
+     * @param {Buffer} [info] - error info (up to 5 bytes).
+     * @fires Protocol#fault
+     * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
+     * @since 7.0.0
+     */
+    reportFault(code, info) {
+        /**
+         * The module found a fault.
+         *
+         * @event Protocol#fault
+         * @type {object}
+         * @property {number} code - emergency error code.
+         * @property {Buffer} [info] - error info (up to 5 bytes).
+         * @since 7.0.0
+         */
+        this.emit('fault', { code, info });
+    }
+
+    /**
+     * Report that a fault ended.
+     *
+     * Use the code and the info of the reportFault() call, so that the
+     * owner of the module can find the fault.
+     *
+     * @param {number} code - emergency error code of the fault.
+     * @param {Buffer} [info] - error info of the fault.
+     * @fires Protocol#faultCleared
+     * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
+     * @since 7.0.0
+     */
+    clearFault(code, info) {
+        /**
+         * A fault that the module found ended.
+         *
+         * @event Protocol#faultCleared
+         * @type {object}
+         * @property {number} code - emergency error code of the fault.
+         * @property {Buffer} [info] - error info of the fault.
+         * @since 7.0.0
+         */
+        this.emit('faultCleared', { code, info });
+    }
+
+    /**
      * Add a listener to the ObjectDictionary.
      *
      * @param {string} eventName - the name of the event.
