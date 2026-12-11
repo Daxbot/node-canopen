@@ -322,6 +322,7 @@ class Emcy extends Protocol {
 
         this.sendQueue = [];
         this.sendTimer = null;
+        this._inhibitTime = 0;
         this.consumers = [];
         this._valid = false;
         this._cobId = null;
@@ -374,10 +375,37 @@ class Emcy extends Protocol {
         if (em.code && this.od.getEntry(0x1003))
             this.od.pushErrorHistory(em.code, em.info.subarray(0, 2));
 
-        if(this.sendTimer)
-            this.sendQueue.push([ this._cobId, em.toBuffer() ]);
-        else
-            this.send(this._cobId, em.toBuffer());
+        this.sendQueue.push([ this._cobId, em.toBuffer() ]);
+        this._sendQueued();
+    }
+
+    /**
+     * Send the emergency objects that wait in the queue.
+     *
+     * The inhibit time is the minimum time between two emergency objects.
+     * An emergency object does not wait if the time since the last one is
+     * longer than the inhibit time.
+     *
+     * @fires Protocol#message
+     * @see CiA301 "Communication protocol sequences" (§4.4.1)
+     * @private
+     */
+    _sendQueued() {
+        if (!this.started || !this._valid)
+            return;
+
+        while (this.sendTimer === null && this.sendQueue.length > 0) {
+            const [ id, data ] = this.sendQueue.shift();
+            this.send(id, data);
+
+            if (this._inhibitTime > 0) {
+                // Do not send again before the inhibit time ends.
+                this.sendTimer = setTimeout(() => {
+                    this.sendTimer = null;
+                    this._sendQueued();
+                }, this._inhibitTime);
+            }
+        }
     }
 
     /**
@@ -403,6 +431,9 @@ class Emcy extends Protocol {
             this.addOdCallback('removeEntry', (obj) => this._removeEntry(obj));
 
             super.start();
+
+            // Send the emergency objects that were waiting at the last stop.
+            this._sendQueued();
         }
     }
 
@@ -512,6 +543,7 @@ class Emcy extends Protocol {
             case 0x1015:
                 this.removeUpdateCallback(entry);
                 this._clear1015();
+                this._sendQueued();
                 break;
             case 0x1028:
                 this.removeUpdateCallback(entry);
@@ -560,25 +592,20 @@ class Emcy extends Protocol {
      * @private
      */
     _parse1015(entry) {
-        // Clear the old timer
+        const inhibited = (this.sendTimer !== null);
         this._clear1015();
 
-        const inhibitTime = entry.value;
-        if(inhibitTime) {
-            const delay = inhibitTime / 10; // 100 μs
-            this.sendTimer = setInterval(() => {
-                if(this.sendQueue.length > 0) {
-                    const [ id, data ] = this.sendQueue.shift();
-                    this.send(id, data);
-                }
-            }, delay);
+        this._inhibitTime = entry.value / 10; // 100 μs
+        if (inhibited && this._inhibitTime > 0) {
+            // An emergency object was sent a short time ago. Wait for the
+            // new inhibit time.
+            this.sendTimer = setTimeout(() => {
+                this.sendTimer = null;
+                this._sendQueued();
+            }, this._inhibitTime);
         }
         else {
-            // If the inhibitTime is 0, then send all queued messages
-            while(this.sendQueue.length > 0) {
-                const [ id, data ] = this.sendQueue.shift();
-                this.send(id, data);
-            }
+            this._sendQueued();
         }
     }
 
@@ -588,8 +615,9 @@ class Emcy extends Protocol {
      * @private
      */
     _clear1015() {
-        clearInterval(this.sendTimer);
+        clearTimeout(this.sendTimer);
         this.sendTimer = null;
+        this._inhibitTime = 0;
     }
 
     /**

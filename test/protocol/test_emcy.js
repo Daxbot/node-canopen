@@ -90,16 +90,14 @@ describe('Emcy', function () {
         const codes = [];
         consumer.emcy.on('emergency', ({ em }) => codes.push(em.code));
 
-        const first = waitFor(consumer.emcy, 'emergency');
         const second = waitFor(
             consumer.emcy, 'emergency', ({ em }) => em.code === 0x2000);
 
         producer.emcy.write(0x1000);
         producer.emcy.write(0x2000);
 
-        // When the first message arrives, the second message is not on
+        // The first message does not wait. The second message is not on
         // the bus yet.
-        await first;
         await settle();
         expect(codes).to.deep.equal([0x1000]);
 
