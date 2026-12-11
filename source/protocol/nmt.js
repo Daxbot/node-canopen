@@ -260,7 +260,12 @@ class Nmt extends Protocol {
     /**
      * Start the module.
      *
+     * The device sends the boot-up message and enters NMT state
+     * pre-operational.
+     *
      * @fires Nmt#changeState
+     * @fires Protocol#message
+     * @see CiA301 "Protocol boot-up" (§7.2.8.3.3)
      * @override
      */
     start() {
@@ -278,6 +283,8 @@ class Nmt extends Protocol {
 
             super.start();
 
+            // Initialization is complete
+            this._sendBootUp();
             this.setState(NmtState.PRE_OPERATIONAL);
         }
     }
@@ -324,13 +331,15 @@ class Nmt extends Protocol {
             if (nodeId === 0 || nodeId === this.deviceId)
                 this._handleNmt(data[0]);
         }
-        else if ((id & 0x700) === 0x700) {
+        else if ((id & 0x780) === 0x700 && data.length > 0) {
+            // Heartbeat or boot-up [0x701-0x77F]
             const deviceId = id & 0x7F;
             const consumer = this.consumers[deviceId];
             if (consumer) {
                 consumer.last = Date.now();
 
-                const state = data[0];
+                // Bit 7 is reserved
+                const state = data[0] & 0x7F;
                 const oldState = consumer.state;
                 if (state !== oldState) {
                     consumer.state = state;
@@ -346,7 +355,12 @@ class Nmt extends Protocol {
                     this.emit('heartbeat', { deviceId, state });
                 }
 
-                if (!consumer.timer) {
+                if (state === NmtState.INITIALIZING) {
+                    // Boot-up. Monitoring starts with the next heartbeat.
+                    clearTimeout(consumer.timer);
+                    consumer.timer = null;
+                }
+                else if (!consumer.timer) {
                     // First heartbeat - start timer.
                     consumer.timer = setTimeout(() => {
                         consumer.state = null;
@@ -419,26 +433,44 @@ class Nmt extends Protocol {
         if(!entry)
             return;
 
-        const subIndex = entry.subIndex;
-        if(subIndex === null) {
-            const maxSubIndex = entry.at(0).value;
-            for(let i = 1; i <= maxSubIndex; ++i)
-                this._parse1016(entry.at(i));
-        }
-        else if(subIndex > 0) {
-            const deviceId = entry.raw.readUInt8(2);
-            if(deviceId > 0) {
-                if(this.consumers[deviceId])
-                    clearInterval(this.consumers[deviceId].timer);
+        // An update can come from a sub-entry.
+        const obj1016 = entry.parent || entry;
+        if(obj1016.subNumber === undefined)
+            return;
 
-                const heartbeatTime = entry.raw.readUInt16LE();
-                this.consumers[deviceId] = {
+        const consumers = {};
+        const maxSubIndex = obj1016.at(0).value;
+        for(let i = 1; i <= maxSubIndex; ++i) {
+            const subObj = obj1016.at(i);
+            if(!subObj || subObj.raw.length < 3)
+                continue;
+
+            // An entry with a heartbeat time of 0, or with a node-ID
+            // that is 0 or more than 127, is not used.
+            const heartbeatTime = subObj.raw.readUInt16LE(0);
+            const deviceId = subObj.raw.readUInt8(2);
+            if(heartbeatTime === 0 || deviceId < 1 || deviceId > 0x7F)
+                continue;
+
+            const old = this.consumers[deviceId];
+            if(old && old.interval === heartbeatTime) {
+                consumers[deviceId] = old;
+            }
+            else {
+                consumers[deviceId] = {
                     state: null,
                     interval: heartbeatTime,
                     timer: null,
                 };
             }
         }
+
+        for (const [deviceId, old] of Object.entries(this.consumers)) {
+            if(consumers[deviceId] !== old)
+                clearTimeout(old.timer);
+        }
+
+        this.consumers = consumers;
     }
 
     /**
@@ -503,6 +535,18 @@ class Nmt extends Protocol {
         }
 
         this.send(0x0, Buffer.from([command, nodeId]));
+    }
+
+    /**
+     * Serve the boot-up object.
+     *
+     * @fires Protocol#message
+     * @see CiA301 "Protocol boot-up" (§7.2.8.3.3)
+     * @private
+     */
+    _sendBootUp() {
+        if (this.deviceId && this.deviceId < 0x80)
+            this.send(0x700 + this.deviceId, Buffer.from([0]));
     }
 
     /**
