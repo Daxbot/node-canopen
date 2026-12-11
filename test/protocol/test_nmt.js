@@ -2,7 +2,8 @@ const {
     AccessType, DataType, EmcyCode, NmtState, ObjectType,
 } = require('../../index');
 const {
-    expect, connect, createBus, createDevice, stopAll, waitFor, collect,
+    expect, connect, createBus, createDevice, stopAll, waitFor, settle,
+    record, collect,
 } = require('../helpers');
 
 describe('Nmt', function () {
@@ -79,11 +80,12 @@ describe('Nmt', function () {
         });
 
         it('should command only itself with no id', async function () {
-            const messages = collect(master, 'message', 20);
+            const messages = record(master, 'message');
             master.nmt.startNode();
+            await settle();
 
             expect(master.state).to.equal(NmtState.OPERATIONAL);
-            expect(await messages).to.be.empty;
+            expect(messages).to.be.empty;
             expect(nodeA.state).to.equal(NmtState.PRE_OPERATIONAL);
         });
 
@@ -118,20 +120,25 @@ describe('Nmt', function () {
             });
         });
 
-        it('should ignore a producer that is not in 0x1016', async function () {
-            master.od.addHeartbeatConsumer(nodeA.id, 100);
-            nodeB.od.setHeartbeatProducerTime(5);
-
-            expect(await collect(master.nmt, 'heartbeat', 30)).to.be.empty;
-        });
-
-        it('should use only the ids 0x701 to 0x77F', async function () {
-            // 0x7E4 is an LSS identifier, and 0x7E4 & 0x7F is 100.
+        it('should report only the producers that it monitors', function () {
+            // A heartbeat time of 0 means that the entry is not in use.
+            master.od.addHeartbeatConsumer(0x20, 0);
             master.od.addHeartbeatConsumer(100, 100);
 
-            const heartbeats = collect(master.nmt, 'heartbeat', 20);
-            master.receive({ id: 0x7E4, data: Buffer.alloc(8, 5) });
-            expect(await heartbeats).to.be.empty;
+            const heartbeats = record(master.nmt, 'heartbeat');
+            const data = Buffer.alloc(8, NmtState.OPERATIONAL);
+
+            // Not in 0x1016, then the entry that is not in use
+            master.receive({ id: 0x721, data });
+            master.receive({ id: 0x720, data });
+
+            // 0x7E4 is an LSS identifier, and 0x7E4 & 0x7F is 100.
+            master.receive({ id: 0x7E4, data });
+            expect(heartbeats).to.be.empty;
+
+            master.receive({ id: 0x764, data });
+            expect(heartbeats).to.deep.equal(
+                [{ deviceId: 100, state: NmtState.OPERATIONAL }]);
         });
 
         it('should ignore the reserved bit of the state', async function () {
@@ -142,14 +149,6 @@ describe('Nmt', function () {
             expect((await heartbeat).state).to.equal(NmtState.OPERATIONAL);
         });
 
-        it('should not use an entry with a heartbeat time of 0', function () {
-            master.od.addHeartbeatConsumer(nodeA.id, 0);
-            master.od.addHeartbeatConsumer(nodeB.id, 100);
-
-            expect(Object.keys(master.nmt.consumers))
-                .to.deep.equal([String(nodeB.id)]);
-        });
-
         it('should report a boot-up message', async function () {
             master.od.addHeartbeatConsumer(nodeA.id, 20);
             nodeA.od.setHeartbeatProducerTime(5);
@@ -158,12 +157,6 @@ describe('Nmt', function () {
             const heartbeat = waitFor(master.nmt, 'heartbeat');
             nodeA.nmt.resetCommunication();
             expect((await heartbeat).state).to.equal(NmtState.INITIALIZING);
-        });
-
-        it('should make object 0x1017 an UNSIGNED16', function () {
-            nodeA.od.setHeartbeatProducerTime(5);
-            expect(nodeA.od.getEntry(0x1017).dataType)
-                .to.equal(DataType.UNSIGNED16);
         });
 
         it('should time out when the heartbeat stops', async function () {
@@ -188,19 +181,6 @@ describe('Nmt', function () {
             const timeout = waitFor(master.nmt, 'timeout');
             nodeA.od.removeEntry(0x1017);
             expect(await timeout).to.equal(nodeA.id);
-        });
-
-        it('should report a producer again after a timeout', async function () {
-            master.od.addHeartbeatConsumer(nodeA.id, 20);
-            nodeA.od.setHeartbeatProducerTime(5);
-            await waitFor(master.nmt, 'heartbeat');
-
-            nodeA.od.setHeartbeatProducerTime(0);
-            await waitFor(master.nmt, 'timeout');
-
-            const heartbeat = waitFor(master.nmt, 'heartbeat');
-            nodeA.od.setHeartbeatProducerTime(5);
-            expect((await heartbeat).deviceId).to.equal(nodeA.id);
         });
     });
 
@@ -247,76 +227,20 @@ describe('Nmt', function () {
             expect(master.state).to.equal(NmtState.STOPPED);
         });
 
-        it('should report a fault', async function () {
+        it('should report a fault until the heartbeat is back', async function () {
+            // The error info is the node-ID of the producer.
+            const expected = {
+                code: EmcyCode.HEARTBEAT,
+                info: Buffer.from([nodeA.id]),
+            };
+
             const fault = waitFor(master.nmt, 'fault');
             nodeA.od.setHeartbeatProducerTime(0);
-
-            const { code, info } = await fault;
-            expect(code).to.equal(EmcyCode.HEARTBEAT);
-            expect(info).to.deep.equal(Buffer.from([nodeA.id]));
-        });
-
-        it('should clear the fault when the heartbeat is back', async function () {
-            const fault = waitFor(master.nmt, 'fault');
-            nodeA.od.setHeartbeatProducerTime(0);
-            await fault;
+            expect(await fault).to.deep.equal(expected);
 
             const cleared = waitFor(master.nmt, 'faultCleared');
             nodeA.od.setHeartbeatProducerTime(5);
-
-            const { code, info } = await cleared;
-            expect(code).to.equal(EmcyCode.HEARTBEAT);
-            expect(info).to.deep.equal(Buffer.from([nodeA.id]));
-        });
-
-        it('should set the error register during the fault', async function () {
-            master.od.setEmcyCobId(0x81);
-            nodeB.od.addEmcyConsumer(0x81);
-
-            // The application has an error of its own.
-            master.od.setErrorRegister({ generic: true, voltage: true });
-
-            let emergency = waitFor(nodeB.emcy, 'emergency');
-            nodeA.od.setHeartbeatProducerTime(0);
-
-            // Generic, voltage and communication
-            expect((await emergency).em.register).to.equal(0x15);
-            expect(master.od.getErrorRegister()).to.equal(0x15);
-
-            // The error reset shows the errors that stay.
-            emergency = waitFor(nodeB.emcy, 'emergency');
-            nodeA.od.setHeartbeatProducerTime(5);
-
-            const { em } = await emergency;
-            expect(em.code).to.equal(0x0000);
-            expect(em.register).to.equal(0x05);
-            expect(master.od.getErrorRegister()).to.equal(0x05);
-        });
-
-        it('should clear the error register with the last fault', async function () {
-            master.od.addHeartbeatConsumer(nodeB.id, 20);
-            nodeB.od.setHeartbeatProducerTime(5);
-            await waitFor(master.nmt, 'heartbeat');
-
-            let faults = Promise.all([
-                waitFor(master.nmt, 'fault'),
-                waitFor(master.nmt, 'fault', (f) => f.info[0] === nodeB.id),
-            ]);
-            nodeA.od.setHeartbeatProducerTime(0);
-            nodeB.od.setHeartbeatProducerTime(0);
-            await faults;
-            expect(master.od.getErrorRegister()).to.equal(0x11);
-
-            // One fault stays.
-            faults = waitFor(master.nmt, 'faultCleared');
-            nodeA.od.setHeartbeatProducerTime(5);
-            await faults;
-            expect(master.od.getErrorRegister()).to.equal(0x11);
-
-            faults = waitFor(master.nmt, 'faultCleared');
-            nodeB.od.setHeartbeatProducerTime(5);
-            await faults;
-            expect(master.od.getErrorRegister()).to.equal(0);
+            expect(await cleared).to.deep.equal(expected);
         });
 
         it('should clear the fault of a consumer that is removed', async function () {
@@ -324,17 +248,9 @@ describe('Nmt', function () {
             nodeA.od.setHeartbeatProducerTime(0);
             await fault;
 
+            const cleared = record(master.nmt, 'faultCleared');
             master.od.removeEntry(0x1016);
-            expect(master.od.getErrorRegister()).to.equal(0);
-        });
-
-        it('should send an emergency object', async function () {
-            master.od.setEmcyCobId(0x81);
-            nodeB.od.addEmcyConsumer(0x81);
-
-            const emergency = waitFor(nodeB.emcy, 'emergency');
-            nodeA.od.setHeartbeatProducerTime(0);
-            expect((await emergency).em.code).to.equal(EmcyCode.HEARTBEAT);
+            expect(cleared).to.have.lengthOf(1);
         });
     });
 

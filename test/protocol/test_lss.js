@@ -1,6 +1,6 @@
 const { LssError, LssMode, NmtState } = require('../../index');
 const {
-    expect, connect, createDevice, stopAll, waitFor, collect,
+    expect, connect, createDevice, stopAll, waitFor, settle, record,
 } = require('../helpers');
 
 const identityA = {
@@ -59,17 +59,22 @@ describe('Lss', function () {
         });
 
         it('should ignore a mode value that is reserved', async function () {
-            const changed = collect(nodeA.lss, 'changeMode', 20);
+            const changed = record(nodeA.lss, 'changeMode');
             master.lss.switchModeGlobal(2);
-            expect(await changed).to.be.empty;
+            await settle();
+            expect(changed).to.be.empty;
+
+            master.lss.switchModeGlobal(LssMode.CONFIGURATION);
+            await settle();
+            expect(changed).to.deep.equal([LssMode.CONFIGURATION]);
         });
 
         it('should switch only the node with the identity', async function () {
-            const other = collect(nodeB.lss, 'changeMode', 20);
+            const other = record(nodeB.lss, 'changeMode');
 
             expect(await selectNodeA()).to.equal(LssMode.CONFIGURATION);
             expect(nodeA.lss.mode).to.equal(LssMode.CONFIGURATION);
-            expect(await other).to.be.empty;
+            expect(other).to.be.empty;
             expect(nodeB.lss.mode).to.equal(LssMode.OPERATION);
         });
 

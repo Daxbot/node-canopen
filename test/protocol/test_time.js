@@ -1,6 +1,6 @@
 const { EdsError } = require('../../index');
 const {
-    expect, createBus, stopAll, waitFor, collect,
+    expect, createBus, stopAll, waitFor, settle, record,
 } = require('../helpers');
 
 describe('Time', function () {
@@ -50,14 +50,15 @@ describe('Time', function () {
     it('should follow object dictionary changes while it runs', async function () {
         consumer.od.setTimeConsumerEnable(false);
 
-        const ignored = collect(consumer.time, 'time', 20);
+        const received = record(consumer.time, 'time');
         producer.time.write();
-        expect(await ignored).to.be.empty;
+        await settle();
+        expect(received).to.be.empty;
 
         consumer.od.setTimeConsumerEnable(true);
 
-        const received = waitFor(consumer.time, 'time');
         producer.time.write();
-        await received;
+        await settle();
+        expect(received).to.have.lengthOf(1);
     });
 });
