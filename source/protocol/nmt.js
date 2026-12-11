@@ -326,10 +326,17 @@ class Nmt extends Protocol {
      * @fires Nmt#timeout
      * @fires Protocol#fault
      * @fires Protocol#faultCleared
+     * @fires Protocol#warning
      * @override
      */
     receive({ id, data }) {
         if ((id & 0x7FF) === 0x0) {
+            if (data.length < 2) {
+                this.reportWarning('ERR_FRAME_LENGTH',
+                    `NMT command has ${data.length} bytes, not 2`);
+                return;
+            }
+
             const nodeId = data[1];
             if (nodeId === 0 || nodeId === this.deviceId)
                 this._handleNmt(data[0]);

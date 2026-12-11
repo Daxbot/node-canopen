@@ -150,6 +150,40 @@ class Protocol extends EventEmitter {
     }
 
     /**
+     * Report that the module ignored or dropped something, and continues.
+     *
+     * A warning is not a fault. It does not change the error register and
+     * it is not sent as an emergency object. Use it to make a log.
+     *
+     * @param {string} code - short name of the problem, for example
+     * ERR_FRAME_LENGTH.
+     * @param {string} message - description of the problem.
+     * @param {Error} [cause] - the error that the module caught.
+     * @fires Protocol#warning
+     * @since 7.0.0
+     */
+    reportWarning(code, message, cause) {
+        const warning = new Error(message);
+        warning.name = 'Warning';
+        warning.code = code;
+        warning.module = this.constructor.name;
+        if (cause !== undefined)
+            warning.cause = cause;
+
+        /**
+         * The module ignored or dropped something, and continues.
+         *
+         * @event Protocol#warning
+         * @type {Error}
+         * @property {string} code - short name of the problem.
+         * @property {string} module - class name of the module.
+         * @property {Error} [cause] - the error that the module caught.
+         * @since 7.0.0
+         */
+        this.emit('warning', warning);
+    }
+
+    /**
      * Add a listener to the ObjectDictionary.
      *
      * @param {string} eventName - the name of the event.

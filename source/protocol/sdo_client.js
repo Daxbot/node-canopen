@@ -311,8 +311,11 @@ class SdoClient extends Protocol {
             return;
 
         // An SDO message always has 8 bytes.
-        if (data.length !== 8)
+        if (data.length !== 8) {
+            this.reportWarning('ERR_FRAME_LENGTH',
+                `SDO 0x${id.toString(16)} has ${data.length} bytes, not 8`);
             return;
+        }
 
         if (transfer.blockTransfer) {
             // Block upload, sub-block in progress

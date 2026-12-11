@@ -315,6 +315,9 @@ class Pdo extends Protocol {
         catch (e) {
             if (!(e instanceof EdsError))
                 throw e;
+
+            this.reportWarning('ERR_PDO_MAPPING',
+                `PDO 0x${index.toString(16)} is not in use: ${e.message}`, e);
         }
 
         const current = this.activePdos[index];
