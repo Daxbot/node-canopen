@@ -55,7 +55,7 @@ module.exports = [
             'jsdoc/no-undefined-types': [
                 'warn',
                 {
-                    'definedTypes': ['DataObject', 'Iterable']
+                    'definedTypes': ['DataObject', 'Iterable', 'IterableIterator']
                 }
             ],
             // Added to the recommended sets after eslint 8 and

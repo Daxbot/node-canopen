@@ -1,6 +1,8 @@
 const { DataType } = require('canopen-eds');
 const { dateToTime } = require('./date');
 
+/** @import { DataValue } from '../object_dictionary' */
+
 /**
  * Convert a string to a Buffer.
  *
@@ -36,8 +38,10 @@ function dateToRaw(value) {
 /**
  * Convert a time difference to a Buffer.
  *
- * @param {number} value - time difference in milliseconds.
+ * @param {number | bigint | string} value - time difference in
+ * milliseconds.
  * @returns {Buffer} converted Buffer.
+ * @throws {TypeError} if the value is not a number of milliseconds.
  * @see CiA301 "Time difference" (§7.1.6.6)
  * @private
  */
@@ -68,11 +72,15 @@ function durationToRaw(value) {
 /**
  * Convert a value to a Buffer based on type.
  *
- * @param {number | bigint | string | Date} value - data to convert. A
- * TIME_DIFFERENCE takes a number of milliseconds.
- * @param {DataType | string} type - how to interpret the data.
+ * @param {DataValue | null | undefined} value - data to convert. A
+ * TIME_DIFFERENCE takes a number of milliseconds. A value of null or
+ * undefined is converted as 0.
+ * @param {DataType | string} type - how to interpret the data: a DataType,
+ * or the name of one, for example 'UNSIGNED8'.
  * @param {number} [scaleFactor] - optional multiplier for numeric types.
- * @returns {Buffer} converted Buffer.
+ * @returns {Buffer | undefined} converted Buffer, or undefined if the type
+ * has no conversion, for example DOMAIN.
+ * @throws {TypeError | RangeError} if the value does not fit the type.
  */
 function typeToRaw(value, type, scaleFactor=1.0) {
     if (value === undefined || value === null)
@@ -204,4 +212,4 @@ function typeToRaw(value, type, scaleFactor=1.0) {
     return raw;
 }
 
-module.exports = exports = typeToRaw;
+module.exports = typeToRaw;

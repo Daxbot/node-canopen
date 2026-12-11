@@ -41,4 +41,4 @@ if (require.main === module) {
     main(device).then(() => channel.stop());
 }
 
-module.exports = exports = main;
+module.exports = main;

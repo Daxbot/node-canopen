@@ -9,6 +9,8 @@ const { EmcyCode } = require('./emcy');
 const { DataObject, ObjectDictionary } = require('../object_dictionary');
 const { codedError } = require('../errors');
 
+/** @import { CanFrame } from './protocol' */
+
 /**
  * NMT internal states.
  *
@@ -70,14 +72,21 @@ const NmtCommand = {
  * This class implements the NMT node control services and tracks the device's
  * current NMT consumer state.
  *
- * @param {ObjectDictionary} od - ObjectDictionary object.
  * @see CiA301 "Network management" (§7.2.8)
  * @implements {Protocol}
  */
 class Nmt extends Protocol {
+    /**
+     * @param {ObjectDictionary} od - ObjectDictionary object.
+     */
     constructor(od) {
         super(od);
 
+        /**
+         * The node-ID of this node, or null or undefined if it has none.
+         *
+         * @type {number | null | undefined}
+         */
         this.nodeId = null;
         this.consumers = {};
         this._waiters = new Map();
@@ -152,7 +161,9 @@ class Nmt extends Protocol {
      * @param {number} [options.timeout] - wait for a new heartbeat for this
      * time in ms. The default is two times the consumer heartbeat time.
      * @returns {Promise<NmtState>} the NMT state of the node. The promise
-     * is rejected with the code ERR_NMT_TIMEOUT if no heartbeat arrives.
+     * is rejected with the code ERR_NMT_TIMEOUT if no heartbeat arrives,
+     * and with the code ERR_NMT_NO_CONSUMER if object 0x1016 has no entry
+     * for the node.
      * @since 6.0.0
      */
     async getNodeState(nodeId, options = {}) {
@@ -213,6 +224,7 @@ class Nmt extends Protocol {
      * sent.
      *
      * @param {NmtCommand} command - NMT command.
+     * @throws {RangeError} if the command is not an NmtCommand.
      * @fires Nmt#changeState
      * @fires Nmt#reset
      * @see CiA301 "Node control services" (§7.2.8.2.1)
@@ -357,9 +369,7 @@ class Nmt extends Protocol {
     /**
      * Call when a new CAN message is received.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data;
+     * @param {CanFrame} message - CAN frame.
      * @fires Nmt#changeState
      * @fires Nmt#bootUp
      * @fires Nmt#heartbeatEvent
@@ -458,8 +468,8 @@ class Nmt extends Protocol {
      * Emit the heartbeat event.
      *
      * @param {number} nodeId - node-ID of the heartbeat producer.
-     * @param {string} state - 'occurred' or 'resolved'.
-     * @param {string} reason - 'timeout' or 'stateChange'.
+     * @param {'occurred' | 'resolved'} state - event state.
+     * @param {'timeout' | 'stateChange'} reason - event reason.
      * @param {NmtState | null} nmtState - NMT state of the producer.
      * @fires Nmt#heartbeatEvent
      * @private
@@ -473,8 +483,8 @@ class Nmt extends Protocol {
          * @event Nmt#heartbeatEvent
          * @type {object}
          * @property {number} nodeId - node-ID of the heartbeat producer.
-         * @property {string} state - 'occurred' or 'resolved'.
-         * @property {string} reason - 'timeout' or 'stateChange'.
+         * @property {'occurred' | 'resolved'} state - event state.
+         * @property {'timeout' | 'stateChange'} reason - event reason.
          * @property {NmtState | null} nmtState - NMT state of the
          * producer, or null if a time-out occurred.
          * @see CiA301 "Service heartbeat event" (§7.2.8.2.2.3)
@@ -507,7 +517,7 @@ class Nmt extends Protocol {
      * Listens for removed ObjectDictionary entries.
      *
      * @param {DataObject} entry - removed entry.
-     * @listens ObjectDictionary#newEntry
+     * @listens ObjectDictionary#removeEntry
      * @private
      */
     _removeEntry(entry) {
@@ -594,7 +604,8 @@ class Nmt extends Protocol {
      * Stop a heartbeat consumer that is no longer in use.
      *
      * @param {number} nodeId - node-ID of the producer.
-     * @param {object} consumer - consumer data.
+     * @param {{ timer: *, fault: (boolean | undefined) }} consumer -
+     * consumer data.
      * @fires Protocol#faultCleared
      * @private
      */
@@ -733,4 +744,4 @@ class Nmt extends Protocol {
     }
 }
 
-module.exports = exports = { NmtState, NmtCommand, Nmt };
+module.exports = { NmtState, NmtCommand, Nmt };

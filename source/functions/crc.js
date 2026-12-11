@@ -34,4 +34,4 @@ function calculateCrc(data) {
     return crc;
 }
 
-module.exports = exports = calculateCrc;
+module.exports = calculateCrc;

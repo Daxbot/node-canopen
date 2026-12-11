@@ -11,6 +11,9 @@ const { codedError } = require('../errors');
 const rawToType = require('../functions/raw_to_type');
 const typeToRaw = require('../functions/type_to_raw');
 
+/** @import { CanFrame } from './protocol' */
+/** @import { DataObject } from '../object_dictionary' */
+
 /**
  * CANopen TIME protocol handler.
  *
@@ -18,11 +21,13 @@ const typeToRaw = require('../functions/type_to_raw');
  * provides a simple network clock. There should be at most one time stamp
  * producer on the network.
  *
- * @param {ObjectDictionary} od - ObjectDictionary object.
  * @see CiA301 "Time stamp object (TIME)" (§7.2.6)
  * @implements {Protocol}
  */
 class Time extends Protocol {
+    /**
+     * @param {ObjectDictionary} od - ObjectDictionary object.
+     */
     constructor(od) {
         super(od);
         this._consume = false;
@@ -34,6 +39,8 @@ class Time extends Protocol {
      * Service: TIME write.
      *
      * @param {Date} [date] - date to write (default now).
+     * @throws {Error} with the code ERR_TIME_DISABLED if the device does
+     * not produce TIME objects.
      * @fires Protocol#message
      * @see CiA301 "Service TIME write" (§7.2.6.2.2)
      */
@@ -91,9 +98,7 @@ class Time extends Protocol {
     /**
      * Call when a new CAN message is received.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data;
+     * @param {CanFrame} message - CAN frame.
      * @fires Time#time
      * @fires Protocol#warning
      * @override
@@ -178,4 +183,4 @@ class Time extends Protocol {
     }
 }
 
-module.exports = exports = { Time };
+module.exports = { Time };

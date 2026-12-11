@@ -93,4 +93,4 @@ if (require.main === module) {
     main(device, 0xA, infile, outfile).then(() => channel.stop());
 }
 
-module.exports = exports = main;
+module.exports = main;

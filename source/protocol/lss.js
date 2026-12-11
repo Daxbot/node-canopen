@@ -7,6 +7,9 @@
 const Protocol = require('./protocol');
 const { ObjectDictionary } = require('../object_dictionary');
 
+/** @import { CanFrame } from './protocol' */
+/** @import { DataObject, Identity } from '../object_dictionary' */
+
 /**
  * Check an Lss address against the device address.
  *
@@ -15,11 +18,8 @@ const { ObjectDictionary } = require('../object_dictionary');
  * @param {number} identity.productCode - product code.
  * @param {number} identity.revisionNumber - revision number.
  * @param {number} identity.serialNumber - serial number.
- * @param {Array} address - Lss address.
- * @param {number} address.0 - device vendor id.
- * @param {number} address.1 - device product code.
- * @param {number} address.2 - device revision number.
- * @param {number} address.3 - device serial number.
+ * @param {Array<number>} address - Lss address: [ vendor id, product code,
+ * revision number, serial number ].
  * @returns {boolean} true if the address matches.
  * @private
  */
@@ -87,6 +87,17 @@ const LSS_ADDRESS_PARTS = [
 ];
 
 /**
+ * The LSS address that the Fastscan service found. A part that was skipped
+ * is undefined.
+ *
+ * @typedef {object} FastscanResult
+ * @property {number} vendorId - vendor-id.
+ * @property {number} [productCode] - product-code.
+ * @property {number} [revisionNumber] - revision-number.
+ * @property {number} [serialNumber] - serial-number.
+ */
+
+/**
  * CANopen LSS modes.
  *
  * @enum {number}
@@ -112,21 +123,44 @@ const LssMode = {
  * - ERR_LSS_SCAN_FAILED - an error occurred during Fastscan. Try again.
  * - ERR_LSS_BUSY - another LSS service is in progress.
  *
- * @param {string} message - error message.
- * @param {object} [options] - optional arguments.
- * @param {string} [options.code] - string that identifies the error.
- * @param {number} [options.errorCode] - error code from the LSS slave.
- * @param {number} [options.specificErrorCode] - implementation specific
- * error code from the LSS slave. It has a meaning only if the error code
- * is 255.
  */
 class LssError extends Error {
+    /**
+     * @param {string} message - error message.
+     * @param {object} [options] - optional arguments.
+     * @param {string} [options.code] - string that identifies the error
+     * (default ERR_LSS_FAILURE).
+     * @param {number} [options.errorCode] - error code from the LSS slave.
+     * @param {number} [options.specificErrorCode] - implementation
+     * specific error code from the LSS slave. It has a meaning only if the
+     * error code is 255.
+     */
     constructor(message, options = {}) {
         super(message);
 
         this.name = this.constructor.name;
+
+        /**
+         * String that identifies the error.
+         *
+         * @type {string}
+         */
         this.code = options.code || 'ERR_LSS_FAILURE';
+
+        /**
+         * Error code from the LSS slave, or undefined if the LSS slave
+         * sent none.
+         *
+         * @type {number | undefined}
+         */
         this.errorCode = options.errorCode;
+
+        /**
+         * Implementation specific error code from the LSS slave, or
+         * undefined if the LSS slave sent none.
+         *
+         * @type {number | undefined}
+         */
         this.specificErrorCode = options.specificErrorCode;
         Error.captureStackTrace(this, this.constructor);
     }
@@ -138,11 +172,13 @@ class LssError extends Error {
  * The class has the services of an LSS master and the behavior of an LSS
  * slave. Only one device in a network may use the LSS master services.
  *
- * @param {ObjectDictionary} od - ObjectDictionary object.
  * @see CiA305 "Layer Settings Services and Protocol (LSS)"
  * @implements {Protocol}
  */
 class Lss extends Protocol {
+    /**
+     * @param {ObjectDictionary} od - ObjectDictionary object.
+     */
     constructor(od) {
         super(od);
 
@@ -151,6 +187,12 @@ class Lss extends Protocol {
         this._pending = null;
         this._busy = false;
         this._identified = false;
+
+        /**
+         * The node-ID of this node, or null or undefined if it has none.
+         *
+         * @type {number | null | undefined}
+         */
         this.nodeId = null;
         this.select = [];
         this.scanState = 0;
@@ -213,6 +255,7 @@ class Lss extends Protocol {
      * that the Fastscan application note proposes for slow LSS slaves.
      *
      * @param {number} timeout - time in ms.
+     * @throws {RangeError} if the time is not a number above 0.
      * @since 7.0.0
      */
     changeTimeout(timeout) {
@@ -244,13 +287,13 @@ class Lss extends Protocol {
      * @param {number} [options.productCode] - product-code to match.
      * @param {number} [options.revisionNumber] - revision-number to match.
      * @param {number} [options.serialNumber] - serial-number to match.
-     * @param {Array<string>} [options.skip] - names of the parts to skip,
-     * for example ['revisionNumber'].
+     * @param {Array<'productCode' | 'revisionNumber' | 'serialNumber'>} [options.skip] -
+     * names of the parts to skip, for example ['revisionNumber']. You
+     * cannot skip vendorId.
      * @param {number} [options.timeout] - time in ms to wait for LSS
      * slaves after each message (default {@link Lss#timeout}).
-     * @returns {Promise<null | object>} the LSS address { vendorId,
-     * productCode, revisionNumber, serialNumber } of the LSS slave that is
-     * now in configuration mode. A part that was skipped is undefined. The
+     * @returns {Promise<null | FastscanResult>} the LSS address of the LSS
+     * slave that is now in configuration mode. The
      * result is null if no LSS slave is without a node-ID, or if no LSS
      * slave has the values to match. The promise is rejected with the code
      * ERR_LSS_SCAN_FAILED if the scan found a value that no LSS slave
@@ -352,6 +395,7 @@ class Lss extends Protocol {
      * Service: switch mode global.
      *
      * @param {LssMode} mode - LSS mode to switch to.
+     * @throws {RangeError} if the mode is not an LssMode.
      * @see CiA305 "Switch Mode Global" (§3.9.1)
      */
     switchModeGlobal(mode) {
@@ -368,16 +412,13 @@ class Lss extends Protocol {
      * Switches the LSS slave that has the LSS address into configuration
      * mode.
      *
-     * @param {object} lssAddress - LSS address of the LSS slave.
-     * @param {number} lssAddress.vendorId - vendor-id.
-     * @param {number} lssAddress.productCode - product-code.
-     * @param {number} lssAddress.revisionNumber - revision-number.
-     * @param {number} lssAddress.serialNumber - serial-number.
+     * @param {Identity} lssAddress - LSS address of the LSS slave.
      * @param {object} [options] - optional arguments.
      * @param {number} [options.timeout] - time in ms until the promise is
      * rejected (default {@link Lss#timeout}).
-     * @returns {Promise} resolves when the LSS slave confirms that it is in
-     * configuration mode.
+     * @returns {Promise<void>} resolves when the LSS slave confirms that it
+     * is in configuration mode. The promise is rejected with an LssError
+     * if the LSS slave does not answer.
      * @see CiA305 "Switch Mode Selective" (§3.9.2)
      */
     async switchModeSelective(lssAddress, options = {}) {
@@ -419,7 +460,8 @@ class Lss extends Protocol {
      * @param {object} [options] - optional arguments.
      * @param {number} [options.timeout] - time in ms until the promise is
      * rejected (default {@link Lss#timeout}).
-     * @returns {Promise} resolves when the service is finished.
+     * @returns {Promise<void>} resolves when the service is finished. The
+     * promise is rejected with an LssError if the service fails.
      * @see CiA305 "Configure Node-ID Protocol" (§3.10.1)
      */
     async configureNodeId(nodeId, options = {}) {
@@ -445,7 +487,8 @@ class Lss extends Protocol {
      * @param {object} [options] - optional arguments.
      * @param {number} [options.timeout] - time in ms until the promise is
      * rejected (default {@link Lss#timeout}).
-     * @returns {Promise} resolves when the service is finished.
+     * @returns {Promise<void>} resolves when the service is finished. The
+     * promise is rejected with an LssError if the service fails.
      * @see CiA305 "Configure Bit Timing Parameters Protocol" (§3.10.2)
      */
     async configureBitTiming(tableSelector, tableIndex, options = {}) {
@@ -488,7 +531,8 @@ class Lss extends Protocol {
      * @param {object} [options] - optional arguments.
      * @param {number} [options.timeout] - time in ms until the promise is
      * rejected (default {@link Lss#timeout}).
-     * @returns {Promise} resolves when the service is finished.
+     * @returns {Promise<void>} resolves when the service is finished. The
+     * promise is rejected with an LssError if the service fails.
      * @see CiA305 "Store Configuration Protocol" (§3.10.4)
      */
     async storeConfiguration(options = {}) {
@@ -513,8 +557,7 @@ class Lss extends Protocol {
      * @param {object} [options] - optional arguments.
      * @param {number} [options.timeout] - time in ms to wait for each
      * response (default {@link Lss#timeout}).
-     * @returns {Promise<object>} the LSS address { vendorId, productCode,
-     * revisionNumber, serialNumber }.
+     * @returns {Promise<Identity>} the LSS address.
      * @see CiA305 "Inquire LSS Address"
      * @since 7.0.0
      */
@@ -652,7 +695,7 @@ class Lss extends Protocol {
      *
      * @param {LssCommand} command - command specifier of the response.
      * @param {number} timeout - time in ms to wait for the response.
-     * @param {Function} send - function that sends the request.
+     * @param {function(): void} send - function that sends the request.
      * @returns {Promise<Buffer>} the 7 bytes that follow the command
      * specifier in the response.
      * @private
@@ -703,7 +746,8 @@ class Lss extends Protocol {
      * Throw an error if the LSS slave confirmed that a service failed.
      *
      * @param {Buffer} result - response data.
-     * @param {object} messages - message for each error code.
+     * @param {Record<number, string>} messages - message for each error
+     * code.
      * @private
      */
     _checkResult(result, messages) {
@@ -799,9 +843,7 @@ class Lss extends Protocol {
     /**
      * Call when a new CAN message is received.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data;
+     * @param {CanFrame} message - CAN frame.
      * @fires Lss#changeMode
      * @fires Lss#changeNodeId
      * @fires Protocol#warning
@@ -1081,7 +1123,7 @@ class Lss extends Protocol {
      * Send an LSS request object.
      *
      * @param {LssCommand} command - LSS command specifier.
-     * @param {Buffer} data - command data.
+     * @param {Buffer} [data] - command data (up to 7 bytes).
      * @private
      */
     _sendLssRequest(command, data) {
@@ -1112,8 +1154,8 @@ class Lss extends Protocol {
      * Send an LSS response object.
      *
      * @param {LssCommand} command - LSS command specifier.
-     * @param {number} code - response code.
-     * @param {number} info - response info.
+     * @param {number} [code] - response code (default 0).
+     * @param {number} [info] - response info (default 0).
      * @private
      */
     _sendLssResponse(command, code, info = 0) {
@@ -1126,4 +1168,4 @@ class Lss extends Protocol {
     }
 }
 
-module.exports = exports = { LssMode, LssError, Lss };
+module.exports = { LssMode, LssError, Lss };

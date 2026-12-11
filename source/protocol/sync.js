@@ -8,6 +8,9 @@ const Protocol = require('./protocol');
 const { codedError } = require('../errors');
 const { ObjectDictionary } = require('../object_dictionary');
 
+/** @import { CanFrame } from './protocol' */
+/** @import { DataObject } from '../object_dictionary' */
+
 /**
  * CANopen SYNC protocol handler.
  *
@@ -15,11 +18,13 @@ const { ObjectDictionary } = require('../object_dictionary');
  * that provides a basic network synchronization mechanism. There should be
  * at most one sync producer on the network at a time.
  *
- * @param {ObjectDictionary} od - ObjectDictionary object.
  * @see CiA301 "Synchronization object (SYNC)" (§7.2.5)
  * @implements {Protocol}
  */
 class Sync extends Protocol {
+    /**
+     * @param {ObjectDictionary} od - ObjectDictionary object.
+     */
     constructor(od) {
         super(od);
 
@@ -33,7 +38,10 @@ class Sync extends Protocol {
     /**
      * Service: SYNC write.
      *
-     * @param {number} [counter] - sync counter [1-240].
+     * @param {number | null} [counter] - sync counter [1-240]. The default
+     * is a SYNC object that has no counter.
+     * @throws {Error} with the code ERR_SYNC_DISABLED if the device does
+     * not generate SYNC objects.
      * @fires Protocol#message
      * @see CiA301 "Service SYNC write" (§7.2.5.2.2)
      */
@@ -107,9 +115,7 @@ class Sync extends Protocol {
     /**
      * Call when a new CAN message is received.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data;
+     * @param {CanFrame} message - CAN frame.
      * @fires Sync#sync
      * @override
      */
@@ -119,10 +125,11 @@ class Sync extends Protocol {
                 data = data[0];
 
             /**
-             * A Sync object was received.
+             * A Sync object was received. The value is the counter, or
+             * undefined if the Sync object has no counter.
              *
              * @event Sync#sync
-             * @type {number}
+             * @type {number | undefined}
              */
             this.emit('sync', data);
         }
@@ -156,7 +163,7 @@ class Sync extends Protocol {
      * Listens for removed ObjectDictionary entries.
      *
      * @param {DataObject} entry - removed entry.
-     * @listens ObjectDictionary#newEntry
+     * @listens ObjectDictionary#removeEntry
      * @private
      */
     _removeEntry(entry) {
@@ -267,4 +274,4 @@ class Sync extends Protocol {
     }
 }
 
-module.exports = exports = { Sync };
+module.exports = { Sync };

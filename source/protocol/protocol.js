@@ -7,22 +7,52 @@
 const EventEmitter = require('events');
 const { ObjectDictionary } = require('../object_dictionary');
 
+/** @import { DataObject } from '../object_dictionary' */
+
+/**
+ * A CAN data frame with an 11-bit identifier.
+ *
+ * @typedef {object} CanFrame
+ * @property {number} id - CAN message identifier.
+ * @property {Buffer} data - CAN message data.
+ */
+
 /**
  * A base class extended by the protocol modules.
  *
- * @param {ObjectDictionary} od - ObjectDictionary object.
  * @interface
  * @since 6.0.0
  */
 class Protocol extends EventEmitter {
+    /**
+     * @param {ObjectDictionary} od - ObjectDictionary object.
+     */
     constructor(od) {
         super();
 
         if (!(od instanceof ObjectDictionary))
             throw new TypeError('not an ObjectDictionary');
 
+        /**
+         * The object dictionary of the module.
+         *
+         * @type {ObjectDictionary}
+         */
         this.od = od;
+
+        /**
+         * True after start(), and false after stop().
+         *
+         * @type {boolean}
+         */
         this.started = false;
+
+        /**
+         * The listeners that the module added, by event name or key.
+         *
+         * @type {Record<string, function(...*): void>}
+         * @protected
+         */
         this.callbacks = {};
     }
 
@@ -65,9 +95,7 @@ class Protocol extends EventEmitter {
     /**
      * Call when a new CAN message is received.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data;
+     * @param {CanFrame} message - CAN frame.
      * @abstract
      */
     receive(message) {
@@ -78,7 +106,7 @@ class Protocol extends EventEmitter {
      * Emit a CAN message.
      *
      * @param {number} id - CAN message identifier.
-     * @param {Buffer} data - CAN message data;
+     * @param {Buffer} [data] - CAN message data. The default is no data.
      * @fires Protocol#message
      */
     send(id, data) {
@@ -89,9 +117,7 @@ class Protocol extends EventEmitter {
          * A CAN message is ready to send.
          *
          * @event Protocol#message
-         * @type {object}
-         * @property {number} id - CAN message identifier.
-         * @property {Buffer} data - CAN message data.
+         * @type {CanFrame}
          * @since 6.0.0
          */
         this.emit('message', { id, data });
@@ -187,7 +213,7 @@ class Protocol extends EventEmitter {
      * Add a listener to the ObjectDictionary.
      *
      * @param {string} eventName - the name of the event.
-     * @param {Function} listener - the callback function.
+     * @param {function(...*): void} listener - the callback function.
      * @protected
      */
     addOdCallback(eventName, listener) {
@@ -213,8 +239,9 @@ class Protocol extends EventEmitter {
      * Add an 'update' listener to a DataObject.
      *
      * @param {DataObject} entry - event emitter.
-     * @param {Function} listener - event listener.
-     * @param {string} [key] - event key.
+     * @param {function(DataObject): void} listener - event listener.
+     * @param {string} [key] - event key. The default is the key of the
+     * entry.
      * @protected
      */
     addUpdateCallback(entry, listener, key='') {
@@ -232,7 +259,8 @@ class Protocol extends EventEmitter {
      * Remove an 'update' listener from a DataObject.
      *
      * @param {DataObject} entry - event emitter.
-     * @param {string} [key] - event key.
+     * @param {string} [key] - event key. The default is the key of the
+     * entry.
      * @protected
      */
     removeUpdateCallback(entry, key='') {
@@ -244,4 +272,4 @@ class Protocol extends EventEmitter {
     }
 }
 
-module.exports = exports = Protocol;
+module.exports = Protocol;

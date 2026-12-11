@@ -22,8 +22,11 @@ function timeToDate(days, ms) {
 /**
  * Deconstruct a Date object into a CANopen timestamp.
  *
- * @param {Date} date - Date object.
- * @returns {object} CANopen timestamp { days, ms }
+ * @param {Date | number | string} date - Date object, or a value that
+ * the Date constructor accepts.
+ * @returns {{ days: number, ms: number }} CANopen timestamp: the days
+ * since Jan 1, 1984 and the milliseconds since midnight. A date before
+ * 1984 gives 0 for the two values.
  * @since 6.0.0
  */
 function dateToTime(date) {
@@ -44,4 +47,4 @@ function dateToTime(date) {
     return { days, ms };
 }
 
-module.exports = exports = { timeToDate, dateToTime };
+module.exports = { timeToDate, dateToTime };

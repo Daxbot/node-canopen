@@ -60,7 +60,7 @@ function main(cleanup=false) {
     }
 }
 
-module.exports = exports = main;
+module.exports = main;
 
 if (require.main === module)
     main();

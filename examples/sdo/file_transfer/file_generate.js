@@ -27,4 +27,4 @@ if (require.main === module) {
     main(name, size);
 }
 
-module.exports = exports = main;
+module.exports = main;

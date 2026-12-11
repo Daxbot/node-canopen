@@ -8,6 +8,8 @@ const Protocol = require('./protocol');
 const { codedError } = require('../errors');
 const { DataObject, ObjectDictionary } = require('../object_dictionary');
 
+/** @import { CanFrame } from './protocol' */
+
 /**
  * CANopen emergency error code classes.
  *
@@ -135,12 +137,17 @@ const EmcyCode = {
 /**
  * Structure for storing and parsing CANopen emergency objects.
  *
- * @param {object} args - arguments.
- * @param {EmcyCode} args.code - error code.
- * @param {number} args.register - error register (Object 0x1001).
- * @param {Buffer} args.info - error info.
  */
 class EmcyMessage {
+    /**
+     * @param {object} args - arguments.
+     * @param {number} args.code - emergency error code [0-0xFFFF], for
+     * example a value of EmcyCode or EmcyType.
+     * @param {number} [args.register] - error register (Object 0x1001). The
+     * default is 0.
+     * @param {Buffer} [args.info] - manufacturer specific error field (up
+     * to 5 bytes).
+     */
     constructor(args) {
         if (args === null || typeof args !== 'object') {
             throw new TypeError(
@@ -151,8 +158,25 @@ class EmcyMessage {
             || args.code < 0 || args.code > 0xFFFF)
             throw new TypeError('code must be an integer in [0-0xFFFF]');
 
+        /**
+         * Emergency error code.
+         *
+         * @type {number}
+         */
         this.code = args.code;
+
+        /**
+         * Error register (Object 0x1001).
+         *
+         * @type {number}
+         */
         this.register = args.register || 0;
+
+        /**
+         * Manufacturer specific error field (5 bytes).
+         *
+         * @type {Buffer}
+         */
         this.info = Buffer.alloc(5);
 
         if (args.info) {
@@ -269,7 +293,7 @@ class EmcyMessage {
     /**
      * Returns true if the object is an instance of EmcyMessage.
      *
-     * @param {object} obj - object to test.
+     * @param {*} obj - object to test.
      * @returns {boolean} true if obj is an EmcyMessage.
      */
     static isMessage(obj) {
@@ -286,11 +310,13 @@ class EmcyMessage {
  *
  * This class implements the EMCY write service for producing emergency objects.
  *
- * @param {ObjectDictionary} od - ObjectDictionary object.
  * @see CiA301 "Emergency object" (§7.2.7)
  * @implements {Protocol}
  */
 class Emcy extends Protocol {
+    /**
+     * @param {ObjectDictionary} od - ObjectDictionary object.
+     */
     constructor(od) {
         super(od);
 
@@ -315,6 +341,8 @@ class Emcy extends Protocol {
      * @param {object} [options] - optional arguments.
      * @param {Buffer} [options.info] - manufacturer specific error field
      * (up to 5 bytes).
+     * @throws {Error} with the code ERR_EMCY_DISABLED if the device does
+     * not produce emergency objects.
      * @fires Protocol#message
      * @see CiA301 "Service EMCY write" (§7.2.7.2.2)
      */
@@ -408,9 +436,7 @@ class Emcy extends Protocol {
     /**
      * Call when a new CAN message is received.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data;
+     * @param {CanFrame} message - CAN frame.
      * @fires Emcy#emergency
      * @fires Protocol#warning
      * @override
@@ -586,4 +612,4 @@ class Emcy extends Protocol {
     }
 }
 
-module.exports = exports = { EmcyType, EmcyCode, EmcyMessage, Emcy };
+module.exports = { EmcyType, EmcyCode, EmcyMessage, Emcy };

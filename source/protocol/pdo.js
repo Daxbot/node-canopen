@@ -10,6 +10,9 @@ const { EdsError } = require('canopen-eds');
 const { codedError } = require('../errors');
 const { DataObject, ObjectDictionary } = require('../object_dictionary');
 
+/** @import { CanFrame } from './protocol' */
+/** @import { PdoParameter } from '../object_dictionary' */
+
 /**
  * Test for a TPDO communication parameter index.
  *
@@ -41,11 +44,13 @@ function isCommIndex(index) {
  * network. Unlike the SDO protocol, PDO transfers are performed with no
  * protocol overhead.
  *
- * @param {ObjectDictionary} od - ObjectDictionary object.
  * @see CiA301 "Process data objects (PDO)" (§7.2.2)
  * @implements {Protocol}
  */
 class Pdo extends Protocol {
+    /**
+     * @param {ObjectDictionary} od - ObjectDictionary object.
+     */
     constructor(od) {
         super(od);
 
@@ -67,10 +72,11 @@ class Pdo extends Protocol {
      *
      * Send the data of the mapped objects of a TPDO.
      *
-     * @param {number | object} pdoNumber - TPDO number [1-512], which is
-     * the position of the TPDO communication parameter (0x1800 is number
-     * 1). To select the TPDO by its COB-ID, give { cobId }.
-     * @param {number} [pdoNumber.cobId] - COB-ID of the TPDO.
+     * @param {number | { cobId: number }} pdoNumber - TPDO number [1-512],
+     * which is the position of the TPDO communication parameter (0x1800
+     * is number 1). To select the TPDO by its COB-ID, give { cobId }.
+     * @throws {Error} with the code ERR_PDO_NOT_MAPPED if the TPDO is not
+     * mapped, or if the module is not started.
      * @fires Protocol#message
      * @see CiA301 "Service PDO write" (§7.2.2.4.2)
      */
@@ -109,7 +115,7 @@ class Pdo extends Protocol {
     /**
      * Send a TPDO.
      *
-     * @param {object} pdo - PDO data.
+     * @param {PdoParameter} pdo - PDO data.
      * @fires Protocol#message
      * @private
      */
@@ -200,9 +206,7 @@ class Pdo extends Protocol {
     /**
      * Call when a new CAN message is received.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data;
+     * @param {CanFrame} message - CAN frame.
      * @fires Pdo#pdo
      * @fires Protocol#fault
      * @fires Protocol#faultCleared
@@ -378,7 +382,7 @@ class Pdo extends Protocol {
     /**
      * Start an RPDO or a TPDO.
      *
-     * @param {object} pdo - PDO data.
+     * @param {PdoParameter} pdo - PDO data.
      * @private
      */
     _startPdo(pdo) {
@@ -392,7 +396,7 @@ class Pdo extends Protocol {
     /**
      * Stop an RPDO or a TPDO.
      *
-     * @param {object} pdo - PDO data.
+     * @param {PdoParameter} pdo - PDO data.
      * @private
      */
     _stopPdo(pdo) {
@@ -445,7 +449,7 @@ class Pdo extends Protocol {
     /**
      * Add an RPDO.
      *
-     * @param {object} pdo - PDO data.
+     * @param {PdoParameter} pdo - PDO data.
      * @private
      */
     _addRpdo(pdo) {
@@ -455,7 +459,7 @@ class Pdo extends Protocol {
     /**
      * Remove an RPDO.
      *
-     * @param {object} pdo - PDO data.
+     * @param {PdoParameter} pdo - PDO data.
      * @private
      */
     _removeRpdo(pdo) {
@@ -472,7 +476,7 @@ class Pdo extends Protocol {
     /**
      * Add a TPDO.
      *
-     * @param {object} pdo - PDO data.
+     * @param {PdoParameter} pdo - PDO data.
      * @private
      */
     _addTpdo(pdo) {
@@ -560,7 +564,7 @@ class Pdo extends Protocol {
     /**
      * Remove a TPDO.
      *
-     * @param {object} pdo - PDO data.
+     * @param {PdoParameter} pdo - PDO data.
      * @private
      */
     _removeTpdo(pdo) {
@@ -597,26 +601,20 @@ class Pdo extends Protocol {
     /**
      * Emit a PDO object.
      *
-     * @param {object} pdo - object to emit.
+     * @param {PdoParameter} pdo - object to emit.
      * @fires Pdo#pdo
      * @private
      */
     _emitPdo(pdo) {
         /**
-         * New Pdo data is available.
+         * New Pdo data is available. The device received an RPDO that
+         * changed the value of a mapped object.
          *
          * @event Pdo#pdo
-         * @type {object}
-         * @property {number} pdoNumber - RPDO number [1-512].
-         * @property {number} index - index of the communication parameter.
-         * @property {number} cobId - object identifier.
-         * @property {number} transmissionType - transmission type.
-         * @property {number} inhibitTime - minimum time between updates
-         * in multiples of 100 μs.
-         * @property {Array<DataObject>} dataObjects - mapped objects.
+         * @type {PdoParameter}
          */
         this.emit('pdo', pdo);
     }
 }
 
-module.exports = exports = { Pdo };
+module.exports = { Pdo };

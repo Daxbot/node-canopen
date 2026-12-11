@@ -4,7 +4,7 @@ const { LssError, LssMode } = require('./lss');
 const { NmtCommand, NmtState } = require('./nmt');
 const { SdoCode, SdoError } = require('./sdo');
 
-module.exports = exports = {
+module.exports = {
     Protocol,
     SdoError,
     SdoCode,

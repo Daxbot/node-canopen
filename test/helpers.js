@@ -163,7 +163,7 @@ function sleep(ms) {
     });
 }
 
-module.exports = exports = {
+module.exports = {
     expect,
     connect,
     createBus,

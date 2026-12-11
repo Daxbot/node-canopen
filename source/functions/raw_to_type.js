@@ -1,11 +1,14 @@
 const { DataType } = require('canopen-eds');
 const { timeToDate } = require('./date');
 
+/** @import { DataValue } from '../object_dictionary' */
+
 /**
  * Convert a Buffer to a string.
  *
  * @param {Buffer} raw - data to convert.
- * @param {string} [encoding] - character encoding.
+ * @param {'utf8' | 'utf16le'} [encoding] - character encoding (default
+ * utf8).
  * @returns {string} converted string.
  * @private
  */
@@ -69,10 +72,12 @@ function rawToBigInt56(raw, signed) {
  * Convert a Buffer to a value based on type.
  *
  * @param {Buffer} raw - data to convert.
- * @param {DataType | string} type - how to interpret the data.
+ * @param {DataType | string | null} type - how to interpret the data: a
+ * DataType, or the name of one, for example 'UNSIGNED8'.
  * @param {number} [scaleFactor] - optional multiplier for numeric types.
- * @returns {number | bigint | string | Date} converted data. A
- * TIME_DIFFERENCE gives a number of milliseconds.
+ * @returns {DataValue} converted data. A TIME_DIFFERENCE gives a number of
+ * milliseconds. A type that has no conversion, for example OCTET_STRING,
+ * DOMAIN or null, gives the Buffer.
  */
 function rawToType(raw, type, scaleFactor=1.0) {
     if (typeof type === 'string')
@@ -131,4 +136,4 @@ function rawToType(raw, type, scaleFactor=1.0) {
     }
 }
 
-module.exports = exports = rawToType;
+module.exports = rawToType;

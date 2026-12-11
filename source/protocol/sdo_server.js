@@ -13,6 +13,9 @@ const {
 const calculateCrc = require('../functions/crc');
 const rawToType = require('../functions/raw_to_type');
 
+/** @import { CanFrame } from './protocol' */
+/** @import { DataObject } from '../object_dictionary' */
+
 /**
  * CANopen SDO protocol handler (Server).
  *
@@ -21,11 +24,13 @@ const rawToType = require('../functions/raw_to_type');
  * dictionary. An SDO is transfered as a sequence of segments with basic
  * error checking.
  *
- * @param {ObjectDictionary} od - parent device.
  * @see CiA301 'Service data object (SDO)' (§7.2.4)
  * @implements {Protocol}
  */
 class SdoServer extends Protocol {
+    /**
+     * @param {ObjectDictionary} od - ObjectDictionary object.
+     */
     constructor(od) {
         super(od);
         this.transfers = {};
@@ -43,9 +48,10 @@ class SdoServer extends Protocol {
     }
 
     /**
-     * Time delay between each segment during a block transfer.
+     * Time delay between each segment during a block transfer in ms, or
+     * null for the default of 1 ms.
      *
-     * @type {number}
+     * @type {number | null}
      * @since 6.2.0
      */
     get blockInterval() {
@@ -56,6 +62,7 @@ class SdoServer extends Protocol {
      * Set the number of segments per block when serving block transfers.
      *
      * @param {number} value - block size [1-127].
+     * @throws {RangeError} if the value is not in the range.
      * @since 6.0.0
      */
     setBlockSize(value) {
@@ -68,7 +75,9 @@ class SdoServer extends Protocol {
     /**
      * Set the time delay between each segment during a block transfer.
      *
-     * @param {number} value - block interval in milliseconds.
+     * @param {number} value - block interval in milliseconds. The value 0
+     * sends the segments with no delay.
+     * @throws {RangeError} if the value is less than 0.
      * @since 6.2.0
      */
     setBlockInterval(value) {
@@ -119,9 +128,7 @@ class SdoServer extends Protocol {
     /**
      * Call when a new CAN message is received.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data;
+     * @param {CanFrame} message - CAN frame.
      * @override
      */
     receive({ id, data }) {
@@ -952,4 +959,4 @@ class SdoServer extends Protocol {
     }
 }
 
-module.exports = exports = { SdoServer };
+module.exports = { SdoServer };

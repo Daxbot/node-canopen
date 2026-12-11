@@ -11,8 +11,9 @@
  * @param {string} code - short name of the error, for example
  * ERR_SDO_NOT_MAPPED.
  * @param {string} message - description of the error.
- * @param {Function} [Type] - error class to create.
- * @returns {Error} the error.
+ * @param {function(new:Error, string)} [Type] - error class to create
+ * (default Error).
+ * @returns {Error} the error. It has the code in the property code.
  * @private
  */
 function codedError(code, message, Type = Error) {
@@ -24,4 +25,4 @@ function codedError(code, message, Type = Error) {
     return error;
 }
 
-module.exports = exports = { codedError };
+module.exports = { codedError };

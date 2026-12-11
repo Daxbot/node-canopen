@@ -15,7 +15,7 @@ const syncProducer = require('./sync/sync_producer');
 const timeConsumer = require('./time/time_consumer');
 const timeProducer = require('./time/time_producer');
 
-module.exports = exports = {
+module.exports = {
     odCreation,
     emcyConsumer,
     emcyProducer,

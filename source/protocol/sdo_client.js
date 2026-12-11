@@ -13,6 +13,9 @@ const rawToType = require('../functions/raw_to_type');
 const typeToRaw = require('../functions/type_to_raw');
 const { codedError } = require('../errors');
 
+/** @import { CanFrame } from './protocol' */
+/** @import { DataValue } from '../object_dictionary' */
+
 /**
  * Queue of pending transfers.
  *
@@ -29,8 +32,9 @@ class Queue {
     /**
      * Add a transfer to the queue.
      *
-     * @param {Function} start - start the transfer.
-     * @returns {Promise} resolves when the transfer is complete.
+     * @param {function(): Promise<*>} start - start the transfer.
+     * @returns {Promise<*>} resolves with the result of the transfer when
+     * it is complete.
      */
     push(start) {
         return new Promise((resolve, reject) => {
@@ -70,11 +74,13 @@ class Queue {
  * dictionary. An SDO is transfered as a sequence of segments with basic
  * error checking.
  *
- * @param {ObjectDictionary} od - ObjectDictionary object.
  * @see CiA301 'Service data object (SDO)' (§7.2.4)
  * @implements {Protocol}
  */
 class SdoClient extends Protocol {
+    /**
+     * @param {ObjectDictionary} od - ObjectDictionary object.
+     */
     constructor(od) {
         super(od);
         this.sdoServers = [];
@@ -95,6 +101,7 @@ class SdoClient extends Protocol {
      * Set the number of segments per block when serving block transfers.
      *
      * @param {number} value - block size [1-127].
+     * @throws {RangeError} if the value is not in the range.
      * @since 6.0.0
      */
     setBlockSize(value) {
@@ -129,7 +136,10 @@ class SdoClient extends Protocol {
      * @param {number} [args.cobIdRx] - COB-ID server -> client, to select
      * one of several SDOs to the same SDO server.
      * @param {AbortSignal} [args.signal] - signal that aborts the transfer.
-     * @returns {Promise<Buffer | number | bigint | string | Date>} resolves when the upload is complete.
+     * @returns {Promise<DataValue>} resolves with the data when the upload
+     * is complete. The promise is rejected with an SdoError if the
+     * transfer is aborted, and with the code ERR_SDO_NOT_MAPPED if the SDO
+     * has no SDO client parameter object.
      * @fires Protocol#message
      * @see CiA301 "Service SDO upload" (§7.2.4.2.5)
      */
@@ -160,7 +170,8 @@ class SdoClient extends Protocol {
      * @param {number} [args.nodeId] - node-ID of the SDO server.
      * @param {number} [args.sdoNumber] - SDO number [1-128], which is the
      * position of the SDO client parameter object (0x1280 is number 1).
-     * @param {object} args.data - data to download.
+     * @param {DataValue | DataObject} args.data - data to download: a
+     * Buffer of raw data, a DataObject, or a value of the data type.
      * @param {number} args.index - index of the data to download to.
      * @param {number} [args.subIndex] - sub-index of the data to download
      * to (default 0).
@@ -173,7 +184,10 @@ class SdoClient extends Protocol {
      * @param {number} [args.cobIdRx] - COB-ID server -> client, to select
      * one of several SDOs to the same SDO server.
      * @param {AbortSignal} [args.signal] - signal that aborts the transfer.
-     * @returns {Promise} resolves when the download is complete.
+     * @returns {Promise<void>} resolves when the download is complete. The
+     * promise is rejected with an SdoError if the transfer is aborted, and
+     * with the code ERR_SDO_NOT_MAPPED if the SDO has no SDO client
+     * parameter object.
      * @fires Protocol#message
      * @see CiA301 "Service SDO download" (§7.2.4.2.2)
      */
@@ -277,7 +291,8 @@ class SdoClient extends Protocol {
      *
      * @param {object} server - server object.
      * @param {object} options - transfer options.
-     * @param {Function} start - function that sends the first message.
+     * @param {function(SdoTransfer): void} start - function that sends the
+     * first message.
      * @returns {Promise<Buffer | undefined>} the data of an upload.
      * @private
      */
@@ -385,9 +400,7 @@ class SdoClient extends Protocol {
     /**
      * Call when a new CAN message is received.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data;
+     * @param {CanFrame} message - CAN frame.
      * @override
      */
     receive({ id, data }) {
@@ -1064,4 +1077,4 @@ class SdoClient extends Protocol {
     }
 }
 
-module.exports = exports = { SdoClient };
+module.exports = { SdoClient };

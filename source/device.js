@@ -17,6 +17,9 @@ const { EdsError } = require('canopen-eds');
 const { ObjectDictionary } = require('./object_dictionary');
 const { codedError } = require('./errors');
 
+/** @import { CanFrame } from './protocol/protocol' */
+/** @import { DataValue, ErrorRegisterFlags } from './object_dictionary' */
+
 /**
  * A CANopen device.
  *
@@ -26,18 +29,23 @@ const { codedError } = require('./errors');
  * to receive(), and give a send function that writes a CAN frame to the
  * bus.
  *
- * @param {object} [args] - arguments.
- * @param {ObjectDictionary} [args.od] - the object dictionary. Use
- * {@link ObjectDictionary.fromFile} to read an EDS or XDD file.
- * @param {number} [args.nodeId] - node-ID [1-127].
- * @param {Function} [args.send] - function that sends a CAN frame
- * { id, data } to the bus. If it throws, then the service that sent the
- * frame fails with that error.
- * @param {boolean} [args.loopback] - enable loopback mode.
- * @param {boolean} [args.enableLss] - enable layer setting services.
  * @fires Device#message
  */
 class Device extends EventEmitter {
+    /**
+     * @param {object} [args] - arguments.
+     * @param {ObjectDictionary} [args.od] - the object dictionary. Use
+     * {@link ObjectDictionary.fromFile} to read an EDS or XDD file. The
+     * default is a new ObjectDictionary, which has the mandatory entries.
+     * @param {number} [args.nodeId] - node-ID [1-127].
+     * @param {function(CanFrame): void} [args.send] - function that sends
+     * a CAN frame to the bus. If it throws, then the service that sent the
+     * frame fails with that error.
+     * @param {boolean} [args.loopback] - enable loopback mode. The device
+     * then receives each frame that it sends.
+     * @param {boolean} [args.enableLss] - enable layer setting services.
+     * The default is the LSS_Supported value of the object dictionary.
+     */
     constructor(args = {}) {
         super();
         this._stateListener = null;
@@ -68,6 +76,11 @@ class Device extends EventEmitter {
             this._send = args.send;
         }
 
+        /**
+         * The object dictionary of the device.
+         *
+         * @type {ObjectDictionary}
+         */
         this.od = args.od || new ObjectDictionary();
 
         this._protocol = {
@@ -258,10 +271,11 @@ class Device extends EventEmitter {
      *
      * @param {object} message - CAN frame.
      * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data;
-     * @param {number} message.len - CAN message length in bytes.
-     * @param {boolean} [message.rtr] - true for a remote frame.
-     * @param {boolean} [message.ext] - true for an extended frame.
+     * @param {Buffer} message.data - CAN message data.
+     * @param {boolean} [message.rtr] - true for a remote frame. The device
+     * ignores remote frames.
+     * @param {boolean} [message.ext] - true for an extended frame. The
+     * device ignores extended frames.
      * @fires Device#error
      */
     receive(message) {
@@ -287,9 +301,7 @@ class Device extends EventEmitter {
     /**
      * Send a CAN frame of a module to the bus.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data.
+     * @param {CanFrame} message - CAN frame.
      * @fires Device#message
      * @fires Device#warning
      * @private
@@ -320,9 +332,7 @@ class Device extends EventEmitter {
          * then a listener for this event can send the frame to the bus.
          *
          * @event Device#message
-         * @type {object}
-         * @property {number} id - CAN message identifier.
-         * @property {Buffer} data - CAN message data.
+         * @type {CanFrame}
          */
         this.emit('message', message);
     }
@@ -334,6 +344,8 @@ class Device extends EventEmitter {
      * pre-operational. A device that has no node-ID starts only the layer
      * setting services, so that an LSS master can configure the node-ID.
      *
+     * @throws {Error} with the code ERR_NO_NODE_ID if the device has no
+     * node-ID and LSS is not enabled.
      * @see CiA305 "LSS Init State" (§3.3)
      * @since 6.0.0
      */
@@ -414,17 +426,10 @@ class Device extends EventEmitter {
      * @param {number} code - emergency error code.
      * @param {object} [options] - optional arguments.
      * @param {Buffer} [options.info] - error info (up to 5 bytes).
-     * @param {object} [options.register] - more error register flags to set
-     * while the fault is active.
-     * @param {boolean} [options.register.current] - current error.
-     * @param {boolean} [options.register.voltage] - voltage error.
-     * @param {boolean} [options.register.temperature] - temperature error.
-     * @param {boolean} [options.register.communication] - communication
-     * error.
-     * @param {boolean} [options.register.device] - device profile specific
-     * error.
-     * @param {boolean} [options.register.manufacturer] - manufacturer
-     * specific error.
+     * @param {ErrorRegisterFlags} [options.register] - more error register
+     * flags to set while the fault is active.
+     * @throws {RangeError} if the code is not in the range [1-0xFFFF].
+     * @throws {TypeError} if the info is not a Buffer of 5 bytes or less.
      * @fires Device#fault
      * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
      * @see CiA301 "Object 1001h: Error register" (§7.5.2.2)
@@ -478,6 +483,8 @@ class Device extends EventEmitter {
      * @param {boolean} [args.skipNmt] - Skip NMT producer -> consumer.
      * @param {boolean} [args.skipPdo] - Skip PDO transmit -> receive.
      * @param {boolean} [args.skipSdo] - Skip SDO server -> client.
+     * @throws {TypeError} if args.od is not an ObjectDictionary, or if
+     * args.nodeId is necessary and not given.
      * @since 6.0.0
      */
     mapRemoteNode(args = {}) {
@@ -592,7 +599,7 @@ class Device extends EventEmitter {
      * @param {number} index - index of the data object.
      * @param {number} [subIndex] - sub-index of the data object. Use 0, the
      * default, for an entry that has no sub-entries.
-     * @returns {number | bigint | string | Date} the value.
+     * @returns {DataValue} the value.
      * @throws {EdsError} if the data object does not exist.
      * @see ObjectDictionary#getValue
      */
@@ -606,7 +613,7 @@ class Device extends EventEmitter {
      * @param {number} index - index of the data object.
      * @param {number} subIndex - sub-index of the data object. Use 0 for an
      * entry that has no sub-entries.
-     * @param {number | bigint | string | Date} value - value to set.
+     * @param {DataValue} value - value to set.
      * @throws {EdsError} if the data object does not exist.
      * @see ObjectDictionary#setValue
      */
@@ -709,8 +716,8 @@ class Device extends EventEmitter {
      * Get the error register flags of an emergency error code.
      *
      * @param {number} code - emergency error code.
-     * @returns {object} flags for ObjectDictionary#setErrorRegister. The
-     * generic flag is always set.
+     * @returns {ErrorRegisterFlags} flags for
+     * ObjectDictionary#setErrorRegister. The generic flag is always set.
      * @see CiA301 "Object 1001h: Error register" (§7.5.2.2)
      * @private
      */
@@ -744,7 +751,7 @@ class Device extends EventEmitter {
      * generic flag stays set while another flag is set, because the
      * application can set flags too.
      *
-     * @param {object} [ended] - flags of a fault that ended.
+     * @param {ErrorRegisterFlags} [ended] - flags of a fault that ended.
      * @private
      */
     _updateErrorRegister(ended = {}) {
@@ -859,7 +866,8 @@ class Device extends EventEmitter {
      * @param {object} fault - fault data.
      * @param {number} fault.code - emergency error code.
      * @param {Buffer} [fault.info] - error info.
-     * @param {object} [fault.register] - more error register flags.
+     * @param {ErrorRegisterFlags} [fault.register] - more error register
+     * flags.
      * @param {boolean} [module] - true for a fault that a module found.
      * @listens Protocol#fault
      * @fires Device#fault
@@ -997,4 +1005,4 @@ class Device extends EventEmitter {
     }
 }
 
-module.exports = exports = Device;
+module.exports = Device;

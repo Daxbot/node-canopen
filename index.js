@@ -22,7 +22,7 @@ const {
     timeToDate
 } = require('./source/functions');
 
-module.exports = exports = {
+module.exports = {
     Device,
     DataObject,
     ObjectDictionary,

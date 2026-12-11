@@ -17,6 +17,131 @@ const rawToType = require('./functions/raw_to_type');
 const typeToRaw = require('./functions/type_to_raw');
 
 /**
+ * The value of a data object. The data type of the object gives the type
+ * of the value:
+ * - boolean for BOOLEAN.
+ * - number for the integer types up to 48 bits, for the REAL types and for
+ *   TIME_DIFFERENCE (milliseconds).
+ * - bigint for the integer types of 56 and 64 bits.
+ * - string for VISIBLE_STRING and UNICODE_STRING.
+ * - Date for TIME_OF_DAY.
+ * - Buffer for OCTET_STRING, DOMAIN and all other types.
+ *
+ * @typedef {number | bigint | string | boolean | Date | Buffer} DataValue
+ */
+
+/**
+ * The data to create a {@link DataObject}.
+ *
+ * @typedef {object} DataObjectData
+ * @property {string} parameterName - name of the data object.
+ * @property {ObjectType} [objectType] - object type (default VAR).
+ * @property {DataType} [dataType] - data type. It is mandatory for the
+ * object types VAR and DEFTYPE, and for a compact ARRAY or RECORD. The
+ * default for a DOMAIN is the data type DOMAIN.
+ * @property {AccessType} [accessType] - access restrictions (default
+ * READ_WRITE).
+ * @property {number} [lowLimit] - minimum value.
+ * @property {number} [highLimit] - maximum value.
+ * @property {boolean} [pdoMapping] - enable PDO mapping (default false).
+ * @property {boolean} [compactSubObj] - use the compact sub-object format.
+ * Only an ARRAY, a RECORD or a DEFSTRUCT can have it.
+ * @property {number | bigint | string | boolean | Date} [defaultValue] -
+ * default value. A string can have a $NODEID term, for example
+ * "$NODEID+0x600".
+ * @property {number} [scaleFactor] - multiplier for numeric types.
+ * @property {number} [objFlags] - object flags.
+ * @see CiA306 "Object descriptions" (§4.6.3)
+ */
+
+/**
+ * The flags of object 0x1001 (Error register).
+ *
+ * @typedef {object} ErrorRegisterFlags
+ * @property {boolean} [generic] - generic error.
+ * @property {boolean} [current] - current error.
+ * @property {boolean} [voltage] - voltage error.
+ * @property {boolean} [temperature] - temperature error.
+ * @property {boolean} [communication] - communication error.
+ * @property {boolean} [device] - device profile specific error.
+ * @property {boolean} [manufacturer] - manufacturer specific error.
+ * @see CiA301 "Object 1001h: Error register" (§7.5.2.2)
+ */
+
+/**
+ * The identity of a device, from object 0x1018 (Identity object). The four
+ * values together are the LSS address of the device.
+ *
+ * @typedef {object} Identity
+ * @property {number} vendorId - vendor-ID.
+ * @property {number} productCode - product code.
+ * @property {number} revisionNumber - revision number.
+ * @property {number} serialNumber - serial number.
+ * @see CiA301 "Object 1018h: Identity object" (§7.5.2.19)
+ */
+
+/**
+ * The parameters of one SDO, from an SDO server parameter object
+ * (0x1200..0x127F) or an SDO client parameter object (0x1280..0x12FF).
+ *
+ * @typedef {object} SdoParameter
+ * @property {number} index - index of the parameter object.
+ * @property {number} sdoNumber - SDO number [1-128].
+ * @property {number} cobIdTx - COB-ID of the messages that this device
+ * sends.
+ * @property {number} cobIdRx - COB-ID of the messages that this device
+ * receives.
+ * @property {number} nodeId - node-ID of the other device of the SDO. For
+ * an SDO server parameter object, 0 means any SDO client.
+ */
+
+/**
+ * The data to create an RPDO or a TPDO.
+ *
+ * @typedef {object} PdoData
+ * @property {number} cobId - COB-ID used by the PDO.
+ * @property {number} [transmissionType] - transmission type (default 254).
+ * @property {number} [inhibitTime] - minimum time between PDOs in
+ * multiples of 100 μs (default 0).
+ * @property {number} [eventTime] - longest time between PDOs in ms
+ * (default 0). Only a TPDO uses it.
+ * @property {number} [syncStart] - SYNC counter value that starts a
+ * synchronous TPDO (default 0). Only a TPDO uses it.
+ * @property {Array<DataObject>} dataObjects - objects to map.
+ */
+
+/**
+ * One mapped object of a PDO.
+ *
+ * @typedef {object} PdoMapping
+ * @property {DataObject | null} object - the mapped object, or null for a
+ * gap, for example a dummy mapping.
+ * @property {number} offset - position of the data in the PDO in bytes.
+ * @property {number} size - size of the data in bytes.
+ */
+
+/**
+ * A PDO that is valid, as its communication parameter and its mapping
+ * parameter give it.
+ *
+ * @typedef {object} PdoParameter
+ * @property {number} index - index of the communication parameter.
+ * @property {number} pdoNumber - PDO number [1-512].
+ * @property {number} cobId - COB-ID used by the PDO.
+ * @property {number} transmissionType - transmission type.
+ * @property {number} inhibitTime - minimum time between PDOs in multiples
+ * of 100 μs.
+ * @property {number} eventTime - longest time between PDOs in ms.
+ * @property {number} [syncStart] - SYNC counter value that starts a
+ * synchronous TPDO. An RPDO does not have it.
+ * @property {Array<DataObject>} dataObjects - mapped objects, without the
+ * gaps.
+ * @property {Array<PdoMapping>} mapping - one item for each mapped object
+ * or gap.
+ * @property {number} dataSize - size of the PDO data in bytes.
+ */
+
+/**
  * Copy a model object. A model holds only plain objects, arrays and
  * primitive values.
  *
@@ -111,7 +236,7 @@ function parseLimit(limit) {
  * that apply to the object type, and leaves out fields that are not set.
  *
  * @param {object} entry - model entry.
- * @returns {object} DataObject creation data.
+ * @returns {DataObjectData} DataObject creation data.
  * @private
  */
 function modelToEntry(entry) {
@@ -201,23 +326,19 @@ function entryToModel(obj, original = {}) {
  * DataObjects should not be created directly, use {@link ObjectDictionary#addEntry} or
  * {@link ObjectDictionary#addSubEntry} instead.
  *
- * @param {string} key - object index key (e.g., 1018sub3)
- * @param {object} data - creation parameters.
- * @param {string} data.parameterName - name of the data object.
- * @param {ObjectType} data.objectType - object type.
- * @param {DataType} data.dataType - data type.
- * @param {AccessType} data.accessType - access restrictions.
- * @param {number} data.lowLimit - minimum value.
- * @param {number} data.highLimit - maximum value.
- * @param {boolean} data.pdoMapping - enable PDO mapping.
- * @param {boolean} data.compactSubObj - use the compact sub-object format.
- * @param {number | string | Date} data.defaultValue - default value.
- * @param {number} data.scaleFactor - optional multiplier for numeric types.
- * @param {number} [nodeId] - node id that replaces $NODEID in a default value.
  * @fires DataObject#update
  * @see CiA306 "Object descriptions" (§4.6.3)
  */
 class DataObject extends EventEmitter {
+    /**
+     * @param {string} key - object index key (e.g., 1018sub3)
+     * @param {DataObjectData | DataObject} data - creation data, or a
+     * DataObject to copy the creation data from.
+     * @param {number} [nodeId] - node id that replaces $NODEID in a default
+     * value.
+     * @throws {EdsError} if the creation data is not valid for the object
+     * type.
+     */
     constructor(key, data, nodeId = 0) {
         super();
 
@@ -225,6 +346,98 @@ class DataObject extends EventEmitter {
         const rest = { ...data };
         delete rest.subNumber;
         Object.assign(this, rest);
+
+        // Object.assign sets the properties below. Each statement has no
+        // effect when the code runs. It gives the name and the type of the
+        // property to the documentation tools.
+
+        /**
+         * Name of the data object.
+         *
+         * @type {string}
+         */
+        this.parameterName;
+
+        /**
+         * Object type.
+         *
+         * @type {ObjectType}
+         */
+        this.objectType;
+
+        /**
+         * Data type, or undefined for an ARRAY or a RECORD that is not
+         * compact.
+         *
+         * @type {DataType | undefined}
+         */
+        this.dataType;
+
+        /**
+         * Access restrictions, or undefined for an ARRAY or a RECORD that
+         * is not compact.
+         *
+         * @type {AccessType | undefined}
+         */
+        this.accessType;
+
+        /**
+         * Minimum value, or undefined if there is no limit.
+         *
+         * @type {number | undefined}
+         */
+        this.lowLimit;
+
+        /**
+         * Maximum value, or undefined if there is no limit.
+         *
+         * @type {number | undefined}
+         */
+        this.highLimit;
+
+        /**
+         * True if the object can be mapped to a PDO.
+         *
+         * @type {boolean | undefined}
+         */
+        this.pdoMapping;
+
+        /**
+         * True if the object uses the compact sub-object format.
+         *
+         * @type {boolean | undefined}
+         */
+        this.compactSubObj;
+
+        /**
+         * Default value, or undefined if there is none. A string can have a
+         * $NODEID term.
+         *
+         * @type {number | bigint | string | boolean | Date | undefined}
+         */
+        this.defaultValue;
+
+        /**
+         * Multiplier for numeric types. The value is the raw data
+         * multiplied by the scale factor. Undefined means 1.
+         *
+         * @type {number | undefined}
+         */
+        this.scaleFactor;
+
+        /**
+         * Object flags.
+         *
+         * @type {number | undefined}
+         */
+        this.objFlags;
+
+        /**
+         * The entry that this sub-entry belongs to, or null for an entry.
+         *
+         * @type {DataObject | null}
+         */
+        this.parent;
         Object.defineProperty(this, 'parent', {
             value: null,
             writable: true,
@@ -239,6 +452,12 @@ class DataObject extends EventEmitter {
             configurable: true,
         });
 
+        /**
+         * Object index key, for example 1018 for an entry and 1018sub3 for
+         * a sub-entry.
+         *
+         * @type {string}
+         */
         this.key = key;
         if (this.key === undefined)
             throw new ReferenceError('key must be defined');
@@ -534,6 +753,9 @@ class DataObject extends EventEmitter {
     /**
      * The raw data Buffer.
      *
+     * An entry that has sub-entries cannot be set. It gives an Array with
+     * the raw data of each sub-entry after sub-index 0.
+     *
      * @type {Buffer}
      */
     get raw() {
@@ -568,7 +790,10 @@ class DataObject extends EventEmitter {
     /**
      * The cooked value.
      *
-     * @type {number | bigint | string | Date}
+     * An entry that has sub-entries cannot be set. It gives an Array with
+     * the value of each sub-entry after sub-index 0.
+     *
+     * @type {DataValue}
      */
     get value() {
         if (!this.subNumber)
@@ -606,7 +831,7 @@ class DataObject extends EventEmitter {
     /**
      * Primitive value conversion.
      *
-     * @returns {number | bigint | string | Date} DataObject value.
+     * @returns {DataValue} DataObject value.
      * @since 6.0.0
      */
     valueOf() {
@@ -627,7 +852,9 @@ class DataObject extends EventEmitter {
      * Get a sub-entry.
      *
      * @param {number} index - sub-entry index to get.
-     * @returns {DataObject} new DataObject.
+     * @returns {DataObject | undefined} the sub-entry, or undefined if it
+     * does not exist.
+     * @throws {TypeError} if the entry cannot have sub-entries.
      * @since 6.0.0
      */
     at(index) {
@@ -641,8 +868,8 @@ class DataObject extends EventEmitter {
      * Create or add a new sub-entry.
      *
      * @param {number} subIndex - sub-entry index to add.
-     * @param {DataObject | object} data - An existing {@link DataObject} or
-     * the data to create one.
+     * @param {DataObjectData | DataObject} data - An existing
+     * {@link DataObject} or the data to create one.
      * @returns {DataObject} new DataObject.
      * @see {@link ObjectDictionary#addSubEntry}
      * @private
@@ -680,7 +907,8 @@ class DataObject extends EventEmitter {
      * Remove a sub-entry and return it.
      *
      * @param {number} subIndex - sub-entry index to remove.
-     * @returns {DataObject} removed DataObject.
+     * @returns {DataObject | undefined} removed DataObject, or undefined
+     * if it did not exist.
      * @see {@link ObjectDictionary#removeSubEntry}
      * @private
      */
@@ -774,12 +1002,15 @@ class DataObject extends EventEmitter {
  * canopen-eds or canopen-xdd to read and write the device description files,
  * or {@link ObjectDictionary.fromFile} to read one directly.
  *
- * @param {Eds | object} [source] - a canopen-eds Eds, or a model object as
- * parseEds and parseXdd return it. The default is a new Eds, which has the
- * mandatory entries.
  * @see CiA306 "Electronic data sheet specification for CANopen"
  */
 class ObjectDictionary extends EventEmitter {
+    /**
+     * @param {Eds | object} [source] - a canopen-eds Eds, or a model object
+     * as parseEds and parseXdd return it. The default is a new Eds, which
+     * has the mandatory entries.
+     * @throws {EdsError} if an entry of the model is not valid.
+     */
     constructor(source) {
         super();
 
@@ -799,13 +1030,19 @@ class ObjectDictionary extends EventEmitter {
         this._loadModel(source);
     }
 
+    /**
+     * Iterate the DataObjects, in ascending order of the index.
+     *
+     * @returns {IterableIterator<DataObject>} Iterable DataObjects.
+     */
     [Symbol.iterator]() {
         return this.values();
     }
 
     /**
      * The node id that replaces $NODEID in the default values, or 0 if the
-     * node has no id. A Device sets this value from its own id.
+     * node has no id. A Device sets this value from its own id. A value
+     * of undefined sets 0.
      *
      * @type {number}
      * @see CiA306 "Object descriptions" (§4.6.3)
@@ -956,9 +1193,32 @@ class ObjectDictionary extends EventEmitter {
     _loadModel(model) {
         model = copyModel(model);
 
+        /**
+         * The FileInfo section of the model.
+         *
+         * @type {Record<string, *>}
+         */
         this.fileInfo = model.fileInfo || {};
+
+        /**
+         * The DeviceInfo section of the model.
+         *
+         * @type {Record<string, *>}
+         */
         this.deviceInfo = model.deviceInfo || {};
+
+        /**
+         * The DummyUsage section of the model.
+         *
+         * @type {Record<string, *>}
+         */
         this.dummyUsage = model.dummyUsage || {};
+
+        /**
+         * The lines of the Comments section of the model.
+         *
+         * @type {Array<string>}
+         */
         this.comments = model.comments || [];
 
         // Keep the model entries for the fields that DataObject does not use.
@@ -1030,7 +1290,7 @@ class ObjectDictionary extends EventEmitter {
      * Returns a new iterator object that iterates the index of each entry,
      * in ascending order.
      *
-     * @returns {Iterable.<number>} Iterable indexes.
+     * @returns {IterableIterator<number>} Iterable indexes.
      * @since 6.0.0
      */
     keys() {
@@ -1041,7 +1301,7 @@ class ObjectDictionary extends EventEmitter {
      * Returns a new iterator object that iterates DataObjects, in ascending
      * order of the index.
      *
-     * @returns {Iterable.<DataObject>} Iterable DataObjects.
+     * @returns {IterableIterator<DataObject>} Iterable DataObjects.
      * @since 6.0.0
      */
     values() {
@@ -1052,7 +1312,8 @@ class ObjectDictionary extends EventEmitter {
      * Returns a new iterator object that iterates index/DataObject pairs, in
      * ascending order of the index.
      *
-     * @returns {Iterable.<Array>} Iterable [index, DataObject].
+     * @returns {IterableIterator<Array<*>>} Iterable [index, DataObject].
+     * The index is a number.
      * @since 6.0.0
      */
     entries() {
@@ -1137,8 +1398,10 @@ class ObjectDictionary extends EventEmitter {
      * Create a new entry.
      *
      * @param {number} index - index of the data object.
-     * @param {object} data - data passed to the {@link DataObject} constructor.
+     * @param {DataObjectData | DataObject} data - data passed to the
+     * {@link DataObject} constructor.
      * @returns {DataObject} - the newly created entry.
+     * @throws {EdsError} if the entry exists, or if the data is not valid.
      * @fires ObjectDictionary#newEntry
      */
     addEntry(index, data) {
@@ -1177,6 +1440,7 @@ class ObjectDictionary extends EventEmitter {
      *
      * @param {number} index - index of the data object.
      * @returns {DataObject} the deleted entry.
+     * @throws {EdsError} if the entry does not exist.
      * @fires ObjectDictionary#removeEntry
      */
     removeEntry(index) {
@@ -1227,8 +1491,11 @@ class ObjectDictionary extends EventEmitter {
      *
      * @param {number} index - index of the data object.
      * @param {number} subIndex - subIndex of the data object.
-     * @param {object} data - data passed to the {@link DataObject} constructor.
+     * @param {DataObjectData | DataObject} data - data passed to the
+     * {@link DataObject} constructor.
      * @returns {DataObject} - the newly created sub-entry.
+     * @throws {EdsError} if the entry does not exist or cannot have
+     * sub-entries, or if the data is not valid.
      */
     addSubEntry(index, subIndex, data) {
         const entry = this.getEntry(index);
@@ -1248,7 +1515,9 @@ class ObjectDictionary extends EventEmitter {
      * Delete a sub-entry.
      *
      * @param {number} index - index of the data object.
-     * @param {number} subIndex - subIndex of the data object.
+     * @param {number} subIndex - subIndex of the data object [1-255].
+     * @throws {EdsError} if the entry does not exist or cannot have
+     * sub-entries, or if subIndex is 0.
      */
     removeSubEntry(index, subIndex) {
         const entry = this.getEntry(index);
@@ -1310,7 +1579,7 @@ class ObjectDictionary extends EventEmitter {
      * @param {number} index - index of the data object.
      * @param {number} [subIndex] - sub-index of the data object. Use 0, the
      * default, for an entry that has no sub-entries.
-     * @returns {number | bigint | string | Date} the value.
+     * @returns {DataValue} the value.
      * @throws {EdsError} if the data object does not exist.
      * @since 7.0.0
      */
@@ -1324,7 +1593,7 @@ class ObjectDictionary extends EventEmitter {
      * @param {number} index - index of the data object.
      * @param {number} subIndex - sub-index of the data object. Use 0 for an
      * entry that has no sub-entries.
-     * @param {number | bigint | string | Date} value - value to set.
+     * @param {DataValue} value - value to set.
      * @throws {EdsError} if the data object does not exist.
      * @since 7.0.0
      */
@@ -1447,14 +1716,9 @@ class ObjectDictionary extends EventEmitter {
      * - bit 6 - Reserved (always 0).
      * - bit 7 - Manufacturer specific.
      *
-     * @param {number | object} flags - error flags.
-     * @param {boolean} flags.generic - generic error.
-     * @param {boolean} flags.current - current error.
-     * @param {boolean} flags.voltage - voltage error.
-     * @param {boolean} flags.temperature - temperature error.
-     * @param {boolean} flags.communication - communication error.
-     * @param {boolean} flags.device - device profile specific error.
-     * @param {boolean} flags.manufacturer - manufacturer specific error.
+     * @param {number | ErrorRegisterFlags} flags - the new value of the
+     * error register, or the flags to change. A flag that is not given
+     * keeps its value.
      * @since 6.0.0
      */
     setErrorRegister(flags) {
@@ -1570,7 +1834,8 @@ class ObjectDictionary extends EventEmitter {
      * The newest error is first. The list ends at the first sub-entry that
      * has no error.
      *
-     * @returns {Array<object>} [{ code, info } ... ]
+     * @returns {Array<{ code: number, info: number }>} the error code and
+     * the additional information (16 bits) of each error.
      * @since 6.0.0
      */
     getErrorHistory() {
@@ -1621,7 +1886,9 @@ class ObjectDictionary extends EventEmitter {
      * - bit 16..31 - Additional info.
      *
      * @param {number} code - error code.
-     * @param {Buffer | number} info - error info (2 bytes).
+     * @param {Buffer | number} [info] - error info (2 bytes). The default
+     * is 0.
+     * @throws {EdsError} if object 0x1003 does not exist.
      * @since 6.0.0
      */
     pushErrorHistory(code, info) {
@@ -1805,7 +2072,7 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Set object 0x1006 - Communication cycle period.
      *
-     * @param {number} cyclePeriod - communication cycle period.
+     * @param {number} cyclePeriod - communication cycle period in μs.
      * @param {object} [options] - DataObject creation options.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
@@ -2133,7 +2400,7 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Set object 0x1014 [bit 31] - EMCY valid.
      *
-     * @param {number} valid - Emcy valid.
+     * @param {boolean} valid - Emcy valid.
      * @param {object} [options] - DataObject creation options.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
@@ -2202,7 +2469,8 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1016 - Consumer heartbeat time.
      *
-     * @returns {Array<object>} [{ nodeId, heartbeatTime } ... ]
+     * @returns {Array<{ nodeId: number, heartbeatTime: number }>} the
+     * node-ID and the consumer heartbeat time in ms of each producer.
      * @since 6.0.0
      */
     getHeartbeatConsumers() {
@@ -2360,7 +2628,7 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1018 - Identity object.
      *
-     * @returns {object | undefined} identity, or undefined if the object does not exist.
+     * @returns {Identity | undefined} identity, or undefined if the object does not exist.
      * @since 6.0.0
      */
     getIdentity() {
@@ -2384,11 +2652,12 @@ class ObjectDictionary extends EventEmitter {
      * - sub-index 3 - Revision number.
      * - sub-index 4 - Serial number.
      *
-     * @param {object} identity - device identity.
-     * @param {number} identity.vendorId - vendor id.
-     * @param {number} identity.productCode - product code.
-     * @param {number} identity.revisionNumber - revision number.
-     * @param {number} identity.serialNumber - serial number.
+     * @param {object} identity - device identity. A value that is not
+     * given is not changed.
+     * @param {number} [identity.vendorId] - vendor id.
+     * @param {number} [identity.productCode] - product code.
+     * @param {number} [identity.revisionNumber] - revision number.
+     * @param {number} [identity.serialNumber] - serial number.
      * @param {object} [options] - DataObject creation options.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
@@ -2619,9 +2888,8 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get SDO server parameters.
      *
-     * @returns {Array<object>} [{ index, sdoNumber, nodeId, cobIdTx,
-     * cobIdRx } ... ]. The SDO number is in the range [1-128]. The node-ID
-     * is the SDO client, or 0 for any client.
+     * @returns {Array<SdoParameter>} the SDO server parameters that are
+     * valid. The node-ID is the SDO client, or 0 for any client.
      * @see CiA301 "SDO services" (§7.2.4.2)
      * @since 6.0.0
      */
@@ -2657,8 +2925,10 @@ class ObjectDictionary extends EventEmitter {
      *
      * @param {number} nodeId - node-ID [0-127]. The value 0
      * means any client.
-     * @param {number} cobIdTx - COB-ID for outgoing messages (to client).
-     * @param {number} cobIdRx - COB-ID for incoming messages (from client).
+     * @param {number} [cobIdTx] - COB-ID for outgoing messages (to
+     * client). The default is 0x580.
+     * @param {number} [cobIdRx] - COB-ID for incoming messages (from
+     * client). The default is 0x600.
      * @param {object} [options] - DataObject creation options.
      * @param {number} [options.index] - DataObject index [0x1200-0x127F].
      * @param {string} [options.parameterName] - DataObject name.
@@ -2722,12 +2992,7 @@ class ObjectDictionary extends EventEmitter {
          * An SDO server parameter object was added.
          *
          * @event ObjectDictionary#newSdoServerParameter
-         * @type {object}
-         * @property {number} index - index of the parameter object.
-         * @property {number} sdoNumber - SDO number [1-128].
-         * @property {number} cobIdRx - COB-ID client to server.
-         * @property {number} cobIdTx - COB-ID server to client.
-         * @property {number} nodeId - node-ID of the SDO client, or 0.
+         * @type {SdoParameter}
          * @since 7.0.0
          */
         const parsed = this._parseSdoServerParameter(obj);
@@ -2754,7 +3019,7 @@ class ObjectDictionary extends EventEmitter {
                  * An SDO server parameter object was removed.
                  *
                  * @event ObjectDictionary#removeSdoServerParameter
-                 * @type {object}
+                 * @type {SdoParameter}
                  * @since 7.0.0
                  */
                 this.emit('removeSdoServerParameter', result);
@@ -2767,9 +3032,8 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get SDO client parameters.
      *
-     * @returns {Array<object>} [{ index, sdoNumber, nodeId, cobIdTx,
-     * cobIdRx } ... ]. The SDO number is in the range [1-128]. The node-ID
-     * is the SDO server.
+     * @returns {Array<SdoParameter>} the SDO client parameters that are
+     * valid. The node-ID is the SDO server.
      * @see CiA301 "SDO services" (§7.2.4.2)
      * @since 6.0.0
      */
@@ -2804,8 +3068,10 @@ class ObjectDictionary extends EventEmitter {
      * - bit 0..7 - Node-ID of the SDO server.
      *
      * @param {number} nodeId - node-ID [1-127].
-     * @param {number} cobIdTx - COB-ID for outgoing messages (to server).
-     * @param {number} cobIdRx - COB-ID for incoming messages (from server).
+     * @param {number} [cobIdTx] - COB-ID for outgoing messages (to
+     * server). The default is 0x600.
+     * @param {number} [cobIdRx] - COB-ID for incoming messages (from
+     * server). The default is 0x580.
      * @param {object} [options] - DataObject creation options.
      * @param {number} [options.index] - DataObject index [0x1280-0x12FF].
      * @param {string} [options.parameterName] - DataObject name.
@@ -2869,12 +3135,7 @@ class ObjectDictionary extends EventEmitter {
          * An SDO client parameter object was added.
          *
          * @event ObjectDictionary#newSdoClientParameter
-         * @type {object}
-         * @property {number} index - index of the parameter object.
-         * @property {number} sdoNumber - SDO number [1-128].
-         * @property {number} cobIdTx - COB-ID client to server.
-         * @property {number} cobIdRx - COB-ID server to client.
-         * @property {number} nodeId - node-ID of the SDO server.
+         * @type {SdoParameter}
          * @since 7.0.0
          */
         const parsed = this._parseSdoClientParameter(obj);
@@ -2901,7 +3162,7 @@ class ObjectDictionary extends EventEmitter {
                  * An SDO client parameter object was removed.
                  *
                  * @event ObjectDictionary#removeSdoClientParameter
-                 * @type {object}
+                 * @type {SdoParameter}
                  * @since 7.0.0
                  */
                 this.emit('removeSdoClientParameter', result);
@@ -2914,7 +3175,9 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get RPDO communication/mapping parameters.
      *
-     * @returns {Array<object>} mapped RPDOs.
+     * @returns {Array<PdoParameter>} the RPDOs that are valid.
+     * @throws {EdsError} if an RPDO has a mapping parameter that is
+     * missing or not supported.
      * @since 6.0.0
      */
     getReceivePdos() {
@@ -2962,16 +3225,16 @@ class ObjectDictionary extends EventEmitter {
      * Inhibit time and synchronous RPDOs are not yet supported. All entries
      * are treated as event-driven with an inhibit time of 0.
      *
-     * @param {object} pdo - PDO data.
-     * @param {number} pdo.cobId - COB-ID used by the RPDO.
-     * @param {number} pdo.transmissionType - transmission type.
-     * @param {number} pdo.inhibitTime - minimum time between updates.
-     * @param {Array<DataObject>} pdo.dataObjects - objects to map.
-     * @param {object} options - optional arguments.
+     * @param {PdoData} pdo - PDO data. An RPDO does not use eventTime and
+     * syncStart.
+     * @param {object} [options] - optional arguments.
      * @param {number} [options.index] - DataObject index [0x1400-0x15ff].
-     * @param {Array<string>} [options.parameterName] - DataObject names.
+     * @param {Array<string> | string} [options.parameterName] - names of
+     * the communication parameter and the mapping parameter. A string is
+     * the name of the communication parameter.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
+     * @fires ObjectDictionary#newRpdo
      * @since 6.0.0
      */
     addReceivePdo(pdo, options = {}) {
@@ -3097,7 +3360,7 @@ class ObjectDictionary extends EventEmitter {
              * A new receive PDO was mapped.
              *
              * @event ObjectDictionary#newRpdo
-             * @type {object}
+             * @type {PdoParameter}
              * @since 6.0.0
              */
             this.emit('newRpdo', parsed);
@@ -3112,12 +3375,13 @@ class ObjectDictionary extends EventEmitter {
      * that communication parameter index. Only the index form can remove a
      * RPDO that is not valid, because such a RPDO has no usable COB-ID.
      *
-     * @param {number | object} target - COB-ID used by the RPDO, or an
-     * object with the communication parameter index (since 6.3.0).
-     * @param {number} [target.index] - communication parameter index
-     * (0x1400..0x15FF).
-     * @returns {object | undefined} removed RPDO, or undefined if none matched. A
-     * RPDO that is not valid gives an object with only its index.
+     * @param {number | { index: number }} target - COB-ID used by the
+     * RPDO, or an object with the communication parameter index
+     * (0x1400..0x15FF, since 6.3.0).
+     * @returns {PdoParameter | { index: number, pdoNumber: number } | undefined}
+     * removed RPDO, or undefined if none matched. A RPDO that is not
+     * valid gives an object with only its index and its PDO number.
+     * @fires ObjectDictionary#removeRpdo
      * @since 6.0.0
      */
     removeReceivePdo(target) {
@@ -3137,7 +3401,7 @@ class ObjectDictionary extends EventEmitter {
          * A receive PDO was removed.
          *
          * @event ObjectDictionary#removeRpdo
-         * @type {object}
+         * @type {PdoParameter}
          * @since 6.0.0
          */
         this.emit('removeRpdo', pdo);
@@ -3148,7 +3412,9 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get TPDO communication/mapping parameters.
      *
-     * @returns {Array<object>} mapped TPDOs.
+     * @returns {Array<PdoParameter>} the TPDOs that are valid.
+     * @throws {EdsError} if a TPDO has a mapping parameter that is
+     * missing or not supported.
      * @since 6.0.0
      */
     getTransmitPdos() {
@@ -3197,19 +3463,15 @@ class ObjectDictionary extends EventEmitter {
      * - bit 8..15 - Sub-index.
      * - bit 16..31 - Index.
      *
-     * @param {object} pdo - object data.
-     * @param {number} pdo.cobId - COB-ID used by the TPDO.
-     * @param {number} pdo.transmissionType - transmission type.
-     * @param {number} pdo.inhibitTime - minimum time between writes in
-     * multiples of 100 μs.
-     * @param {number} pdo.eventTime - longest time between writes in ms.
-     * @param {number} pdo.syncStart - SYNC counter value that starts a
-     * synchronous TPDO.
-     * @param {Array<DataObject>} pdo.dataObjects - objects to map.
-     * @param {object} options - optional arguments.
+     * @param {PdoData} pdo - PDO data.
+     * @param {object} [options] - optional arguments.
      * @param {number} [options.index] - DataObject index [0x1800-0x19ff].
-     * @param {Array<string>} [options.parameterName] - DataObject names.
+     * @param {Array<string> | string} [options.parameterName] - names of
+     * the communication parameter and the mapping parameter. A string is
+     * the name of the communication parameter.
      * @param {AccessType} [options.accessType] - DataObject access type.
+     * @param {boolean} [options.saveDefault] - save value as default.
+     * @fires ObjectDictionary#newTpdo
      * @since 6.0.0
      */
     addTransmitPdo(pdo, options = {}) {
@@ -3346,7 +3608,7 @@ class ObjectDictionary extends EventEmitter {
              * A new transmit PDO was mapped.
              *
              * @event ObjectDictionary#newTpdo
-             * @type {object}
+             * @type {PdoParameter}
              * @since 6.0.0
              */
             this.emit('newTpdo', parsed);
@@ -3361,12 +3623,13 @@ class ObjectDictionary extends EventEmitter {
      * that communication parameter index. Only the index form can remove a
      * TPDO that is not valid, because such a TPDO has no usable COB-ID.
      *
-     * @param {number | object} target - COB-ID used by the TPDO, or an
-     * object with the communication parameter index (since 6.3.0).
-     * @param {number} [target.index] - communication parameter index
-     * (0x1800..0x19FF).
-     * @returns {object | undefined} removed TPDO, or undefined if none matched. A
-     * TPDO that is not valid gives an object with only its index.
+     * @param {number | { index: number }} target - COB-ID used by the
+     * TPDO, or an object with the communication parameter index
+     * (0x1800..0x19FF, since 6.3.0).
+     * @returns {PdoParameter | { index: number, pdoNumber: number } | undefined}
+     * removed TPDO, or undefined if none matched. A TPDO that is not
+     * valid gives an object with only its index and its PDO number.
+     * @fires ObjectDictionary#removeTpdo
      * @since 6.0.0
      */
     removeTransmitPdo(target) {
@@ -3386,7 +3649,7 @@ class ObjectDictionary extends EventEmitter {
          * A transmit PDO was removed.
          *
          * @event ObjectDictionary#removeTpdo
-         * @type {object}
+         * @type {PdoParameter}
          * @since 6.0.0
          */
         this.emit('removeTpdo', pdo);
@@ -3397,7 +3660,8 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Find the communication parameter index of a PDO to remove.
      *
-     * @param {number | object} target - COB-ID, or an object with an index.
+     * @param {number | { index: number }} target - COB-ID, or an object
+     * with an index.
      * @param {number} first - first communication parameter index.
      * @param {number} last - last communication parameter index.
      * @returns {number | null} the index, or null if no PDO matched.
@@ -3429,7 +3693,7 @@ class ObjectDictionary extends EventEmitter {
      * supported, instead of an error.
      *
      * @param {number} index - PDO communication parameter index.
-     * @returns {object | null} parsed PDO data, or null.
+     * @returns {PdoParameter | null} parsed PDO data, or null.
      * @private
      */
     _tryParsePdo(index) {
@@ -3448,10 +3712,9 @@ class ObjectDictionary extends EventEmitter {
      * Parse a pair of PDO communication/mapping parameters.
      *
      * @param {number} index - PDO communication parameter index.
-     * @returns {object | null} parsed PDO data, or null if the PDO is not
-     * valid. The mapping property has one { object, offset, size } item for
-     * each mapped object, with the offset and the size in bytes. The object
-     * is null for a gap, for example a dummy mapping.
+     * @returns {PdoParameter | null} parsed PDO data, or null if the PDO
+     * is not valid.
+     * @throws {EdsError} if a parameter is missing or not supported.
      * @private
      */
     _parsePdo(index) {
@@ -3581,8 +3844,8 @@ class ObjectDictionary extends EventEmitter {
      * Parse an SDO client/server parameter object.
      *
      * @param {DataObject} entry - entry to parse.
-     * @returns {null | Array<number>} parsed data, or null if the SDO is not
-     * valid.
+     * @returns {null | Array<number>} [ COB-ID client to server, COB-ID
+     * server to client, node-ID ], or null if the SDO is not valid.
      * @since 6.0.0
      * @private
      */
@@ -3628,8 +3891,8 @@ class ObjectDictionary extends EventEmitter {
      * Parse an SDO server parameter object (0x1200..0x127F).
      *
      * @param {DataObject} entry - entry to parse.
-     * @returns {null | object} { index, sdoNumber, cobIdRx, cobIdTx,
-     * nodeId }, or null if the SDO is not valid.
+     * @returns {null | SdoParameter} parsed data, or null if the SDO is
+     * not valid.
      * @private
      */
     _parseSdoServerParameter(entry) {
@@ -3650,8 +3913,8 @@ class ObjectDictionary extends EventEmitter {
      * Parse an SDO client parameter object (0x1280..0x12FF).
      *
      * @param {DataObject} entry - entry to parse.
-     * @returns {null | object} { index, sdoNumber, cobIdTx, cobIdRx,
-     * nodeId }, or null if the SDO is not valid.
+     * @returns {null | SdoParameter} parsed data, or null if the SDO is
+     * not valid.
      * @private
      */
     _parseSdoClientParameter(entry) {
@@ -3669,6 +3932,6 @@ class ObjectDictionary extends EventEmitter {
     }
 }
 
-module.exports = exports = {
+module.exports = {
     EdsError, DataObject, ObjectDictionary,
 };
