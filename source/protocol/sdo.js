@@ -9,7 +9,7 @@ const EventEmitter = require('events');
 /**
  * CANopen abort codes.
  *
- * @enum {string}
+ * @enum {number}
  * @see CiA301 'Protocol SDO abort transfer' (§7.2.4.3.17)
  * @memberof SdoError
  */
@@ -272,24 +272,40 @@ class SdoTransfer extends EventEmitter {
         this.active = false;
         this.toggle = 0;
         this.timer = null;
+        this.sizeIndicated = false;
+        this.expedited = false;
         this.blockTimer = null;
-        this.blockDownload = false;
+        this.blockImmediate = null;
+        this.blockTransfer = false;
+        this.blockUpload = false;
         this.blockFinished = false;
         this.blockSequence = 0;
+        this.blockOffset = 0;
         this.blockCrc = false;
     }
 
     /** Reset internal values. */
     reset() {
         clearTimeout(this.timer);
-        clearInterval(this.blockTimer);
+        this.cancelBlock();
         this.active = false;
         this.timer = null;
-        this.blockTimer = null;
+        this.toggle = 0;
+        this.sizeIndicated = false;
         this.blockTransfer = false;
+        this.blockUpload = false;
         this.blockFinished = false;
         this.blockSequence = 0;
+        this.blockOffset = 0;
         this.blockCrc = false;
+    }
+
+    /** Cancel the next scheduled segment of a block. */
+    cancelBlock() {
+        clearTimeout(this.blockTimer);
+        clearImmediate(this.blockImmediate);
+        this.blockTimer = null;
+        this.blockImmediate = null;
     }
 
     /** Begin the transfer timeout. */

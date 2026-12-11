@@ -1,7 +1,9 @@
 const {
     AccessType, DataType, ObjectType, SdoCode, SdoError,
 } = require('../../index');
-const { expect, createBus, stopAll } = require('../helpers');
+const {
+    expect, createBus, createDevice, stopAll, collect, sleep,
+} = require('../helpers');
 
 const date = new Date('2024-02-29T12:34:56.789Z');
 
@@ -305,6 +307,197 @@ describe('Sdo', function () {
         });
     }
 
+    describe('Data length', function () {
+        for (const blockTransfer of [false, true]) {
+            const mode = blockTransfer ? 'block' : 'segmented';
+            it(`should transfer data of length 0 (${mode})`, async function () {
+                server.od.addEntry(0x3000, {
+                    parameterName: 'String',
+                    dataType: DataType.VISIBLE_STRING,
+                    defaultValue: 'text',
+                });
+
+                const args = {
+                    serverId: server.id,
+                    index: 0x3000,
+                    dataType: DataType.VISIBLE_STRING,
+                    blockTransfer,
+                };
+
+                await client.sdo.download({ ...args, data: '' });
+                expect(server.getRaw(0x3000)).to.have.lengthOf(0);
+                expect(await client.sdo.upload(args)).to.equal('');
+            });
+        }
+
+        it('should abort a download of the wrong length', async function () {
+            server.od.addEntry(0x3000, {
+                parameterName: 'Number',
+                dataType: DataType.UNSIGNED16,
+                defaultValue: 0x1234,
+            });
+
+            const download = (data, blockTransfer) => client.sdo.download({
+                serverId: server.id,
+                index: 0x3000,
+                data: Buffer.alloc(data),
+                blockTransfer,
+            }).then(() => null, (e) => e);
+
+            const cases = [
+                [1, false, SdoCode.DATA_SHORT],
+                [4, false, SdoCode.DATA_LONG],
+                [8, false, SdoCode.DATA_LONG],
+                [1, true, SdoCode.DATA_SHORT],
+                [8, true, SdoCode.DATA_LONG],
+            ];
+
+            for (const [size, blockTransfer, code] of cases) {
+                const error = await download(size, blockTransfer);
+                expect(error).to.be.an.instanceof(SdoError);
+                expect(error.code.toString(16)).to.equal(code.toString(16));
+            }
+
+            expect(server.getValue(0x3000)).to.equal(0x1234);
+        });
+
+        it('should use the size of the type if none is given', function () {
+            server.od.addEntry(0x3000, {
+                parameterName: 'Number',
+                dataType: DataType.UNSIGNED16,
+            });
+
+            // Expedited download, size not indicated
+            server.receive({
+                id: 0x60B,
+                data: Buffer.from('2200300034120000', 'hex'),
+            });
+
+            expect(server.getValue(0x3000)).to.equal(0x1234);
+        });
+
+        it('should abort a sub-index of a VAR', async function () {
+            const args = { serverId: server.id, index: 0x2000, subIndex: 1 };
+
+            for (const blockTransfer of [false, true]) {
+                const error = await client.sdo
+                    .upload({ ...args, blockTransfer })
+                    .then(() => null, (e) => e);
+
+                expect(error).to.be.an.instanceof(SdoError);
+                expect(error.code).to.equal(SdoCode.BAD_SUB_INDEX);
+            }
+        });
+
+        it('should end an upload with the last data segment', async function () {
+            // 7 bytes fit in one segment.
+            server.setRaw(0x2000, pattern(7));
+
+            const messages = collect(server, 'message', 30);
+            await client.sdo.upload({ serverId: server.id, index: 0x2000 });
+
+            // Initiate response and one segment
+            expect(await messages).to.have.lengthOf(2);
+        });
+    });
+
+    describe('Block recovery', function () {
+        let a;
+        let b;
+        let drop;
+
+        beforeEach(function () {
+            // A bus that can lose messages
+            a = createDevice({ id: 0x30 });
+            b = createDevice({ id: 0x31 });
+            drop = () => false;
+
+            for (const [from, to] of [[a, b], [b, a]]) {
+                from.addListener('message', (m) => {
+                    if (!drop(m))
+                        setImmediate(() => to.receive(m));
+                });
+            }
+
+            b.od.addSdoServerParameter(a.id, 0x5B1, 0x631);
+            a.od.addSdoClientParameter(b.id, 0x631, 0x5B1);
+            b.od.addEntry(0x2000, {
+                parameterName: 'Domain',
+                objectType: ObjectType.DOMAIN,
+            }).raw = pattern(200);
+
+            a.sdo.setBlockSize(5);
+            b.sdoServer.setBlockSize(5);
+            a.start();
+            b.start();
+        });
+
+        /**
+         * Lose one segment of a block.
+         *
+         * @param {number} id - CAN identifier of the segments.
+         * @param {number} sequence - sequence number to lose.
+         */
+        function dropOnce(id, sequence) {
+            let done = false;
+            drop = (m) => {
+                if (done || m.id !== id || m.data[0] !== sequence)
+                    return false;
+
+                done = true;
+                return true;
+            };
+        }
+
+        it('should send a lost download segment again', async function () {
+            const data = pattern(150);
+
+            dropOnce(0x631, 3);
+            await a.sdo.download({
+                serverId: b.id,
+                index: 0x2000,
+                data,
+                blockTransfer: true,
+                timeout: 200,
+            });
+
+            expect(b.getRaw(0x2000)).to.deep.equal(data);
+        });
+
+        it('should send a lost upload segment again', async function () {
+            dropOnce(0x5B1, 3);
+            const result = await a.sdo.upload({
+                serverId: b.id,
+                index: 0x2000,
+                blockTransfer: true,
+                timeout: 200,
+            });
+
+            expect(result).to.deep.equal(pattern(200));
+        });
+
+        it('should follow a change of the block size', async function () {
+            const data = pattern(300);
+
+            // The server gives a new block size in each response.
+            b.addListener('message', () => {
+                const size = (b.sdoServer.blockSize % 7) + 1;
+                b.sdoServer.setBlockSize(size);
+            });
+
+            await a.sdo.download({
+                serverId: b.id,
+                index: 0x2000,
+                data,
+                blockTransfer: true,
+                timeout: 200,
+            });
+
+            expect(b.getRaw(0x2000)).to.deep.equal(data);
+            await sleep(1);
+        });
+    });
+
     describe('Simultaneous block transfers', function () {
         // Each transfer has its own data, and is long enough for more than
         // one block, so that the blocks of different transfers interleave.
@@ -523,6 +716,52 @@ describe('Sdo', function () {
             await client.sdo.upload({ serverId: server.id, index: 0x2000 });
         });
 
+        it('should accept an upload without a size', async function () {
+            // A server that is not on the bus
+            client.od.addSdoClientParameter(0x20, 0x620, 0x5A0);
+
+            const upload = client.sdo.upload({ serverId: 0x20, index: 0x2000 });
+            const send = (hex) => client.receive({
+                id: 0x5A0,
+                data: Buffer.from(hex, 'hex'),
+            });
+
+            // Segmented upload: initiate, then one segment of 3 bytes
+            send('4000200000000000');
+            send('0901020300000000');
+            expect(await upload).to.deep.equal(Buffer.from([1, 2, 3]));
+
+            // Block upload: initiate, one segment of 3 bytes, then end
+            const block = client.sdo.upload({
+                serverId: 0x20,
+                index: 0x2000,
+                blockTransfer: true,
+            });
+
+            send('c000200000000000');
+            send('8101020300000000');
+            send('d100000000000000');
+            expect(await block).to.deep.equal(Buffer.from([1, 2, 3]));
+        });
+
+        it('should not answer an abort from the server', async function () {
+            const messages = collect(client, 'message', 30);
+            await expect(client.sdo.upload({
+                serverId: server.id,
+                index: 0x4000,
+            })).to.be.rejectedWith(SdoError);
+
+            // Only the upload request
+            expect(await messages).to.have.lengthOf(1);
+        });
+
+        it('should not use an SDO that is not valid', async function () {
+            client.od.addSdoClientParameter(0x20, 0x80000620, 0x5A0);
+
+            await expect(client.sdo.upload({ serverId: 0x20, index: 0x2000 }))
+                .to.be.rejectedWith(ReferenceError);
+        });
+
         it('should reject a transfer that it cannot start', async function () {
             const args = {
                 serverId: server.id,
@@ -555,6 +794,32 @@ describe('Sdo', function () {
 
             client.od.addSdoClientParameter(server.id, 0x60B, 0x58B);
             await client.sdo.upload(args);
+        });
+
+        it('should read only one byte of the block size', async function () {
+            server.setRaw(0x2000, pattern(100));
+
+            // Block upload with a block size of 4 and a protocol switch
+            // threshold of 21.
+            const messages = collect(server, 'message', 30);
+            const send = (hex) => server.receive({
+                id: 0x60B,
+                data: Buffer.from(hex, 'hex'),
+            });
+
+            send('a400200004150000');
+            send('a300000000000000');
+
+            // Initiate response, then a block of 4 segments
+            const sent = await messages;
+            expect(sent).to.have.lengthOf(5);
+            expect(sent[4].data[0]).to.equal(4);
+
+            // A block size of 0 is not valid.
+            const abort = collect(server, 'message', 10);
+            send('a400200000000000');
+            expect((await abort)[0].data.readUInt32LE(4))
+                .to.equal(SdoCode.BAD_BLOCK_SIZE);
         });
 
         it('should limit the block size to [1-127]', function () {
