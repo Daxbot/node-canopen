@@ -204,8 +204,14 @@ class Device extends EventEmitter {
      * @param {number} message.id - CAN message identifier.
      * @param {Buffer} message.data - CAN message data;
      * @param {number} message.len - CAN message length in bytes.
+     * @param {boolean} [message.rtr] - true for a remote frame.
+     * @param {boolean} [message.ext] - true for an extended frame.
      */
     receive(message) {
+        // The modules use only data frames with an 11-bit identifier.
+        if (message.rtr || message.ext)
+            return;
+
         if (message.id === 0x0) {
             // Reserve COB-ID 0x0 for NMT
             this.nmt.receive(message);
