@@ -44,8 +44,8 @@ default value, give the `saveDefault` option to a setter.
 6. Use DataObject.at(subIndex) to get a sub-entry. Bracket notation, for
 example `entry[1]`, still works.
 
-7. ObjectDictionary throws an EdsError if an entry of the source file is not
-valid. The error message starts with the index of the entry.
+7. If an entry of the source file is not valid, ObjectDictionary throws an
+EdsError. The error message starts with the index of the entry.
 
 8. Version 7 removes all functions, accessors and events that version 6
 marked as deprecated. Before you update, run your code on version 6 and
@@ -64,7 +64,13 @@ examples:
   `device.sdo.addServer(0x8B)`         | `device.od.addSdoClientParameter(0x8B)`
   `device.pdo.addTransmit(...)`        | `device.od.addTransmitPdo(...)`
 
-9. Version 7 requires Node.js 14 or later.
+9. Two data types have a new value:
+    - A TIME_DIFFERENCE value is a number of milliseconds, not a Date. If you
+      write a Date to a TIME_DIFFERENCE entry, the entry throws a TypeError.
+    - A UNICODE_STRING value is encoded as UTF-16LE, not UTF-8. CiA 301
+      defines a UNICODE_STRING as an array of UNSIGNED16.
+
+10. Version 7 requires Node.js 14 or later.
 
 ## Porting Guide (Version 5 -> 6)
 

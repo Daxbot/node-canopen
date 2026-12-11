@@ -15,6 +15,7 @@ const typedValues = [
     ['INTEGER32', -0x12345678],
     ['INTEGER40', -0x1234567890],
     ['INTEGER48', -0x1234567890AB],
+    ['INTEGER56', -0x1234567890ABCDn],
     ['INTEGER64', -0x1234567890ABCDEFn],
     ['UNSIGNED8', 0x12],
     ['UNSIGNED16', 0x1234],
@@ -22,6 +23,7 @@ const typedValues = [
     ['UNSIGNED32', 0x12345678],
     ['UNSIGNED40', 0x1234567890],
     ['UNSIGNED48', 0x1234567890AB],
+    ['UNSIGNED56', 0x1234567890ABCDn],
     ['UNSIGNED64', 0x1234567890ABCDEFn],
     ['REAL32', 1.5],
     ['REAL64', Math.PI],
@@ -32,7 +34,7 @@ const typedValues = [
     ['UNICODE_STRING', 'α'],
     ['UNICODE_STRING', 'αβγδεζ', 'long'],
     ['TIME_OF_DAY', date],
-    ['TIME_DIFFERENCE', date],
+    ['TIME_DIFFERENCE', 86401000],
 ];
 
 /**
