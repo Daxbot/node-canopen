@@ -363,6 +363,50 @@ describe('Lss', function () {
         });
     });
 
+    describe('Identification', function () {
+        const timeout = 5;
+
+        beforeEach(function () {
+            connect(master, nodeA, nodeB);
+        });
+
+        it('should identify a node in a range of LSS addresses', async function () {
+            const { vendorId, productCode, revisionNumber } = identityA;
+            const sel = {
+                vendorId,
+                productCode,
+                revisionNumberLow: revisionNumber,
+                revisionNumberHigh: revisionNumber,
+            };
+
+            // The limits of a range are included.
+            expect(await master.lss.identifyRemoteSlave({
+                ...sel,
+                serialNumberLow: identityA.serialNumber,
+                serialNumberHigh: identityA.serialNumber,
+            }, { timeout })).to.equal(true);
+
+            expect(await master.lss.identifyRemoteSlave({
+                ...sel,
+                serialNumberLow: identityB.serialNumber + 1,
+                serialNumberHigh: 0xFFFFFFFF,
+            }, { timeout })).to.equal(false);
+
+            // The service does not change the mode.
+            expect(nodeA.lss.mode).to.equal(LssMode.OPERATION);
+        });
+
+        it('should identify a node that has no node-ID', async function () {
+            nodeA.nodeId = 0x30;
+            expect(await master.lss.identifyNonConfiguredRemoteSlave(
+                { timeout })).to.equal(true);
+
+            nodeB.nodeId = 0x31;
+            expect(await master.lss.identifyNonConfiguredRemoteSlave(
+                { timeout })).to.equal(false);
+        });
+    });
+
     describe('Fastscan', function () {
         const timeout = 5;
 

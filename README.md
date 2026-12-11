@@ -131,6 +131,8 @@ Supported Features:
    - Configure bit timing :x:
    - Store configuration :x:
    - Inquire LSS address and node-ID :heavy_check_mark:
+   - LSS identify remote slave :heavy_check_mark:
+   - LSS identify non-configured remote slave :heavy_check_mark:
    - LSS Fastscan :heavy_check_mark:
 
 [13]: https://daxbot.github.io/node-canopen/Lss.html#fastscan

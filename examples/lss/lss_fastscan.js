@@ -9,13 +9,21 @@ const { Device, LssMode } = require('../../index.js');
  *
  * This example shows how to configure a network that contains multiple LSS
  * slaves with LSS Fastscan. Call it again for each node, until no node is
- * found.
+ * found. It also shows the two LSS identification services.
  *
  * @param {Device} device - Device object.
  * @param {number} nodeId - node-ID to assign.
- * @param {object} [options] - options for Lss#fastscan.
+ * @param {object} [options] - options for Lss#fastscan. The example gives
+ * the time-out of the options to the other services too.
  */
 async function main(device, nodeId = 0x20, options = {}) {
+    // LSS identify non-configured remote slave asks if a node has no
+    // node-ID. It takes one time-out, and a scan takes many.
+    if (!await device.lss.identifyNonConfiguredRemoteSlave(options)) {
+        console.log('All nodes configured!');
+        return;
+    }
+
     // Set exactly 1 node into configuration mode. The LSS master waits
     // the complete time-out for each message of the scan, so a scan of
     // all four parts of the LSS address takes about 130 time-outs. To
@@ -32,6 +40,19 @@ async function main(device, nodeId = 0x20, options = {}) {
     console.log(`  Product code: 0x${result.productCode.toString(16)}`);
     console.log(`  Revision number: 0x${result.revisionNumber.toString(16)}`);
     console.log(`  Serial number: 0x${result.serialNumber.toString(16)}`);
+
+    // LSS identify remote slave asks if a node has an LSS address in a
+    // range. This range is all revisions and all serial-numbers of the
+    // product, so the node that the scan found answers too.
+    const present = await device.lss.identifyRemoteSlave({
+        vendorId: result.vendorId,
+        productCode: result.productCode,
+        revisionNumberLow: 0,
+        revisionNumberHigh: 0xFFFFFFFF,
+        serialNumberLow: 0,
+        serialNumberHigh: 0xFFFFFFFF,
+    }, options);
+    console.log(`Nodes of this product are on the bus: ${present}`);
 
     // Set the new node-ID.
     console.log(`Setting node-ID 0x${nodeId.toString(16)}`);

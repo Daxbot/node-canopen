@@ -31,6 +31,34 @@ function checkLssAddress(identity, address) {
 }
 
 /**
+ * Check the device address against a selection of LSS addresses.
+ *
+ * The standard compares only the major revision-number, and it sets the
+ * minor part of the low limit to 0x0000 and of the high limit to 0xFFFF. A
+ * comparison of the complete number gives the same result.
+ *
+ * @param {object} identity - identity object. A part that is not a number
+ * does not match.
+ * @param {object} sel - the parts of LSS_Address_sel that were received. A
+ * part that is missing does not match.
+ * @returns {boolean} true if the address is in the selection.
+ * @see CiA DSP 305 v1.1.1 "LSS Identify Remote Slaves" (§5.6.1)
+ * @private
+ */
+function checkLssAddressSel(identity, sel) {
+    const { vendorId, productCode, revisionNumber, serialNumber } = identity;
+
+    return vendorId === sel.vendorId
+        && productCode === sel.productCode
+        && Number.isInteger(revisionNumber)
+        && Number.isInteger(serialNumber)
+        && revisionNumber >= sel.revisionNumberLow
+        && revisionNumber <= sel.revisionNumberHigh
+        && serialNumber >= sel.serialNumberLow
+        && serialNumber <= sel.serialNumberHigh;
+}
+
+/**
  * Mask and compare two unsigned integers.
  *
  * @param {number} a - first number.
@@ -50,7 +78,7 @@ function maskCompare(a, b, mask) {
  * CANopen LSS command specifiers.
  *
  * @enum {number}
- * @see CiA305 "LSS Protocol Descriptions" (§3.8.2)
+ * @see CiA DSP 305 v1.1.1 "LSS Protocol Descriptions" (§5.2)
  * @private
  */
 const LssCommand = {
@@ -66,9 +94,22 @@ const LssCommand = {
 
     /** Switch mode selective response. */
     SWITCH_MODE_SELECTIVE: 68,
+    IDENTIFY_REMOTE_SLAVE_VENDOR_ID: 70,
+    IDENTIFY_REMOTE_SLAVE_PRODUCT_CODE: 71,
+    IDENTIFY_REMOTE_SLAVE_REVISION_NUMBER_LOW: 72,
+    IDENTIFY_REMOTE_SLAVE_REVISION_NUMBER_HIGH: 73,
+    IDENTIFY_REMOTE_SLAVE_SERIAL_NUMBER_LOW: 74,
+    IDENTIFY_REMOTE_SLAVE_SERIAL_NUMBER_HIGH: 75,
+    IDENTIFY_NON_CONFIGURED_REMOTE_SLAVE: 76,
 
-    /** LSS identify slave, the response of the Fastscan service. */
+    /**
+     * LSS identify slave, the response of the LSS identify remote slave
+     * service and of the Fastscan service.
+     */
     IDENTIFY_SLAVE: 79,
+
+    /** LSS identify non-configured slave, the response to cs 76. */
+    IDENTIFY_NON_CONFIGURED_SLAVE: 80,
     FASTSCAN: 81,
     INQUIRE_VENDOR_ID: 90,
     INQUIRE_PRODUCT_CODE: 91,
@@ -87,6 +128,34 @@ const LSS_ADDRESS_PARTS = [
 ];
 
 /**
+ * The parts of LSS_Address_sel, in the order of the LSS identify remote
+ * slave protocol (cs 70 to 75).
+ *
+ * @private
+ */
+const LSS_ADDRESS_SEL_PARTS = [
+    'vendorId', 'productCode', 'revisionNumberLow', 'revisionNumberHigh',
+    'serialNumberLow', 'serialNumberHigh',
+];
+
+/**
+ * A selection of LSS addresses: one vendor-id, one product-code, a range
+ * of revision-numbers and a range of serial-numbers. The limits of each
+ * range are included.
+ *
+ * @typedef {object} LssAddressSel
+ * @property {number} vendorId - vendor-id.
+ * @property {number} productCode - product-code.
+ * @property {number} revisionNumberLow - low limit of the revision-number.
+ * @property {number} revisionNumberHigh - high limit of the
+ * revision-number.
+ * @property {number} serialNumberLow - low limit of the serial-number.
+ * @property {number} serialNumberHigh - high limit of the serial-number.
+ * @see CiA DSP 305 v1.1.1 "LSS Identify Remote Slaves" (§4.4.1)
+ * @since 7.0.0
+ */
+
+/**
  * The LSS address that the Fastscan service found. A part that was skipped
  * is undefined.
  *
@@ -101,7 +170,7 @@ const LSS_ADDRESS_PARTS = [
  * CANopen LSS modes.
  *
  * @enum {number}
- * @see CiA305 "Switch Mode Global" (§3.9.1)
+ * @see CiA DSP 305 v1.1.1 "Switch Mode Global" (§5.3.1)
  */
 const LssMode = {
     /** Only the switch mode services are available. */
@@ -172,7 +241,7 @@ class LssError extends Error {
  * The class has the services of an LSS master and the behavior of an LSS
  * slave. Only one device in a network may use the LSS master services.
  *
- * @see CiA305 "Layer Settings Services and Protocol (LSS)"
+ * @see CiA DSP 305 v1.1.1 "Layer Setting Services and Protocol (LSS)"
  * @implements {Protocol}
  */
 class Lss extends Protocol {
@@ -196,6 +265,7 @@ class Lss extends Protocol {
         this.nodeId = null;
         this.select = [];
         this.scanState = 0;
+        this._addressSel = {};
         this.identity = {
             vendorId: null,
             productCode: null,
@@ -392,11 +462,100 @@ class Lss extends Protocol {
     }
 
     /**
+     * Service: LSS identify remote slave.
+     *
+     * Finds out if the network has an LSS slave with an LSS address in
+     * lssAddressSel. The service is available in operation mode and in
+     * configuration mode, and it does not change the mode of an LSS slave.
+     *
+     * A device compares the complete revision-number. To select a range of
+     * major revisions as the standard does, set the low 16 bits of
+     * revisionNumberLow to 0x0000 and the low 16 bits of
+     * revisionNumberHigh to 0xFFFF.
+     *
+     * The service is not confirmed. The LSS master waits for the complete
+     * time-out, because all LSS slaves that match send the same response.
+     *
+     * @param {LssAddressSel} lssAddressSel - LSS addresses to look for.
+     * @param {object} [options] - optional arguments.
+     * @param {number} [options.timeout] - time in ms to wait for LSS
+     * slaves (default {@link Lss#timeout}).
+     * @returns {Promise<boolean>} true if one or more LSS slaves identified
+     * themselves.
+     * @see CiA DSP 305 v1.1.1 "LSS Identify Remote Slaves" (§4.4.1, §5.6.1)
+     * @since 7.0.0
+     */
+    async identifyRemoteSlave(lssAddressSel, options = {}) {
+        if (lssAddressSel === null || typeof lssAddressSel !== 'object')
+            throw new TypeError('lssAddressSel must be an object');
+
+        for (const name of LSS_ADDRESS_SEL_PARTS) {
+            const value = lssAddressSel[name];
+            if (!Number.isInteger(value) || value < 0 || value > 0xFFFFFFFF) {
+                throw new TypeError(
+                    `${name} must be a 32-bit unsigned integer`);
+            }
+        }
+
+        const timeout = this._timeoutOf(options);
+
+        this._lock();
+        try {
+            return await this._identify(timeout, () => {
+                const data = Buffer.alloc(4);
+                for (let i = 0; i < LSS_ADDRESS_SEL_PARTS.length; ++i) {
+                    data.writeUInt32LE(lssAddressSel[LSS_ADDRESS_SEL_PARTS[i]]);
+                    this._sendLssRequest(
+                        LssCommand.IDENTIFY_REMOTE_SLAVE_VENDOR_ID + i, data);
+                }
+            });
+        }
+        finally {
+            this._busy = false;
+        }
+    }
+
+    /**
+     * Service: LSS identify non-configured remote slave.
+     *
+     * Finds out if the network has an LSS slave that has no node-ID. The
+     * service is available in operation mode and in configuration mode, and
+     * it does not change the mode of an LSS slave.
+     *
+     * The service is not confirmed. The LSS master waits for the complete
+     * time-out, because all LSS slaves that have no node-ID send the same
+     * response.
+     *
+     * @param {object} [options] - optional arguments.
+     * @param {number} [options.timeout] - time in ms to wait for LSS
+     * slaves (default {@link Lss#timeout}).
+     * @returns {Promise<boolean>} true if one or more LSS slaves identified
+     * themselves.
+     * @see CiA DSP 305 v1.1.1 "LSS Identify Non-Configured Remote Slaves"
+     * (§4.4.3, §5.6.3)
+     * @since 7.0.0
+     */
+    async identifyNonConfiguredRemoteSlave(options = {}) {
+        const timeout = this._timeoutOf(options);
+
+        this._lock();
+        try {
+            return await this._identify(timeout, () => {
+                this._sendLssRequest(
+                    LssCommand.IDENTIFY_NON_CONFIGURED_REMOTE_SLAVE);
+            });
+        }
+        finally {
+            this._busy = false;
+        }
+    }
+
+    /**
      * Service: switch mode global.
      *
      * @param {LssMode} mode - LSS mode to switch to.
      * @throws {RangeError} if the mode is not an LssMode.
-     * @see CiA305 "Switch Mode Global" (§3.9.1)
+     * @see CiA DSP 305 v1.1.1 "Switch Mode Global" (§5.3.1)
      */
     switchModeGlobal(mode) {
         if (mode !== LssMode.OPERATION && mode !== LssMode.CONFIGURATION)
@@ -419,7 +578,7 @@ class Lss extends Protocol {
      * @returns {Promise<void>} resolves when the LSS slave confirms that it
      * is in configuration mode. The promise is rejected with an LssError
      * if the LSS slave does not answer.
-     * @see CiA305 "Switch Mode Selective" (§3.9.2)
+     * @see CiA DSP 305 v1.1.1 "Switch Mode Selective" (§5.3.2)
      */
     async switchModeSelective(lssAddress, options = {}) {
         if (lssAddress === null || typeof lssAddress !== 'object')
@@ -462,7 +621,7 @@ class Lss extends Protocol {
      * rejected (default {@link Lss#timeout}).
      * @returns {Promise<void>} resolves when the service is finished. The
      * promise is rejected with an LssError if the service fails.
-     * @see CiA305 "Configure Node-ID Protocol" (§3.10.1)
+     * @see CiA DSP 305 v1.1.1 "Configure Node-ID Protocol" (§5.4.1)
      */
     async configureNodeId(nodeId, options = {}) {
         const timeout = this._timeoutOf(options);
@@ -489,7 +648,8 @@ class Lss extends Protocol {
      * rejected (default {@link Lss#timeout}).
      * @returns {Promise<void>} resolves when the service is finished. The
      * promise is rejected with an LssError if the service fails.
-     * @see CiA305 "Configure Bit Timing Parameters Protocol" (§3.10.2)
+     * @see CiA DSP 305 v1.1.1 "Configure Bit Timing Parameters Protocol"
+     * (§5.4.2)
      */
     async configureBitTiming(tableSelector, tableIndex, options = {}) {
         const timeout = this._timeoutOf(options);
@@ -513,7 +673,8 @@ class Lss extends Protocol {
      * Service: activate bit timing parameters.
      *
      * @param {number} switchDelay - switch delay in ms.
-     * @see CiA305 "Activate Bit Timing Parameters Protocol" (§3.10.3)
+     * @see CiA DSP 305 v1.1.1 "Activate Bit Timing Parameters Protocol"
+     * (§5.4.3)
      */
     activateBitTiming(switchDelay) {
         if (!Number.isInteger(switchDelay)
@@ -533,7 +694,7 @@ class Lss extends Protocol {
      * rejected (default {@link Lss#timeout}).
      * @returns {Promise<void>} resolves when the service is finished. The
      * promise is rejected with an LssError if the service fails.
-     * @see CiA305 "Store Configuration Protocol" (§3.10.4)
+     * @see CiA DSP 305 v1.1.1 "Store Configuration Protocol" (§5.4.4)
      */
     async storeConfiguration(options = {}) {
         const timeout = this._timeoutOf(options);
@@ -558,7 +719,7 @@ class Lss extends Protocol {
      * @param {number} [options.timeout] - time in ms to wait for each
      * response (default {@link Lss#timeout}).
      * @returns {Promise<Identity>} the LSS address.
-     * @see CiA305 "Inquire LSS Address"
+     * @see CiA DSP 305 v1.1.1 "Inquire LSS Address" (§4.3.1)
      * @since 7.0.0
      */
     async inquireLssAddress(options = {}) {
@@ -577,7 +738,8 @@ class Lss extends Protocol {
      * @param {number} [options.timeout] - time in ms until the promise is
      * rejected (default {@link Lss#timeout}).
      * @returns {Promise<number>} - LSS slave vendor-id.
-     * @see CiA305 "Inquire Identity Vendor-ID Protocol" (§3.11.1.1)
+     * @see CiA DSP 305 v1.1.1 "Inquire Identity Vendor-ID Protocol"
+     * (§5.5.1.1)
      */
     async inquireVendorId(options = {}) {
         const result = await this._inquire(
@@ -593,7 +755,8 @@ class Lss extends Protocol {
      * @param {number} [options.timeout] - time in ms until the promise is
      * rejected (default {@link Lss#timeout}).
      * @returns {Promise<number>} - LSS slave product-code.
-     * @see CiA305 "Inquire Identity Product-Code Protocol" (§3.11.1.2)
+     * @see CiA DSP 305 v1.1.1 "Inquire Identity Product-Code Protocol"
+     * (§5.5.1.2)
      */
     async inquireProductCode(options = {}) {
         const result = await this._inquire(
@@ -609,7 +772,8 @@ class Lss extends Protocol {
      * @param {number} [options.timeout] - time in ms until the promise is
      * rejected (default {@link Lss#timeout}).
      * @returns {Promise<number>} - LSS slave revision-number.
-     * @see CiA305 "Inquire Identity Revision-Number Protocol" (§3.11.1.3)
+     * @see CiA DSP 305 v1.1.1 "Inquire Identity Revision-Number Protocol"
+     * (§5.5.1.3)
      */
     async inquireRevisionNumber(options = {}) {
         const result = await this._inquire(
@@ -625,7 +789,8 @@ class Lss extends Protocol {
      * @param {number} [options.timeout] - time in ms until the promise is
      * rejected (default {@link Lss#timeout}).
      * @returns {Promise<number>} - LSS slave serial-number.
-     * @see CiA305 "Inquire Identity Serial-Number Protocol" (§3.11.1.4)
+     * @see CiA DSP 305 v1.1.1 "Inquire Identity Serial-Number Protocol"
+     * (§5.5.1.4)
      */
     async inquireSerialNumber(options = {}) {
         const result = await this._inquire(
@@ -642,7 +807,7 @@ class Lss extends Protocol {
      * rejected (default {@link Lss#timeout}).
      * @returns {Promise<number>} - LSS slave node-ID. The value 255
      * means that the node has no node-ID.
-     * @see CiA305 "Inquire Node-ID Protocol" (§3.11.2)
+     * @see CiA DSP 305 v1.1.1 "Inquire Node-ID Protocol" (§5.5.2)
      * @since 7.0.0
      */
     async inquireNodeId(options = {}) {
@@ -771,9 +936,9 @@ class Lss extends Protocol {
     /**
      * Send one Fastscan message and wait for the complete time-out.
      *
-     * All LSS slaves that match send the same response. A response that
-     * arrives after the next message is sent is counted for that message,
-     * so the LSS master does not continue at the first response.
+     * A response that arrives after the next message is sent is counted
+     * for that message, so the LSS master does not continue at the first
+     * response.
      *
      * @param {number} idNumber - value to compare.
      * @param {number} bitCheck - lowest bit to compare, or 0x80 to start.
@@ -784,16 +949,34 @@ class Lss extends Protocol {
      * @private
      */
     _fastscanCycle(idNumber, bitCheck, lssSub, lssNext, timeout) {
-        return new Promise((resolve, reject) => {
-            const data = Buffer.alloc(7);
-            data.writeUInt32LE(idNumber);
-            data[4] = bitCheck;
-            data[5] = lssSub;
-            data[6] = lssNext;
+        const data = Buffer.alloc(7);
+        data.writeUInt32LE(idNumber);
+        data[4] = bitCheck;
+        data[5] = lssSub;
+        data[6] = lssNext;
 
+        return this._identify(
+            timeout, () => this._sendLssRequest(LssCommand.FASTSCAN, data));
+    }
+
+    /**
+     * Send the request of an identification service and wait for the
+     * complete time-out.
+     *
+     * The identification services are not confirmed, and more than one LSS
+     * slave can send the same response. So the LSS master does not continue
+     * at the first response.
+     *
+     * @param {number} timeout - time in ms to wait.
+     * @param {function(): void} send - function that sends the request.
+     * @returns {Promise<boolean>} true if an LSS slave identified itself.
+     * @private
+     */
+    _identify(timeout, send) {
+        return new Promise((resolve, reject) => {
             this._identified = false;
             try {
-                this._sendLssRequest(LssCommand.FASTSCAN, data);
+                send();
             }
             catch (e) {
                 reject(e);
@@ -847,6 +1030,9 @@ class Lss extends Protocol {
      * @fires Lss#changeMode
      * @fires Lss#changeNodeId
      * @fires Protocol#warning
+     * @see CiA DSP 305 v1.1.1 "LSS Identify Slave Protocol" (§5.6.2)
+     * @see CiA DSP 305 v1.1.1 "LSS Identify Non-Configured Slave Protocol"
+     * (§5.6.4)
      * @override
      */
     receive({ id, data }) {
@@ -862,7 +1048,8 @@ class Lss extends Protocol {
 
         if (id === 0x7e4) {
             const cs = data[0];
-            if (cs === LssCommand.IDENTIFY_SLAVE) {
+            if (cs === LssCommand.IDENTIFY_SLAVE
+                || cs === LssCommand.IDENTIFY_NON_CONFIGURED_SLAVE) {
                 this._identified = true;
                 return;
             }
@@ -937,6 +1124,32 @@ class Lss extends Protocol {
 
                         this._sendLssResponse(LssCommand.IDENTIFY_SLAVE);
                     }
+                }
+                return;
+            }
+
+            // The identification services are available in operation mode
+            // and in configuration mode.
+            const first = LssCommand.IDENTIFY_REMOTE_SLAVE_VENDOR_ID;
+            const last = LssCommand.IDENTIFY_REMOTE_SLAVE_SERIAL_NUMBER_HIGH;
+            if (cs >= first && cs <= last) {
+                const part = LSS_ADDRESS_SEL_PARTS[cs - first];
+                this._addressSel[part] = data.readUInt32LE(1);
+
+                // The last message of the six starts the comparison.
+                if (cs === last) {
+                    const sel = this._addressSel;
+                    this._addressSel = {};
+                    if (checkLssAddressSel(this.identity, sel))
+                        this._sendLssResponse(LssCommand.IDENTIFY_SLAVE);
+                }
+                return;
+            }
+
+            if (cs === LssCommand.IDENTIFY_NON_CONFIGURED_REMOTE_SLAVE) {
+                if (!this.nodeId) {
+                    this._sendLssResponse(
+                        LssCommand.IDENTIFY_NON_CONFIGURED_SLAVE);
                 }
                 return;
             }
