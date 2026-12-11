@@ -48,6 +48,18 @@ describe('Device', function () {
             }
         });
 
+        it('should give its id to the $NODEID default values', function () {
+            const od = new ObjectDictionary();
+            od.addEntry(0x1014, {
+                parameterName: 'COB-ID EMCY',
+                dataType: DataType.UNSIGNED32,
+                defaultValue: '$NODEID+0x80',
+            });
+
+            const device = createDevice({ od, id: 0x0A });
+            expect(device.od.getEmcyCobId()).to.equal(0x8A);
+        });
+
         it('should start LSS if the device info supports it', function () {
             let od = new ObjectDictionary(new Eds({ lssSupported: false }));
             expect(new Device({ id: 0xA, od }).lss.started).to.equal(false);
