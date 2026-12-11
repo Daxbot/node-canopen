@@ -1,7 +1,7 @@
 const { Eds } = require('canopen-eds');
 const {
-    Device, DataType, EdsError, EmcyCode, EmcyType, NmtCommand, NmtState,
-    ObjectDictionary, ObjectType, SdoCode,
+    AccessType, Device, DataType, EdsError, EmcyCode, EmcyType, NmtCommand,
+    NmtState, ObjectDictionary, ObjectType, SdoCode, SdoError,
 } = require('../index');
 const {
     expect, connect, createBus, createDevice, stopAll, waitFor, settle,
@@ -818,6 +818,113 @@ describe('Device', function () {
             const pdo = await received;
             expect(pdo.cobId).to.equal(0x18C);
             expect(pdo.dataObjects[0].value).to.equal(3);
+        });
+    });
+
+    describe('configureRemoteNode', function () {
+        let local;
+        let remote;
+
+        beforeEach(function () {
+            [local, remote] = createBus(0xB, 0xA);
+
+            local.od.addSdoClientParameter(remote.nodeId, 0x60A, 0x58A);
+            remote.od.addSdoServerParameter(local.nodeId, 0x58A, 0x60A);
+            remote.od.setHeartbeatProducerTime(0);
+
+            const obj2000 = remote.od.addEntry(0x2000, {
+                parameterName: 'First',
+                dataType: DataType.UNSIGNED8,
+                accessType: AccessType.READ_WRITE,
+            });
+
+            remote.od.addEntry(0x2001, {
+                parameterName: 'Second',
+                dataType: DataType.UNSIGNED8,
+                accessType: AccessType.READ_WRITE,
+            });
+
+            // The default values go to the file.
+            remote.od.addTransmitPdo(
+                { cobId: 0x18A, dataObjects: [obj2000] },
+                { saveDefault: true });
+
+            local.start();
+            remote.start();
+        });
+
+        /**
+         * Make the object dictionary of a DCF file for the remote node.
+         *
+         * @param {Array<Array>} values - the ParameterValue of each
+         * object, as [index, sub-index or null, text].
+         * @returns {ObjectDictionary} the object dictionary.
+         */
+        function dcf(values) {
+            const model = remote.od.toModel();
+            for (const [index, subIndex, text] of values) {
+                const entry = (subIndex === null)
+                    ? model.objects[index]
+                    : model.objects[index].subObjects[subIndex];
+
+                entry.parameterValue = text;
+            }
+
+            return new ObjectDictionary(model);
+        }
+
+        /**
+         * Configure the remote node with a long SDO time-out.
+         *
+         * @param {ObjectDictionary} od - object dictionary of the DCF file.
+         * @returns {Promise} resolves when the configuration ends.
+         */
+        function configure(od) {
+            return local.configureRemoteNode(
+                { nodeId: remote.nodeId, od, timeout: 1000 });
+        }
+
+        it('should download each ParameterValue', async function () {
+            const od = dcf([[0x1017, null, '500'], [0x2000, null, '7']]);
+
+            // The file has only a default value for this object.
+            remote.setValue(0x2001, 0, 3);
+
+            await configure(od);
+            expect(remote.getValue(0x1017)).to.equal(500);
+            expect(remote.getValue(0x2000)).to.equal(7);
+            expect(remote.getValue(0x2001)).to.equal(3);
+        });
+
+        it('should change a PDO mapping while the PDO is not valid', async function () {
+            const od = dcf([[0x1A00, 1, '0x20010008']]);
+            const sent = record(local, 'message');
+
+            await configure(od);
+
+            // The SDO download requests, as [index, sub-index, value].
+            const requests = sent
+                .filter((m) => m.id === 0x60A && (m.data[0] >> 5) === 1)
+                .map((m) => [m.data.readUInt16LE(1), m.data[3],
+                    m.data.readUInt32LE(4)]);
+
+            // The first request deletes the PDO, and the last request
+            // creates it again.
+            expect(requests[0]).to.deep.equal([0x1800, 1, 0x8000018A]);
+            expect(requests.at(-1)).to.deep.equal([0x1800, 1, 0x18A]);
+
+            const [pdo] = remote.od.getTransmitPdos();
+            expect(pdo.dataObjects.map((obj) => obj.index))
+                .to.deep.equal([0x2001]);
+        });
+
+        it('should stop at a download that the remote node aborts', async function () {
+            const od = dcf([[0x2001, null, '9']]);
+            remote.od.getEntry(0x2001).accessType = AccessType.READ_ONLY;
+
+            const error = await configure(od).then(() => null, (e) => e);
+            expect(error).to.be.an.instanceof(SdoError);
+            expect(error.code).to.equal(SdoCode.READ_ONLY);
         });
     });
 });

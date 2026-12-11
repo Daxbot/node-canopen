@@ -75,6 +75,8 @@ of ObjectDictionary.toModel() to serializeEds() from
 from [canopen-xdd](https://www.npmjs.com/package/canopen-xdd). A device
 configuration file (DCF) loads in the same way: each object starts with its
 ParameterValue, and the node-ID comes from the DeviceComissioning section.
+To write each ParameterValue of a DCF file to a remote node with SDO, call
+Device.configureRemoteNode().
 
 To create or edit an EDS file, you can use the online editor here:
 [node-canopen-editor](https://daxbot.github.io/node-canopen-editor/)

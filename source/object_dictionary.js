@@ -937,6 +937,23 @@ class DataObject extends EventEmitter {
     }
 
     /**
+     * The ParameterValue of a DCF file, which is the configured value of
+     * the object, or undefined if the object has none. As for the default
+     * value, the scale factor is not applied.
+     *
+     * @type {DataValue | undefined}
+     * @see CiA306 "Parameter value in standard description" (§5.3.1)
+     * @since 7.0.0
+     */
+    get parameterValue() {
+        if (this._parameterValue === undefined
+            || this._parameterValue === null)
+            return undefined;
+
+        return resolveDefault(this._parameterValue, this._nodeId);
+    }
+
+    /**
      * The ObjectDictionary index.
      *
      * @type {number}

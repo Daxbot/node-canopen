@@ -9,17 +9,22 @@ const { Device, DataType, NmtCommand, ObjectDictionary }
 /**
  * Remote node example.
  *
- * This example shows how to talk to another node from its EDS file.
+ * This example shows how to talk to another node from its DCF file. The
+ * file sensor.dcf is the EDS file of the sensor, plus the node-ID and the
+ * values (ParameterValue) that this application gives to the sensor.
+ *
  * Device.mapRemoteNode() reads the object dictionary of the other node and
  * adds the matching entries to this device: an EMCY consumer, a heartbeat
- * consumer, an SDO client parameter and an RPDO for each TPDO. The example
- * ends when the heartbeat of the other node stops.
+ * consumer, an SDO client parameter and an RPDO for each TPDO.
+ * Device.configureRemoteNode() writes each ParameterValue of the file to
+ * the other node with SDO. The example ends when the heartbeat of the
+ * other node stops.
  *
  * @param {Device} device - Device object.
  * @param {number} nodeId - node-ID of the other node.
  */
 async function main(device, nodeId) {
-    const od = ObjectDictionary.fromFile(path.join(__dirname, 'sensor.eds'));
+    const od = ObjectDictionary.fromFile(path.join(__dirname, 'sensor.dcf'));
     device.mapRemoteNode({ nodeId, od });
 
     // The RPDO writes to copies of the mapped objects. mapRemoteNode() adds
@@ -33,12 +38,16 @@ async function main(device, nodeId) {
         console.log('Emergency:', em.toString());
     });
 
-    // Read the device name with SDO when the other node starts.
+    // When the other node starts, write the configuration of the DCF file
+    // to it. Then read the device name with SDO.
     device.nmt.addListener('bootUp', async (event) => {
         if (event.nodeId !== nodeId)
             return;
 
         try {
+            await device.configureRemoteNode({ nodeId, od });
+            console.log('Configured the node');
+
             const name = await device.sdoClient.upload({
                 nodeId,
                 index: 0x1008,
@@ -48,7 +57,7 @@ async function main(device, nodeId) {
             console.log('Device name:', name);
         }
         catch (e) {
-            console.log('SDO upload failed:', e.message);
+            console.log('SDO transfer failed:', e.message);
         }
     });
 
