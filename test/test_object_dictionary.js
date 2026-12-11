@@ -276,15 +276,18 @@ describe('ObjectDictionary', function () {
             od.addEntry(0x2002, { ...var8, parameterName: 'Shared' });
 
             expect(od.getEntry(0x2000)).to.equal(obj);
-            expect(od.getEntry('Unique')).to.equal(obj);
             expect(od.getEntry(0x3000)).to.equal(undefined);
-            expect(od.getEntry('Missing')).to.equal(undefined);
 
-            // A name that is not unique cannot select one entry.
+            // A name can select more than one entry.
+            expect(od.findEntry('Unique')).to.deep.equal([obj]);
             expect(od.findEntry('Shared').map((entry) => entry.index))
                 .to.deep.equal([0x2001, 0x2002]);
             expect(od.findEntry('Missing')).to.deep.equal([]);
-            expect(() => od.getEntry('Shared')).to.throw(EdsError);
+
+            // getEntry() does not search by name, so that '1000' is not
+            // taken for an index.
+            expect(() => od.getEntry('Unique')).to.throw(TypeError);
+            expect(() => od.getEntry('2000')).to.throw(TypeError);
         });
 
         it('should remove an entry', function () {
@@ -297,7 +300,8 @@ describe('ObjectDictionary', function () {
             expect(od.getEntry(0x2000)).to.equal(undefined);
 
             // The other entry with the same name stays.
-            expect(od.getEntry('Shared').index).to.equal(0x2001);
+            expect(od.findEntry('Shared').map((entry) => entry.index))
+                .to.deep.equal([0x2001]);
 
             expect(() => od.removeEntry(0x2000)).to.throw(EdsError);
         });
@@ -321,8 +325,15 @@ describe('ObjectDictionary', function () {
 
             expect([...od]).to.include(obj);
             expect([...od]).to.deep.equal([...od.values()]);
-            expect([...od.keys()]).to.include('2000').and.to.include('1018');
-            expect([...od.entries()]).to.deep.include(['2000', obj]);
+            expect([...od.keys()]).to.include(0x2000).and.to.include(0x1018);
+            expect([...od.entries()]).to.deep.include([0x2000, obj]);
+
+            // The order is the order of the index.
+            od.addEntry(0x1FFF, var8);
+            const keys = [...od.keys()];
+            expect(keys).to.deep.equal(keys.slice().sort((a, b) => a - b));
+            expect([...od.values()].map((entry) => entry.index))
+                .to.deep.equal(keys);
         });
     });
 
@@ -385,11 +396,10 @@ describe('ObjectDictionary', function () {
             expect(sub.subIndex).to.equal(1);
 
             expect(od.getSubEntry(0x2000, 1)).to.equal(sub);
-            expect(od.getSubEntry('Test entry', 1)).to.equal(sub);
             expect(entry.at(1)).to.equal(sub);
             expect(entry[1]).to.equal(sub);
 
-            expect(od.getSubEntry(0x2000, 2)).to.equal(null);
+            expect(od.getSubEntry(0x2000, 2)).to.equal(undefined);
         });
 
         it('should not remove sub-entry 0', function () {
@@ -401,9 +411,11 @@ describe('ObjectDictionary', function () {
             od.addEntry(0x2001, sub8);
 
             expect(() => od.addSubEntry(0x2001, 1, sub8)).to.throw(EdsError);
-            expect(() => od.getSubEntry(0x2001, 1)).to.throw(EdsError);
             expect(() => od.addSubEntry(0x3000, 1, sub8)).to.throw(EdsError);
-            expect(() => od.getSubEntry(0x3000, 1)).to.throw(EdsError);
+
+            // A get of something that does not exist gives undefined.
+            expect(od.getSubEntry(0x2001, 1)).to.equal(undefined);
+            expect(od.getSubEntry(0x3000, 1)).to.equal(undefined);
         });
 
         it('should give the values of the sub-entries', function () {
@@ -561,7 +573,7 @@ describe('ObjectDictionary', function () {
             od.reset({ communication: true });
 
             expect(od.getHeartbeatConsumers()).to.deep.equal(
-                [{ deviceId: 0xA, heartbeatTime: 100 }]);
+                [{ nodeId: 0xA, heartbeatTime: 100 }]);
             expect(od.getTransmitPdos()[0]).to.include({
                 cobId: 0x18A,
                 inhibitTime: 10,
@@ -584,8 +596,8 @@ describe('ObjectDictionary', function () {
             expect(noDefault.value).to.equal(5);
             expect(od.getHeartbeatProducerTime()).to.equal(500);
             expect(od.getEmcyConsumers()).to.deep.equal([0x8A]);
-            expect(od.getSdoClientParameters()).to.deep.equal(
-                [{ deviceId: 0xA, cobIdTx: 0x60A, cobIdRx: 0x58A }]);
+            expect(od.getSdoClientParameters()[0]).to.include(
+                { nodeId: 0xA, cobIdTx: 0x60A, cobIdRx: 0x58A });
         });
     });
 
@@ -688,7 +700,7 @@ describe('ObjectDictionary', function () {
 
         it('should keep the COB-ID and the flags of SYNC apart (0x1005)', function () {
             const od = new ObjectDictionary();
-            expect(od.getSyncCobId()).to.equal(null);
+            expect(od.getSyncCobId()).to.equal(undefined);
             expect(od.getSyncGenerationEnable()).to.equal(false);
 
             od.setSyncCobId(0x80);
@@ -706,7 +718,7 @@ describe('ObjectDictionary', function () {
 
         it('should keep the COB-ID and the flags of TIME apart (0x1012)', function () {
             const od = new ObjectDictionary();
-            expect(od.getTimeCobId()).to.equal(null);
+            expect(od.getTimeCobId()).to.equal(undefined);
             expect(od.getTimeProducerEnable()).to.equal(false);
             expect(od.getTimeConsumerEnable()).to.equal(false);
 
@@ -728,7 +740,7 @@ describe('ObjectDictionary', function () {
 
         it('should keep the COB-ID and the flags of EMCY apart (0x1014)', function () {
             const od = new ObjectDictionary();
-            expect(od.getEmcyCobId()).to.equal(null);
+            expect(od.getEmcyCobId()).to.equal(undefined);
             expect(od.getEmcyValid()).to.equal(false);
 
             od.setEmcyCobId(0x8A);
@@ -751,8 +763,8 @@ describe('ObjectDictionary', function () {
             od.addHeartbeatConsumer(0xB, 100);
             od.addHeartbeatConsumer(0xC, 200);
             expect(od.getHeartbeatConsumers()).to.deep.equal([
-                { deviceId: 0xB, heartbeatTime: 100 },
-                { deviceId: 0xC, heartbeatTime: 200 },
+                { nodeId: 0xB, heartbeatTime: 100 },
+                { nodeId: 0xC, heartbeatTime: 200 },
             ]);
 
             expect(() => od.addHeartbeatConsumer(0xB, 100)).to.throw(EdsError);
@@ -764,7 +776,7 @@ describe('ObjectDictionary', function () {
 
             od.removeHeartbeatConsumer(0xB);
             expect(od.getHeartbeatConsumers()).to.deep.equal([
-                { deviceId: 0xC, heartbeatTime: 200 },
+                { nodeId: 0xC, heartbeatTime: 200 },
             ]);
         });
 
@@ -827,38 +839,59 @@ describe('ObjectDictionary', function () {
 
     describe('SDO parameters', function () {
         const roles = [
-            ['Server', 'newSdoClient', 'removeSdoClient', 0x1200],
-            ['Client', 'newSdoServer', 'removeSdoServer', 0x1280],
+            ['Server', 0x1200],
+            ['Client', 0x1280],
         ];
 
-        for (const [role, addEvent, removeEvent, index] of roles) {
+        for (const [role, index] of roles) {
             it(`should manage the SDO ${role} parameters`, function () {
                 const od = new ObjectDictionary();
                 const add = `addSdo${role}Parameter`;
                 const get = `getSdo${role}Parameters`;
                 const remove = `removeSdo${role}Parameter`;
 
+                // The events have the names of the parameter objects.
+                const addEvent = `newSdo${role}Parameter`;
+                const removeEvent = remove;
+
                 const events = [];
-                od.on(addEvent, (args) => events.push(['add', args.deviceId]));
-                od.on(removeEvent, (args) => events.push(['remove', args.deviceId]));
+                od.on(addEvent, (args) => events.push(['add', args.nodeId]));
+                od.on(removeEvent, (args) => events.push(['remove', args.nodeId]));
 
                 expect(od[get]()).to.deep.equal([]);
 
                 od[add](0xA, 0x123, 0x456);
                 od[add](0xB, 0x321, 0x654);
 
+                // The SDO number is the position of the parameter object.
                 expect(od[get]()).to.deep.equal([
-                    { deviceId: 0xA, cobIdTx: 0x123, cobIdRx: 0x456 },
-                    { deviceId: 0xB, cobIdTx: 0x321, cobIdRx: 0x654 },
+                    {
+                        index,
+                        sdoNumber: 1,
+                        nodeId: 0xA,
+                        cobIdTx: 0x123,
+                        cobIdRx: 0x456,
+                    },
+                    {
+                        index: index + 1,
+                        sdoNumber: 2,
+                        nodeId: 0xB,
+                        cobIdTx: 0x321,
+                        cobIdRx: 0x654,
+                    },
                 ]);
 
                 expect(od.getEntry(index)).to.exist;
                 expect(od.getEntry(index + 1)).to.exist;
 
                 od[remove](0xA);
-                expect(od[get]()).to.deep.equal([
-                    { deviceId: 0xB, cobIdTx: 0x321, cobIdRx: 0x654 },
-                ]);
+                expect(od[get]()).to.deep.equal([{
+                    index: index + 1,
+                    sdoNumber: 2,
+                    nodeId: 0xB,
+                    cobIdTx: 0x321,
+                    cobIdRx: 0x654,
+                }]);
 
                 expect(events).to.deep.equal(
                     [['add', 0xA], ['add', 0xB], ['remove', 0xA]]);
@@ -940,7 +973,7 @@ describe('ObjectDictionary', function () {
                     .to.throw(EdsError);
 
                 expect(od[remove](0x18A).cobId).to.equal(0x18A);
-                expect(od[remove](0x18A)).to.equal(null);
+                expect(od[remove](0x18A)).to.equal(undefined);
                 expect(od[get]().map((pdo) => pdo.cobId))
                     .to.deep.equal([0x18B]);
                 expect(od[count]).to.equal(1);
@@ -949,7 +982,7 @@ describe('ObjectDictionary', function () {
                 const [listed] = od[get]();
                 expect(listed.index).to.equal(index + 1);
                 expect(od[remove](listed).cobId).to.equal(0x18B);
-                expect(od[remove](listed)).to.equal(null);
+                expect(od[remove](listed)).to.equal(undefined);
                 expect(od[get]()).to.be.empty;
 
                 expect(events).to.deep.equal([
@@ -983,23 +1016,26 @@ describe('ObjectDictionary', function () {
                     .to.deep.equal([0x18B]);
 
                 expect(od[remove](0x18B).cobId).to.equal(0x18B);
-                expect(od[remove](0x18C)).to.equal(null);
+                expect(od[remove](0x18C)).to.equal(undefined);
 
                 // Only the index can find a PDO that is not valid.
-                expect(od[remove](0x18A)).to.equal(null);
-                expect(od[remove](0x8000018A)).to.equal(null);
-                expect(od[remove]({ index: index + 0x1000 })).to.equal(null);
-                expect(od[remove]({ index })).to.deep.equal({ index });
+                expect(od[remove](0x18A)).to.equal(undefined);
+                expect(od[remove](0x8000018A)).to.equal(undefined);
+                expect(od[remove]({ index: index + 0x1000 }))
+                    .to.equal(undefined);
+                expect(od[remove]({ index }))
+                    .to.deep.equal({ index, pdoNumber: 1 });
                 expect(od.getEntry(index)).to.equal(undefined);
                 expect(od.getEntry(index + 0x200)).to.equal(undefined);
-                expect(od[remove]({ index })).to.equal(null);
+                expect(od[remove]({ index })).to.equal(undefined);
 
                 // The index also removes a PDO with no mapping parameter.
                 od.addEntry(index, {
                     parameterName: 'Broken PDO',
                     objectType: ObjectType.RECORD,
                 });
-                expect(od[remove]({ index })).to.deep.equal({ index });
+                expect(od[remove]({ index }))
+                    .to.deep.equal({ index, pdoNumber: 1 });
                 expect(od.getEntry(index)).to.equal(undefined);
 
                 // A PDO that is not valid was never announced, so its
@@ -1017,7 +1053,7 @@ describe('ObjectDictionary', function () {
 
             // Sub-index 5 is the event timer.
             expect(od.getSubEntry(0x1400, 5)).to.exist;
-            expect(od.getSubEntry(0x1400, 6)).to.equal(null);
+            expect(od.getSubEntry(0x1400, 6)).to.equal(undefined);
             expect(od.getSubEntry(0x1800, 6)).to.exist;
         });
 

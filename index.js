@@ -8,6 +8,7 @@ const {
     EmcyMessage,
     LssError,
     LssMode,
+    NmtCommand,
     NmtState,
     SdoCode,
     SdoError
@@ -35,6 +36,7 @@ module.exports = exports = {
     DataType,
     LssError,
     LssMode,
+    NmtCommand,
     NmtState,
     ObjectType,
     calculateCrc,

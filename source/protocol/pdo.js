@@ -7,6 +7,7 @@
 const Protocol = require('./protocol');
 const { EmcyCode } = require('./emcy');
 const { EdsError } = require('canopen-eds');
+const { codedError } = require('../errors');
 const { DataObject, ObjectDictionary } = require('../object_dictionary');
 
 /**
@@ -64,14 +65,56 @@ class Pdo extends Protocol {
     /**
      * Service: PDO write
      *
-     * @param {number} cobId - mapped TPDO to send.
+     * Send the data of the mapped objects of a TPDO.
+     *
+     * @param {number | object} pdoNumber - TPDO number [1-512], which is
+     * the position of the TPDO communication parameter (0x1800 is number
+     * 1). To select the TPDO by its COB-ID, give { cobId }.
+     * @param {number} [pdoNumber.cobId] - COB-ID of the TPDO.
      * @fires Protocol#message
+     * @see CiA301 "Service PDO write" (§7.2.2.4.2)
      */
-    write(cobId) {
-        const pdo = this.transmitMap[cobId];
-        if (!pdo)
-            throw new EdsError(`TPDO 0x${cobId.toString(16)} not mapped.`);
+    write(pdoNumber) {
+        let pdo;
+        let tag;
+        if (pdoNumber !== null && typeof pdoNumber === 'object') {
+            if (!Number.isInteger(pdoNumber.cobId))
+                throw new TypeError('cobId must be an integer');
 
+            tag = `with COB-ID 0x${pdoNumber.cobId.toString(16)}`;
+            pdo = this.transmitMap[pdoNumber.cobId];
+        }
+        else {
+            if (!Number.isInteger(pdoNumber)
+                || pdoNumber < 1 || pdoNumber > 512) {
+                throw new TypeError(
+                    'pdoNumber must be an integer in [1-512] '
+                    + '(use { cobId } to select a TPDO by its COB-ID)');
+            }
+
+            tag = `number ${pdoNumber}`;
+            pdo = Object.values(this.transmitMap)
+                .find((p) => p.pdoNumber === pdoNumber);
+        }
+
+        if (!pdo) {
+            throw codedError('ERR_PDO_NOT_MAPPED',
+                `TPDO ${tag} is not mapped, or the PDO module is not started `
+                + '(call write({ cobId }) to select a TPDO by its COB-ID)');
+        }
+
+        this._writePdo(pdo);
+    }
+
+    /**
+     * Send a TPDO.
+     *
+     * @param {object} pdo - PDO data.
+     * @fires Protocol#message
+     * @private
+     */
+    _writePdo(pdo) {
+        const cobId = pdo.cobId;
         const data = Buffer.alloc(pdo.dataSize);
         for (const { object, offset, size } of pdo.mapping) {
             // A mapping without an object is a gap.
@@ -93,8 +136,8 @@ class Pdo extends Protocol {
             if(obj1005)
                 this._addEntry(obj1005);
 
-            this.addEdsCallback('newEntry', (obj) => this._addEntry(obj));
-            this.addEdsCallback('removeEntry', (obj) => this._removeEntry(obj));
+            this.addOdCallback('newEntry', (obj) => this._addEntry(obj));
+            this.addOdCallback('removeEntry', (obj) => this._removeEntry(obj));
 
             this.receiveMap = {};
             this.transmitMap = {};
@@ -114,10 +157,10 @@ class Pdo extends Protocol {
             }
 
             const refresh = (pdo) => this._refreshPdo(pdo.index);
-            this.addEdsCallback('newRpdo', refresh);
-            this.addEdsCallback('removeRpdo', refresh);
-            this.addEdsCallback('newTpdo', refresh);
-            this.addEdsCallback('removeTpdo', refresh);
+            this.addOdCallback('newRpdo', refresh);
+            this.addOdCallback('removeRpdo', refresh);
+            this.addOdCallback('newTpdo', refresh);
+            this.addOdCallback('removeTpdo', refresh);
 
             super.start();
         }
@@ -130,17 +173,17 @@ class Pdo extends Protocol {
      */
     stop() {
         if(this.started) {
-            this.removeEdsCallback('newEntry');
-            this.removeEdsCallback('removeEntry');
+            this.removeOdCallback('newEntry');
+            this.removeOdCallback('removeEntry');
 
             const obj1005 = this.od.getEntry(0x1005);
             if(obj1005)
                 this._removeEntry(obj1005);
 
-            this.removeEdsCallback('newRpdo');
-            this.removeEdsCallback('removeRpdo');
-            this.removeEdsCallback('newTpdo');
-            this.removeEdsCallback('removeTpdo');
+            this.removeOdCallback('newRpdo');
+            this.removeOdCallback('removeRpdo');
+            this.removeOdCallback('newTpdo');
+            this.removeOdCallback('removeTpdo');
 
             for (const entry of this.od.values()) {
                 if (isCommIndex(entry.index))
@@ -185,12 +228,12 @@ class Pdo extends Protocol {
                     // Acyclic - send only if data changed
                     if (this.updateFlags[pdo.cobId]) {
                         this.updateFlags[pdo.cobId] = false;
-                        this.write(pdo.cobId);
+                        this._writePdo(pdo);
                     }
                 }
                 else if (++pdo.counter >= pdo.transmissionType) {
                     // Cyclic - send every 'n' sync objects
-                    this.write(pdo.cobId);
+                    this._writePdo(pdo);
                     pdo.counter = 0;
                 }
             }
@@ -467,7 +510,7 @@ class Pdo extends Protocol {
             let waiting = false;
 
             const send = () => {
-                this.write(cobId);
+                this._writePdo(pdo);
 
                 // The event timer starts again with each PDO.
                 if (this.eventTimers[cobId])
@@ -564,6 +607,8 @@ class Pdo extends Protocol {
          *
          * @event Pdo#pdo
          * @type {object}
+         * @property {number} pdoNumber - RPDO number [1-512].
+         * @property {number} index - index of the communication parameter.
          * @property {number} cobId - object identifier.
          * @property {number} transmissionType - transmission type.
          * @property {number} inhibitTime - minimum time between updates

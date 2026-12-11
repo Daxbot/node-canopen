@@ -1,4 +1,3 @@
-const { EdsError } = require('../../index');
 const {
     expect, createBus, stopAll, waitFor, settle, record,
 } = require('../helpers');
@@ -41,10 +40,12 @@ describe('Time', function () {
 
     it('should not write if production is not configured', function () {
         // The consumer has the COB-ID, but does not produce TIME.
-        expect(() => consumer.time.write()).to.throw(EdsError);
+        expect(() => consumer.time.write())
+            .to.throw().with.property('code', 'ERR_TIME_DISABLED');
 
         producer.od.removeEntry(0x1012);
-        expect(() => producer.time.write()).to.throw(EdsError);
+        expect(() => producer.time.write())
+            .to.throw().with.property('code', 'ERR_TIME_DISABLED');
     });
 
     it('should follow object dictionary changes while it runs', async function () {

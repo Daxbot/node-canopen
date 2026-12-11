@@ -33,7 +33,7 @@ function main(cleanup=false) {
     od.addSubEntry(0x1016, 1, {
         parameterName: 'Heartbeat consumer 1',
         dataType: DataType.UNSIGNED32,
-        defaultValue: (0x3 << 16) | 10, // deviceId: 0x3, timeout: 10
+        defaultValue: (0x3 << 16) | 10, // nodeId: 0x3, timeout: 10
     });
 
     // ... or use the helper methods

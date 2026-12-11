@@ -1,4 +1,4 @@
-const { EdsError, EmcyCode, EmcyMessage, EmcyType } = require('../../index');
+const { EmcyCode, EmcyMessage, EmcyType } = require('../../index');
 const {
     expect, createBus, stopAll, waitFor, settle, record,
 } = require('../helpers');
@@ -22,7 +22,8 @@ describe('Emcy', function () {
         producer.od.setErrorRegister({ generic: true, voltage: true });
 
         const received = waitFor(consumer.emcy, 'emergency');
-        producer.emcy.write(EmcyType.VOLTAGE_MAINS, Buffer.from([1, 2, 3]));
+        producer.emcy.write(
+            EmcyType.VOLTAGE_MAINS, { info: Buffer.from([1, 2, 3]) });
 
         const { cobId, em } = await received;
         expect(cobId).to.equal(0x8A);
@@ -35,7 +36,7 @@ describe('Emcy', function () {
     it('should add the error to the history (0x1003)', function () {
         producer.od.setErrorHistoryLength(2);
 
-        producer.emcy.write(0x1000, Buffer.from([1, 2, 3, 4, 5]));
+        producer.emcy.write(0x1000, { info: Buffer.from([1, 2, 3, 4, 5]) });
         producer.emcy.write(0x2000);
 
         // An error reset is not an error.
@@ -47,16 +48,14 @@ describe('Emcy', function () {
         ]);
     });
 
-    it('should accept the arguments of write as an object', async function () {
-        const received = waitFor(consumer.emcy, 'emergency');
-        producer.emcy.write({
-            code: EmcyCode.HEARTBEAT,
-            info: Buffer.from([0xB]),
-        });
-
-        const { em } = await received;
-        expect(em.code).to.equal(EmcyCode.HEARTBEAT);
-        expect(em.info[0]).to.equal(0xB);
+    it('should take the error code, then the options', function () {
+        // The error code is the argument of the service. One call form
+        // only.
+        expect(() => producer.emcy.write({ code: EmcyCode.HEARTBEAT }))
+            .to.throw(TypeError);
+        expect(() => producer.emcy.write(0x1000, Buffer.from([1])))
+            .to.throw(TypeError);
+        expect(() => producer.emcy.write()).to.throw(TypeError);
     });
 
     it('should ignore a producer that is not in 0x1028', async function () {
@@ -72,16 +71,16 @@ describe('Emcy', function () {
     it('should not write if production is not configured', function () {
         producer.od.removeEntry(0x1014);
         expect(() => producer.emcy.write(EmcyType.GENERIC_ERROR))
-            .to.throw(EdsError);
+            .to.throw().with.property('code', 'ERR_EMCY_DISABLED');
 
         producer.od.setEmcyCobId(0x8A);
         producer.od.setEmcyValid(false);
         expect(() => producer.emcy.write(EmcyType.GENERIC_ERROR))
-            .to.throw(EdsError);
+            .to.throw().with.property('code', 'ERR_EMCY_DISABLED');
     });
 
     it('should reject info that does not fit the message', function () {
-        expect(() => producer.emcy.write(0x1000, Buffer.alloc(6)))
+        expect(() => producer.emcy.write(0x1000, { info: Buffer.alloc(6) }))
             .to.throw(TypeError);
     });
 
@@ -117,10 +116,13 @@ describe('Emcy', function () {
 
     it('should describe an emergency code', function () {
         // An exact code, then the code class, then an unknown code.
-        expect(new EmcyMessage(EmcyCode.CAN_OVERRUN).toString())
-            .to.equal('CAN overrun');
-        expect(new EmcyMessage(EmcyType.TEMPERATURE_GENERAL | 0x12).toString())
+        const describe = (code) => new EmcyMessage({ code }).toString();
+
+        expect(describe(EmcyCode.CAN_OVERRUN)).to.equal('CAN overrun');
+        expect(describe(EmcyType.TEMPERATURE_GENERAL | 0x12))
             .to.equal('Temperature error');
-        expect(new EmcyMessage(0xA000).toString()).to.match(/Unknown.*a000/);
+        expect(describe(0xA000)).to.match(/Unknown.*a000/);
+
+        expect(() => new EmcyMessage(0x1000)).to.throw(TypeError);
     });
 });

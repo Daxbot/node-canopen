@@ -1,5 +1,5 @@
 const {
-    DataType, EdsError, EmcyCode, ObjectType,
+    DataType, EmcyCode, NmtCommand, ObjectType,
 } = require('../../index');
 const {
     expect, createBus, stopAll, waitFor, settle, record,
@@ -37,6 +37,8 @@ function addDataObjects(device) {
 
     return [obj2000, obj2001, obj2002sub1];
 }
+
+const notMapped = 'ERR_PDO_NOT_MAPPED';
 
 describe('Pdo', function () {
     let producer;
@@ -77,15 +79,15 @@ describe('Pdo', function () {
                 dataObjects: addDataObjects(producer),
             });
 
-            producer.nmt.startNode();
-            consumer.nmt.startNode();
+            producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
         });
 
         it('should copy mapped values to the consumer', async function () {
             const received = waitFor(consumer.pdo, 'pdo');
 
-            producer.setRawArray(0x2002, 1, Buffer.from([4, 3, 2, 1]));
-            producer.setValue(0x2001, -2);
+            producer.setRaw(0x2002, 1, Buffer.from([4, 3, 2, 1]));
+            producer.setValue(0x2001, 0, -2);
 
             const pdo = await received;
             expect(pdo.cobId).to.equal(0x18A);
@@ -94,26 +96,26 @@ describe('Pdo', function () {
 
             expect(consumer.getValue(0x2000)).to.equal(0);
             expect(consumer.getValue(0x2001)).to.equal(-2);
-            expect(consumer.getValueArray(0x2002, 1)).to.equal(0x01020304);
+            expect(consumer.getValue(0x2002, 1)).to.equal(0x01020304);
         });
 
         it('should send changes made together in one message',
             async function () {
-                producer.setValue(0x2000, 1);
-                producer.setValue(0x2001, 2);
-                producer.setValueArray(0x2002, 1, 3);
+                producer.setValue(0x2000, 0, 1);
+                producer.setValue(0x2001, 0, 2);
+                producer.setValue(0x2002, 1, 3);
                 await settle();
 
                 expect(sent(0x18A)).to.equal(1);
                 expect(consumer.getValue(0x2000)).to.equal(1);
                 expect(consumer.getValue(0x2001)).to.equal(2);
-                expect(consumer.getValueArray(0x2002, 1)).to.equal(3);
+                expect(consumer.getValue(0x2002, 1)).to.equal(3);
             });
 
         it('should send each later change', async function () {
-            producer.setValue(0x2000, 1);
+            producer.setValue(0x2000, 0, 1);
             await settle();
-            producer.setValue(0x2000, 2);
+            producer.setValue(0x2000, 0, 2);
             await settle();
 
             expect(sent(0x18A)).to.equal(2);
@@ -121,7 +123,7 @@ describe('Pdo', function () {
 
         it('should not send a change made just before removal',
             async function () {
-                producer.setValue(0x2000, 1);
+                producer.setValue(0x2000, 0, 1);
                 producer.od.removeTransmitPdo(0x18A);
                 await settle();
 
@@ -129,31 +131,45 @@ describe('Pdo', function () {
             });
 
         it('should send on request', async function () {
-            producer.pdo.write(0x18A);
-            producer.pdo.write(0x18A);
+            // The argument of the service is the PDO number (CiA 301).
+            // TPDO 1 has the parameter object 0x1800.
+            expect(producer.od.getTransmitPdos()[0].pdoNumber).to.equal(1);
+
+            producer.pdo.write(1);
+            producer.pdo.write({ cobId: 0x18A });
             await settle();
 
             expect(sent(0x18A)).to.equal(2);
         });
 
         it('should not send a TPDO that is not mapped', function () {
-            expect(() => producer.pdo.write(0x18B)).to.throw(EdsError);
+            expect(() => producer.pdo.write(2)).to.throw().with.property('code', notMapped);
+            expect(() => producer.pdo.write({ cobId: 0x18B }))
+                .to.throw().with.property('code', notMapped);
+
+            // In version 6 the argument was the COB-ID.
+            expect(() => producer.pdo.write(0x18A)).to.throw().with.property('code', notMapped);
+
+            expect(() => producer.pdo.write(0)).to.throw(TypeError);
+            expect(() => producer.pdo.write(513)).to.throw(TypeError);
+            expect(() => producer.pdo.write()).to.throw(TypeError);
+            expect(() => producer.pdo.write({})).to.throw(TypeError);
         });
 
         it('should stop when the TPDO is removed', async function () {
             producer.od.removeTransmitPdo(0x18A);
-            producer.setValue(0x2000, 1);
+            producer.setValue(0x2000, 0, 1);
             await settle();
 
             expect(sent(0x18A)).to.equal(0);
-            expect(() => producer.pdo.write(0x18A)).to.throw(EdsError);
+            expect(() => producer.pdo.write(1)).to.throw().with.property('code', notMapped);
         });
 
         it('should stop when the RPDO is removed', async function () {
             consumer.od.removeReceivePdo(0x18A);
 
             const received = record(consumer.pdo, 'pdo');
-            producer.setValue(0x2000, 1);
+            producer.setValue(0x2000, 0, 1);
             await settle();
 
             // The TPDO is on the bus, but the consumer does not use it.
@@ -163,14 +179,14 @@ describe('Pdo', function () {
         });
 
         it('should send only in the OPERATIONAL state', async function () {
-            producer.nmt.enterPreOperational();
-            producer.setValue(0x2000, 1);
+            producer.nmt.sendInternalCommand(NmtCommand.ENTER_PRE_OPERATIONAL);
+            producer.setValue(0x2000, 0, 1);
             await settle();
             expect(sent(0x18A)).to.equal(0);
 
             const received = waitFor(consumer.pdo, 'pdo');
-            producer.nmt.startNode();
-            producer.setValue(0x2000, 2);
+            producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+            producer.setValue(0x2000, 0, 2);
             await received;
             expect(consumer.getValue(0x2000)).to.equal(2);
         });
@@ -195,7 +211,7 @@ describe('Pdo', function () {
                 defaultValue: word,
             });
 
-            consumer.nmt.startNode();
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
             consumer.receive({
                 id: 0x28A,
                 data: Buffer.from([0x11, 0xEE, 0xEE, 0x22, 0x33]),
@@ -207,14 +223,14 @@ describe('Pdo', function () {
 
         it('should not warn while a PDO is added', async function () {
             const warnings = record(producer, 'warning');
-            producer.nmt.startNode();
+            producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
 
             producer.od.addTransmitPdo({
                 cobId: 0x18A,
                 dataObjects: addDataObjects(producer),
             });
 
-            producer.setValue(0x2000, 1);
+            producer.setValue(0x2000, 0, 1);
             await settle();
 
             expect(warnings).to.be.empty;
@@ -222,7 +238,7 @@ describe('Pdo', function () {
         });
 
         it('should not process an RPDO that is too short', function () {
-            consumer.nmt.startNode();
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
 
             // The mapping has 7 bytes.
             consumer.receive({ id: 0x18A, data: Buffer.from([1, 2, 3]) });
@@ -235,7 +251,7 @@ describe('Pdo', function () {
         });
 
         it('should report a short RPDO once, then clear it', function () {
-            consumer.nmt.startNode();
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
 
             const faults = record(consumer.pdo, 'fault');
             const cleared = record(consumer.pdo, 'faultCleared');
@@ -257,7 +273,7 @@ describe('Pdo', function () {
 
             // The fault also ends when the PDO stops.
             consumer.receive(short);
-            consumer.nmt.enterPreOperational();
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_PRE_OPERATIONAL);
             expect(faults).to.have.lengthOf(2);
             expect(cleared).to.have.lengthOf(2);
         });
@@ -275,25 +291,25 @@ describe('Pdo', function () {
                 dataObjects: addDataObjects(producer),
             });
 
-            producer.nmt.startNode();
-            consumer.nmt.startNode();
+            producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
         });
 
         it('should stop a TPDO when bit 31 is set', async function () {
-            producer.setValueArray(0x1800, 1, off);
-            producer.setValue(0x2000, 1);
+            producer.setValue(0x1800, 1, off);
+            producer.setValue(0x2000, 0, 1);
             await settle();
 
             expect(sent(0x18A)).to.equal(0);
-            expect(() => producer.pdo.write(0x18A)).to.throw(EdsError);
+            expect(() => producer.pdo.write(1)).to.throw().with.property('code', notMapped);
         });
 
         it('should start a TPDO when bit 31 is cleared', async function () {
-            producer.setValueArray(0x1800, 1, off);
-            producer.setValueArray(0x1800, 1, 0x18A);
+            producer.setValue(0x1800, 1, off);
+            producer.setValue(0x1800, 1, 0x18A);
 
             const received = waitFor(consumer.pdo, 'pdo');
-            producer.setValue(0x2000, 1);
+            producer.setValue(0x2000, 0, 1);
 
             await received;
             expect(sent(0x18A)).to.equal(1);
@@ -301,18 +317,18 @@ describe('Pdo', function () {
         });
 
         it('should stop and start an RPDO with bit 31', async function () {
-            consumer.setValueArray(0x1400, 1, off);
+            consumer.setValue(0x1400, 1, off);
 
             const received = record(consumer.pdo, 'pdo');
-            producer.setValue(0x2000, 1);
+            producer.setValue(0x2000, 0, 1);
             await settle();
             expect(sent(0x18A)).to.equal(1);
             expect(received).to.be.empty;
             expect(consumer.getValue(0x2000)).to.equal(0);
 
-            consumer.setValueArray(0x1400, 1, 0x18A);
+            consumer.setValue(0x1400, 1, 0x18A);
 
-            producer.setValue(0x2000, 2);
+            producer.setValue(0x2000, 0, 2);
             await settle();
             expect(received).to.have.lengthOf(1);
             expect(consumer.getValue(0x2000)).to.equal(2);
@@ -320,11 +336,11 @@ describe('Pdo', function () {
 
         it('should use the new mapping when the TPDO is turned on',
             async function () {
-                producer.setValueArray(0x1800, 1, off);
-                producer.setValueArray(0x1A00, 0, 1);
-                producer.setValueArray(0x1800, 1, 0x18A);
+                producer.setValue(0x1800, 1, off);
+                producer.setValue(0x1A00, 0, 1);
+                producer.setValue(0x1800, 1, 0x18A);
 
-                producer.setValue(0x2000, 3);
+                producer.setValue(0x2000, 0, 3);
                 await settle();
 
                 const messages = bus.filter((m) => m.id === 0x18A);
@@ -333,11 +349,11 @@ describe('Pdo', function () {
             });
 
         it('should follow a write to bit 31 over SDO', async function () {
-            producer.od.addSdoServerParameter(consumer.id, 0x58A, 0x60A);
-            consumer.od.addSdoClientParameter(producer.id, 0x60A, 0x58A);
+            producer.od.addSdoServerParameter(consumer.nodeId, 0x58A, 0x60A);
+            consumer.od.addSdoClientParameter(producer.nodeId, 0x60A, 0x58A);
 
-            await consumer.sdo.download({
-                serverId: producer.id,
+            await consumer.sdoClient.download({
+                nodeId: producer.nodeId,
                 index: 0x1800,
                 subIndex: 1,
                 dataType: DataType.UNSIGNED32,
@@ -345,12 +361,12 @@ describe('Pdo', function () {
                 timeout: 1000,
             });
 
-            producer.setValue(0x2000, 1);
+            producer.setValue(0x2000, 0, 1);
             await settle();
             expect(sent(0x18A)).to.equal(0);
 
-            await consumer.sdo.download({
-                serverId: producer.id,
+            await consumer.sdoClient.download({
+                nodeId: producer.nodeId,
                 index: 0x1800,
                 subIndex: 1,
                 dataType: DataType.UNSIGNED32,
@@ -359,7 +375,7 @@ describe('Pdo', function () {
             });
 
             const received = waitFor(consumer.pdo, 'pdo');
-            producer.setValue(0x2000, 2);
+            producer.setValue(0x2000, 0, 2);
             await received;
             expect(consumer.getValue(0x2000)).to.equal(2);
         });
@@ -367,16 +383,16 @@ describe('Pdo', function () {
         it('should not start a TPDO when bit 31 is set before start',
             async function () {
                 producer.stop();
-                producer.setValueArray(0x1800, 1, off);
+                producer.setValue(0x1800, 1, off);
                 producer.start();
-                producer.nmt.startNode();
+                producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
 
-                producer.setValue(0x2000, 1);
+                producer.setValue(0x2000, 0, 1);
                 await settle();
                 expect(sent(0x18A)).to.equal(0);
 
-                producer.setValueArray(0x1800, 1, 0x18A);
-                producer.setValue(0x2000, 2);
+                producer.setValue(0x1800, 1, 0x18A);
+                producer.setValue(0x2000, 0, 2);
                 await settle();
                 expect(sent(0x18A)).to.equal(1);
             });
@@ -395,7 +411,7 @@ describe('Pdo', function () {
             const second = waitFor(
                 producer, 'message', () => sent(0x18A) === 2);
 
-            producer.nmt.startNode();
+            producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
             await second;
         });
 
@@ -409,8 +425,8 @@ describe('Pdo', function () {
                     dataObjects: addDataObjects(producer),
                 });
 
-                producer.nmt.startNode();
-                producer.setValue(0x2000, 1);
+                producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+                producer.setValue(0x2000, 0, 1);
                 await settle();
 
                 expect(sent(0x18A)).to.equal(1);
@@ -424,12 +440,12 @@ describe('Pdo', function () {
                 dataObjects: addDataObjects(producer),
             });
 
-            producer.nmt.startNode();
-            consumer.nmt.startNode();
+            producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
 
             // The first change does not wait.
             const start = Date.now();
-            producer.setValue(0x2000, 1);
+            producer.setValue(0x2000, 0, 1);
             await settle();
             expect(sent(0x18A)).to.equal(1);
 
@@ -437,7 +453,7 @@ describe('Pdo', function () {
             // the last value.
             const received = waitFor(consumer.pdo, 'pdo');
             for (let i = 2; i <= 5; ++i)
-                producer.setValue(0x2000, i);
+                producer.setValue(0x2000, 0, i);
 
             await received;
             await settle();
@@ -458,7 +474,7 @@ describe('Pdo', function () {
                 dataObjects: addDataObjects(producer),
             });
 
-            producer.nmt.startNode();
+            producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
 
             const sync = (counter) => producer.receive({
                 id: 0x80,
@@ -491,8 +507,8 @@ describe('Pdo', function () {
             consumer.od.setSyncCobId(0x80);
             consumer.od.setSyncGenerationEnable(true);
 
-            producer.nmt.startNode();
-            consumer.nmt.startNode();
+            producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
 
             // No change, so the SYNC sends nothing.
             consumer.sync.write();
@@ -500,8 +516,8 @@ describe('Pdo', function () {
             expect(sent(0x18A)).to.equal(0);
 
             // A change waits for the next SYNC.
-            producer.setValue(0x2000, 1);
-            producer.setValue(0x2000, 2);
+            producer.setValue(0x2000, 0, 1);
+            producer.setValue(0x2000, 0, 2);
             await settle();
             expect(sent(0x18A)).to.equal(0);
 
@@ -524,8 +540,8 @@ describe('Pdo', function () {
             consumer.od.setSyncCobId(0x80);
             consumer.od.setSyncGenerationEnable(true);
 
-            producer.nmt.startNode();
-            consumer.nmt.startNode();
+            producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
 
             for (let i = 0; i < 6; ++i)
                 consumer.sync.write();

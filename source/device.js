@@ -5,8 +5,6 @@
  */
 
 const EventEmitter = require('events');
-const { EdsError } = require('canopen-eds');
-
 const { Emcy, EmcyCode, EmcyType } = require('./protocol/emcy');
 const { Lss } = require('./protocol/lss');
 const { Nmt, NmtState } = require('./protocol/nmt');
@@ -15,19 +13,29 @@ const { SdoClient } = require('./protocol/sdo_client');
 const { SdoServer } = require('./protocol/sdo_server');
 const { Sync } = require('./protocol/sync');
 const { Time } = require('./protocol/time');
+const { EdsError } = require('canopen-eds');
 const { ObjectDictionary } = require('./object_dictionary');
+const { codedError } = require('./errors');
 
 /**
  * A CANopen device.
  *
  * This class represents a single addressable device (or node) on the bus.
  *
- * @param {object} args - arguments.
- * @param {ObjectDictionary | string} [args.od] - the object dictionary, or
- *   the path to an EDS or XDD file.
- * @param {number} [args.id] - device identifier [1-127].
+ * The device does not open a CAN interface. Give each received CAN frame
+ * to receive(), and give a send function that writes a CAN frame to the
+ * bus.
+ *
+ * @param {object} [args] - arguments.
+ * @param {ObjectDictionary} [args.od] - the object dictionary. Use
+ * {@link ObjectDictionary.fromFile} to read an EDS or XDD file.
+ * @param {number} [args.nodeId] - node-ID [1-127].
+ * @param {Function} [args.send] - function that sends a CAN frame
+ * { id, data } to the bus. If it throws, then the service that sent the
+ * frame fails with that error.
  * @param {boolean} [args.loopback] - enable loopback mode.
  * @param {boolean} [args.enableLss] - enable layer setting services.
+ * @fires Device#message
  */
 class Device extends EventEmitter {
     constructor(args = {}) {
@@ -37,16 +45,32 @@ class Device extends EventEmitter {
         this._lssEnabled = false;
         this._pendingId = null;
         this._faults = new Map();
+        this._send = null;
+        this._noTransport = false;
 
         if (args.eds !== undefined)
             throw new TypeError('args.eds was renamed to args.od in version 7');
 
-        if (typeof args.od === 'string')
-            this.od = ObjectDictionary.fromFile(args.od);
-        else
-            this.od = args.od || new ObjectDictionary();
+        if (args.id !== undefined) {
+            throw new TypeError(
+                'args.id was renamed to args.nodeId in version 7');
+        }
 
-        this.protocol = {
+        if (typeof args.od === 'string') {
+            throw new TypeError('args.od must be an ObjectDictionary '
+                + '(use ObjectDictionary.fromFile to read a file)');
+        }
+
+        if (args.send !== undefined) {
+            if (typeof args.send !== 'function')
+                throw new TypeError('args.send must be a function');
+
+            this._send = args.send;
+        }
+
+        this.od = args.od || new ObjectDictionary();
+
+        this._protocol = {
             emcy: new Emcy(this.od),
             lss: new Lss(this.od),
             nmt: new Nmt(this.od),
@@ -57,8 +81,8 @@ class Device extends EventEmitter {
             time: new Time(this.od),
         };
 
-        for (const obj of Object.values(this.protocol)) {
-            obj.addListener('message', (m) => this.emit('message', m));
+        for (const obj of Object.values(this._protocol)) {
+            obj.addListener('message', (m) => this._sendMessage(m));
             obj.addListener('fault',
                 (fault) => this._handleFault(fault, true));
             obj.addListener('faultCleared',
@@ -66,11 +90,12 @@ class Device extends EventEmitter {
             obj.addListener('warning', (w) => this._emitWarning(w));
         }
 
-        if (args.id !== undefined) {
-            if (args.id < 1 || args.id > 0x7F)
-                throw RangeError('id must be in range [1-127]');
+        if (args.nodeId !== undefined) {
+            if (!Number.isInteger(args.nodeId)
+                || args.nodeId < 1 || args.nodeId > 0x7F)
+                throw new RangeError('nodeId must be in range [1-127]');
 
-            this.id = args.id;
+            this.nodeId = args.nodeId;
         }
 
         if (args.loopback) {
@@ -87,35 +112,63 @@ class Device extends EventEmitter {
 
         if (args.enableLss) {
             this._lssEnabled = true;
-            this.lss.addListener('changeDeviceId', (id) => {
-                // The id 255 means "not configured" (CiA305)
-                id = (id === 0xFF) ? undefined : id;
+            this.lss.addListener('changeNodeId', (nodeId) => {
+                // The node-ID 255 means "not configured" (CiA305)
+                nodeId = (nodeId === 0xFF) ? undefined : nodeId;
 
-                // A device that is in operation keeps its id until the
-                // NMT service reset communication.
+                // A device that is in operation keeps its node-ID until
+                // the NMT service reset communication.
                 if (this.nmt.started)
-                    this._pendingId = { id };
+                    this._pendingId = { nodeId };
                 else
-                    this.id = id;
+                    this.nodeId = nodeId;
             });
-            this.lss.start();
         }
     }
 
     /**
-     * The device id.
+     * The node-ID of the device [1-127], or undefined if the device has
+     * no node-ID.
+     *
+     * @type {number | undefined}
+     * @since 7.0.0
+     */
+    get nodeId() {
+        return this._nodeId;
+    }
+
+    set nodeId(value) {
+        this._nodeId = value;
+        this.od.nodeId = value;
+        this.nmt.nodeId = value;
+        this.lss.nodeId = value;
+    }
+
+    /**
+     * Removed in version 7. Use nodeId.
      *
      * @type {number}
+     * @private
      */
     get id() {
-        return this._id;
+        throw new TypeError(
+            'device.id was renamed to device.nodeId in version 7');
     }
 
     set id(value) {
-        this._id = value;
-        this.od.nodeId = value;
-        this.nmt.deviceId = value;
-        this.lss.deviceId = value;
+        throw new TypeError(
+            'device.id was renamed to device.nodeId in version 7');
+    }
+
+    /**
+     * Removed in version 7. Use sdoClient.
+     *
+     * @type {SdoClient}
+     * @private
+     */
+    get sdo() {
+        throw new TypeError(
+            'device.sdo was renamed to device.sdoClient in version 7');
     }
 
     /**
@@ -133,7 +186,7 @@ class Device extends EventEmitter {
      * @type {Emcy}
      */
     get emcy() {
-        return this.protocol.emcy;
+        return this._protocol.emcy;
     }
 
     /**
@@ -142,7 +195,7 @@ class Device extends EventEmitter {
      * @type {Lss}
      */
     get lss() {
-        return this.protocol.lss;
+        return this._protocol.lss;
     }
 
     /**
@@ -151,7 +204,7 @@ class Device extends EventEmitter {
      * @type {Nmt}
      */
     get nmt() {
-        return this.protocol.nmt;
+        return this._protocol.nmt;
     }
 
     /**
@@ -160,25 +213,26 @@ class Device extends EventEmitter {
      * @type {Pdo}
      */
     get pdo() {
-        return this.protocol.pdo;
+        return this._protocol.pdo;
     }
 
     /**
      * The Sdo (client) module.
      *
      * @type {SdoClient}
+     * @since 7.0.0
      */
-    get sdo() {
-        return this.protocol.sdoClient;
+    get sdoClient() {
+        return this._protocol.sdoClient;
     }
 
     /**
      * The Sdo (server) module.
      *
-     * @type {SdoClient}
+     * @type {SdoServer}
      */
     get sdoServer() {
-        return this.protocol.sdoServer;
+        return this._protocol.sdoServer;
     }
 
     /**
@@ -187,7 +241,7 @@ class Device extends EventEmitter {
      * @type {Sync}
      */
     get sync() {
-        return this.protocol.sync;
+        return this._protocol.sync;
     }
 
     /**
@@ -196,12 +250,8 @@ class Device extends EventEmitter {
      * @type {Time}
      */
     get time() {
-        return this.protocol.time;
+        return this._protocol.time;
     }
-
-    /**
-     * Manufacturer hardware version (Object 0x)
-     */
 
     /**
      * Call with each incoming CAN message.
@@ -221,7 +271,7 @@ class Device extends EventEmitter {
 
         // Reserve COB-ID 0x0 for NMT
         const modules = (message.id === 0x0)
-            ? [this.nmt] : Object.values(this.protocol);
+            ? [this.nmt] : Object.values(this._protocol);
 
         // An exception in one module does not stop the other modules.
         for (const obj of modules) {
@@ -235,13 +285,69 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Initialize the device and audit the object dictionary.
+     * Send a CAN frame of a module to the bus.
      *
+     * @param {object} message - CAN frame.
+     * @param {number} message.id - CAN message identifier.
+     * @param {Buffer} message.data - CAN message data.
+     * @fires Device#message
+     * @fires Device#warning
+     * @private
+     */
+    _sendMessage(message) {
+        if (this._send === null && this.listenerCount('message') === 0) {
+            // Tell the application once that the frames go nowhere.
+            if (!this._noTransport) {
+                this._noTransport = true;
+
+                const warning = new Error('a CAN frame was dropped because '
+                    + 'the device has no send function');
+
+                warning.name = 'Warning';
+                warning.code = 'ERR_NO_TRANSPORT';
+                warning.module = this.constructor.name;
+                this._emitWarning(warning);
+            }
+
+            return;
+        }
+
+        if (this._send !== null)
+            this._send(message);
+
+        /**
+         * The device sent a CAN frame. If the device has no send function,
+         * then a listener for this event can send the frame to the bus.
+         *
+         * @event Device#message
+         * @type {object}
+         * @property {number} id - CAN message identifier.
+         * @property {Buffer} data - CAN message data.
+         */
+        this.emit('message', message);
+    }
+
+    /**
+     * Start the device.
+     *
+     * The device sends the boot-up message and enters NMT state
+     * pre-operational. A device that has no node-ID starts only the layer
+     * setting services, so that an LSS master can configure the node-ID.
+     *
+     * @see CiA305 "LSS Init State" (§3.3)
      * @since 6.0.0
      */
     start() {
-        if (!this.id)
-            throw new Error('id must be set');
+        if (!this.nodeId) {
+            if (!this._lssEnabled) {
+                throw codedError('ERR_NO_NODE_ID',
+                    'nodeId must be set, or LSS must be enabled');
+            }
+
+            // LSS init state: wait for an LSS master.
+            this.lss.start();
+            return;
+        }
 
         if (!this._resetListener) {
             this._resetListener = (resetOd) => this._reset(resetOd);
@@ -275,7 +381,7 @@ class Device extends EventEmitter {
         }
         catch (e) { /* ignore */ }
 
-        for (const obj of Object.values(this.protocol))
+        for (const obj of Object.values(this._protocol))
             obj.stop();
 
         // The modules do not watch for faults when they are stopped. The
@@ -364,9 +470,9 @@ class Device extends EventEmitter {
      * This may be called multiple times to map more than one remote node.
      *
      * @param {object} args - method arguments.
-     * @param {number} args.id - the remote node's CAN identifier.
-     * @param {ObjectDictionary | string} args.od - the remote node's object
-     * dictionary, or the path to its EDS or XDD file.
+     * @param {number} args.nodeId - the node-ID of the remote node.
+     * @param {ObjectDictionary} args.od - the object dictionary of the remote
+     * node. Use {@link ObjectDictionary.fromFile} to read an EDS or XDD file.
      * @param {number} [args.dataStart] - start index for SDO entries.
      * @param {boolean} [args.skipEmcy] - Skip EMCY producer -> consumer.
      * @param {boolean} [args.skipNmt] - Skip NMT producer -> consumer.
@@ -375,13 +481,20 @@ class Device extends EventEmitter {
      * @since 6.0.0
      */
     mapRemoteNode(args = {}) {
-        let remote = args.od;
-        if (typeof remote === 'string')
-            remote = ObjectDictionary.fromFile(remote);
+        if (args.id !== undefined) {
+            throw new TypeError(
+                'args.id was renamed to args.nodeId in version 7');
+        }
+
+        const remote = args.od;
+        if (!(remote instanceof ObjectDictionary)) {
+            throw new TypeError('args.od must be an ObjectDictionary '
+                + '(use ObjectDictionary.fromFile to read a file)');
+        }
 
         // The remote default values can have a $NODEID term.
-        if (args.id)
-            remote.nodeId = args.id;
+        if (args.nodeId)
+            remote.nodeId = args.nodeId;
 
         if (!args.skipEmcy) {
             // Map EMCY producer -> consumer
@@ -394,27 +507,27 @@ class Device extends EventEmitter {
             // Map heartbeat producer -> consumer
             const ms = remote.getHeartbeatProducerTime();
             if (ms) {
-                if (!args.id)
-                    throw new ReferenceError('id required to map NMT');
+                if (!args.nodeId)
+                    throw new TypeError('nodeId required to map NMT');
 
-                this.od.addHeartbeatConsumer(args.id, ms * 2);
+                this.od.addHeartbeatConsumer(args.nodeId, ms * 2);
             }
         }
 
         if (!args.skipSdo) {
             for (const client of remote.getSdoServerParameters()) {
 
-                const clientId = client.deviceId;
-                if (clientId > 0 && clientId !== this.id)
+                const clientId = client.nodeId;
+                if (clientId > 0 && clientId !== this.nodeId)
                     continue;
 
-                if (!args.id)
-                    throw new ReferenceError('id required to map SDO');
+                if (!args.nodeId)
+                    throw new TypeError('nodeId required to map SDO');
 
                 const cobIdTx = client.cobIdRx; // client -> server
                 const cobIdRx = client.cobIdTx; // server -> client
 
-                this.od.addSdoClientParameter(args.id, cobIdTx, cobIdRx);
+                this.od.addSdoClientParameter(args.nodeId, cobIdTx, cobIdRx);
             }
         }
 
@@ -474,227 +587,88 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Get the value of an object dictionary entry.
+     * Get the value of a data object.
      *
-     * @param {number | string} index - index or name of the entry.
-     * @returns {number | bigint | string | Date} entry value.
+     * @param {number} index - index of the data object.
+     * @param {number} [subIndex] - sub-index of the data object. Use 0, the
+     * default, for an entry that has no sub-entries.
+     * @returns {number | bigint | string | Date} the value.
+     * @throws {EdsError} if the data object does not exist.
+     * @see ObjectDictionary#getValue
      */
-    getValue(index) {
-        const entry = this.od.getEntry(index);
-        if (!entry) {
-            if (typeof index === 'number')
-                index = '0x' + index.toString(16);
-
-            throw new EdsError(`entry ${index} does not exist`);
-        }
-
-        return entry.value;
+    getValue(index, subIndex = 0) {
+        return this.od.getValue(index, subIndex);
     }
 
     /**
-     * Get the value of an object dictionary sub-entry.
+     * Set the value of a data object.
      *
-     * @param {number | string} index - index or name of the entry.
-     * @param {number} subIndex - sub-object index.
-     * @returns {number | bigint | string | Date} entry value.
-     */
-    getValueArray(index, subIndex) {
-        const entry = this.od.getSubEntry(index, subIndex);
-        if (!entry) {
-            if (typeof index === 'number')
-                index = '0x' + index.toString(16);
-
-            throw new EdsError(`entry ${index}[${subIndex}] does not exist`);
-        }
-
-        return entry.value;
-    }
-
-    /**
-     * Get the raw value of an object dictionary entry.
-     *
-     * @param {number | string} index - index or name of the entry.
-     * @returns {Buffer} entry data.
-     */
-    getRaw(index) {
-        const entry = this.od.getEntry(index);
-        if (!entry) {
-            if (typeof index === 'number')
-                index = '0x' + index.toString(16);
-
-            throw new EdsError(`entry ${index} does not exist`);
-        }
-
-        return entry.raw;
-    }
-
-    /**
-     * Get the raw value of an object dictionary sub-entry.
-     *
-     * @param {number | string} index - index or name of the entry.
-     * @param {number} subIndex - sub-object index.
-     * @returns {Buffer} entry data.
-     */
-    getRawArray(index, subIndex) {
-        const entry = this.od.getSubEntry(index, subIndex);
-        if (!entry) {
-            if (typeof index === 'number')
-                index = '0x' + index.toString(16);
-
-            throw new EdsError(`entry ${index}[${subIndex}] does not exist`);
-        }
-
-        return entry.raw;
-    }
-
-    /**
-     * Get the scale factor of an object dictionary entry.
-     *
-     * @param {number | string} index - index or name of the entry.
-     * @returns {number | bigint | string | Date} entry value.
-     */
-    getScale(index) {
-        const entry = this.od.getEntry(index);
-        if (!entry) {
-            if (typeof index === 'number')
-                index = '0x' + index.toString(16);
-
-            throw new EdsError(`entry ${index} does not exist`);
-        }
-
-        return entry.scaleFactor;
-    }
-
-    /**
-     * Get the scale factor of an object dictionary sub-entry.
-     *
-     * @param {number | string} index - index or name of the entry.
-     * @param {number} subIndex - sub-object index.
-     * @returns {number | bigint | string | Date} entry value.
-     */
-    getScaleArray(index, subIndex) {
-        const entry = this.od.getSubEntry(index, subIndex);
-        if (!entry) {
-            if (typeof index === 'number')
-                index = '0x' + index.toString(16);
-
-            throw new EdsError(`entry ${index}[${subIndex}] does not exist`);
-        }
-
-        return entry.scaleFactor;
-    }
-
-    /**
-     * Set the value of an object dictionary entry.
-     *
-     * @param {number | string} index - index or name of the entry.
+     * @param {number} index - index of the data object.
+     * @param {number} subIndex - sub-index of the data object. Use 0 for an
+     * entry that has no sub-entries.
      * @param {number | bigint | string | Date} value - value to set.
+     * @throws {EdsError} if the data object does not exist.
+     * @see ObjectDictionary#setValue
      */
-    setValue(index, value) {
-        const entry = this.od.getEntry(index);
-        if (!entry) {
-            if (typeof index === 'number')
-                index = '0x' + index.toString(16);
-
-            throw new EdsError(`entry ${index} does not exist`);
-        }
-
-        entry.value = value;
+    setValue(index, subIndex, value) {
+        this.od.setValue(index, subIndex, value);
     }
 
     /**
-     * Set the value of an object dictionary sub-entry.
+     * Get the raw data of a data object.
      *
-     * @param {number | string} index - index or name of the entry.
-     * @param {number} subIndex - array sub-index to set;
-     * @param {number | bigint | string | Date} value - value to set.
+     * @param {number} index - index of the data object.
+     * @param {number} [subIndex] - sub-index of the data object. Use 0, the
+     * default, for an entry that has no sub-entries.
+     * @returns {Buffer} the raw data.
+     * @throws {EdsError} if the data object does not exist.
+     * @see ObjectDictionary#getRaw
      */
-    setValueArray(index, subIndex, value) {
-        const entry = this.od.getSubEntry(index, subIndex);
-        if (!entry) {
-            if (typeof index === 'number')
-                index = '0x' + index.toString(16);
-
-            throw new EdsError(`entry ${index}[${subIndex}] does not exist`);
-        }
-
-        entry.value = value;
+    getRaw(index, subIndex = 0) {
+        return this.od.getRaw(index, subIndex);
     }
 
     /**
-     * Set the raw value of an object dictionary entry.
+     * Set the raw data of a data object.
      *
-     * @param {number | string} index - index or name of the entry.
-     * @param {Buffer} raw - raw Buffer to set.
+     * @param {number} index - index of the data object.
+     * @param {number} subIndex - sub-index of the data object. Use 0 for an
+     * entry that has no sub-entries.
+     * @param {Buffer} raw - raw data to set.
+     * @throws {EdsError} if the data object does not exist.
+     * @see ObjectDictionary#setRaw
      */
-    setRaw(index, raw) {
-        const entry = this.od.getEntry(index);
-        if (!entry) {
-            if (typeof index === 'number')
-                index = '0x' + index.toString(16);
-
-            throw new EdsError(`entry ${index} does not exist`);
-        }
-
-        entry.raw = raw;
+    setRaw(index, subIndex, raw) {
+        this.od.setRaw(index, subIndex, raw);
     }
 
     /**
-     * Set the raw value of an object dictionary sub-entry.
+     * Get the scale factor of a data object.
      *
-     * @param {number | string} index - index or name of the entry.
-     * @param {number} subIndex - sub-object index.
-     * @param {Buffer} raw - raw Buffer to set.
+     * @param {number} index - index of the data object.
+     * @param {number} [subIndex] - sub-index of the data object. Use 0, the
+     * default, for an entry that has no sub-entries.
+     * @returns {number | undefined} the scale factor.
+     * @throws {EdsError} if the data object does not exist.
+     * @see ObjectDictionary#getScale
      */
-    setRawArray(index, subIndex, raw) {
-        const entry = this.od.getSubEntry(index, subIndex);
-        if (!entry) {
-            if (typeof index === 'number')
-                index = '0x' + index.toString(16);
-
-            throw new EdsError(`entry ${index}[${subIndex}] does not exist`);
-        }
-
-        entry.raw = raw;
+    getScale(index, subIndex = 0) {
+        return this.od.getScale(index, subIndex);
     }
 
     /**
-     * Set the scale factor of an object dictionary entry.
+     * Set the scale factor of a data object.
      *
-     * @param {number | string} index - index or name of the entry.
-     * @param {number} scaleFactor - value to set.
+     * @param {number} index - index of the data object.
+     * @param {number} subIndex - sub-index of the data object. Use 0 for an
+     * entry that has no sub-entries.
+     * @param {number} scaleFactor - scale factor to set.
+     * @throws {EdsError} if the data object does not exist.
+     * @see ObjectDictionary#setScale
      * @since 6.0.0
      */
-    setScale(index, scaleFactor) {
-        const entry = this.od.getEntry(index);
-        if (!entry) {
-            if (typeof index === 'number')
-                index = '0x' + index.toString(16);
-
-            throw new EdsError(`entry ${index} does not exist`);
-        }
-
-        entry.scaleFactor = scaleFactor;
-    }
-
-    /**
-     * Set the scale factor of an object dictionary sub-entry.
-     *
-     * @param {number | string} index - index or name of the entry.
-     * @param {number} subIndex - array sub-index to set;
-     * @param {number} scaleFactor - value to set.
-     * @since 6.0.0
-     */
-    setScaleArray(index, subIndex, scaleFactor) {
-        const entry = this.od.getSubEntry(index, subIndex);
-        if (!entry) {
-            if (typeof index === 'number')
-                index = '0x' + index.toString(16);
-
-            throw new EdsError(`entry ${index}[${subIndex}] does not exist`);
-        }
-
-        entry.scaleFactor = scaleFactor;
+    setScale(index, subIndex, scaleFactor) {
+        this.od.setScale(index, subIndex, scaleFactor);
     }
 
     /**
@@ -714,20 +688,16 @@ class Device extends EventEmitter {
                 // Stop all modules
                 this.stop();
 
-                // Use the id that LSS configured
+                // Use the node-ID that LSS configured
                 if (this._pendingId) {
-                    this.id = this._pendingId.id;
+                    this.nodeId = this._pendingId.nodeId;
                     this._pendingId = null;
                 }
 
-                if (this.id) {
-                    // Re-start Nmt and transition to PRE_OPERATIONAL
+                // Re-start Nmt and transition to PRE_OPERATIONAL. A
+                // device that has no node-ID starts only LSS.
+                if (this.nodeId || this._lssEnabled)
                     this.start();
-                }
-                else if (this._lssEnabled) {
-                    // The device has no id, so only LSS is available.
-                    this.lss.start();
-                }
             }
             catch (e) {
                 this._emitError(e, this.constructor.name);
@@ -810,7 +780,7 @@ class Device extends EventEmitter {
     _sendEmcy(code, info) {
         try {
             if (this.emcy.started)
-                this.emcy.write({ code, info });
+                this.emcy.write(code, { info });
         }
         catch (e) {
             const warning = new Error(
@@ -994,7 +964,7 @@ class Device extends EventEmitter {
             case NmtState.PRE_OPERATIONAL:
                 // Start all...
                 this.emcy.start();
-                this.sdo.start();
+                this.sdoClient.start();
                 this.sdoServer.start();
                 this.sync.start();
                 this.time.start();
@@ -1006,7 +976,7 @@ class Device extends EventEmitter {
             case NmtState.OPERATIONAL:
                 // Start all
                 this.emcy.start();
-                this.sdo.start();
+                this.sdoClient.start();
                 this.sdoServer.start();
                 this.sync.start();
                 this.time.start();
@@ -1017,7 +987,7 @@ class Device extends EventEmitter {
             case NmtState.STOPPED:
                 // Stop all except Nmt
                 this.emcy.stop();
-                this.sdo.stop();
+                this.sdoClient.stop();
                 this.sdoServer.stop();
                 this.sync.stop();
                 this.time.stop();

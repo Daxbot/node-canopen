@@ -48,12 +48,12 @@ describe('Protocol', function () {
     });
 
     const modules = [
-        'emcy', 'lss', 'nmt', 'pdo', 'sdo', 'sdoServer', 'sync', 'time',
+        'emcy', 'lss', 'nmt', 'pdo', 'sdoClient', 'sdoServer', 'sync', 'time',
     ];
 
     for (const name of modules) {
         it(`should start and stop ${name} only once`, function () {
-            const module = new Device({ id: 0xA })[name];
+            const module = new Device({ nodeId: 0xA })[name];
 
             const events = [];
             module.on('start', () => events.push('start'));

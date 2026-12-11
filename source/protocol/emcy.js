@@ -5,7 +5,7 @@
  */
 
 const Protocol = require('./protocol');
-const { EdsError } = require('canopen-eds');
+const { codedError } = require('../errors');
 const { DataObject, ObjectDictionary } = require('../object_dictionary');
 
 /**
@@ -141,17 +141,15 @@ const EmcyCode = {
  * @param {Buffer} args.info - error info.
  */
 class EmcyMessage {
-    constructor(...args) {
-        if(typeof args[0] === 'object') {
-            args = args[0];
+    constructor(args) {
+        if (args === null || typeof args !== 'object') {
+            throw new TypeError(
+                'args must be an object { code, register, info }');
         }
-        else {
-            args = {
-                code: args[0],
-                register: args[1],
-                info: args[2],
-            };
-        }
+
+        if (!Number.isInteger(args.code)
+            || args.code < 0 || args.code > 0xFFFF)
+            throw new TypeError('code must be an integer in [0-0xFFFF]');
 
         this.code = args.code;
         this.register = args.register || 0;
@@ -159,7 +157,7 @@ class EmcyMessage {
 
         if (args.info) {
             if (!Buffer.isBuffer(args.info) || args.info.length > 5)
-                throw TypeError('info must be a Buffer of length [0-5]');
+                throw new TypeError('info must be a Buffer of length [0-5]');
 
             args.info.copy(this.info);
         }
@@ -310,29 +308,37 @@ class Emcy extends Protocol {
      * if the object exists. The first 2 bytes of the error info are the
      * additional information of that entry.
      *
-     * @param {object} args - arguments.
-     * @param {number} args.code - error code.
-     * @param {Buffer} [args.info] - error info.
+     * The error register of the emergency object is the value of object
+     * 0x1001 (Error register).
+     *
+     * @param {number} code - emergency error code.
+     * @param {object} [options] - optional arguments.
+     * @param {Buffer} [options.info] - manufacturer specific error field
+     * (up to 5 bytes).
+     * @fires Protocol#message
+     * @see CiA301 "Service EMCY write" (§7.2.7.2.2)
      */
-    write(...args) {
-        if(!this._valid)
-            throw new EdsError('EMCY production is disabled');
+    write(code, options = {}) {
+        if (typeof code !== 'number') {
+            throw new TypeError(
+                'code must be a number (call write(code, { info }))');
+        }
+
+        if (options === null || typeof options !== 'object'
+            || Buffer.isBuffer(options)) {
+            throw new TypeError(
+                'options must be an object (call write(code, { info }))');
+        }
+
+        if(!this._valid) {
+            throw codedError('ERR_EMCY_DISABLED',
+                'EMCY production is disabled');
+        }
 
         if (!this._cobId)
-            throw new EdsError('COB-ID EMCY may not be 0');
+            throw codedError('ERR_EMCY_DISABLED', 'COB-ID EMCY may not be 0');
 
-        let code, info;
-        if(typeof args[0] === 'object') {
-            // write({ code, info })
-            code = args[0].code;
-            info = args[0].info;
-        }
-        else {
-            // write(code, info)
-            code = args[0];
-            info = args[1];
-        }
-
+        const info = options.info;
         const register = this.od.getErrorRegister();
         const em = new EmcyMessage({ code, register, info });
 
@@ -365,8 +371,8 @@ class Emcy extends Protocol {
             if(obj1028)
                 this._addEntry(obj1028);
 
-            this.addEdsCallback('newEntry', (obj) => this._addEntry(obj));
-            this.addEdsCallback('removeEntry', (obj) => this._removeEntry(obj));
+            this.addOdCallback('newEntry', (obj) => this._addEntry(obj));
+            this.addOdCallback('removeEntry', (obj) => this._removeEntry(obj));
 
             super.start();
         }
@@ -379,8 +385,8 @@ class Emcy extends Protocol {
      */
     stop() {
         if(this.started) {
-            this.removeEdsCallback('newEntry');
-            this.removeEdsCallback('removeEntry');
+            this.removeOdCallback('newEntry');
+            this.removeOdCallback('removeEntry');
 
             const obj1014 = this.od.getEntry(0x1014);
             if(obj1014)

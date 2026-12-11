@@ -66,6 +66,9 @@ const LssCommand = {
 
     /** Switch mode selective response. */
     SWITCH_MODE_SELECTIVE: 68,
+
+    /** LSS identify slave, the response of the Fastscan service. */
+    IDENTIFY_SLAVE: 79,
     FASTSCAN: 81,
     INQUIRE_VENDOR_ID: 90,
     INQUIRE_PRODUCT_CODE: 91,
@@ -75,13 +78,22 @@ const LssCommand = {
 };
 
 /**
+ * The parts of the LSS address, in the order of the Fastscan service.
+ *
+ * @private
+ */
+const LSS_ADDRESS_PARTS = [
+    'vendorId', 'productCode', 'revisionNumber', 'serialNumber',
+];
+
+/**
  * CANopen LSS modes.
  *
  * @enum {number}
  * @see CiA305 "Switch Mode Global" (§3.9.1)
  */
 const LssMode = {
-    /** Only the switch mode service is available. */
+    /** Only the switch mode services are available. */
     OPERATION: 0,
 
     /** All LSS services are available. */
@@ -91,35 +103,40 @@ const LssMode = {
 /**
  * Errors generated during LSS services.
  *
- * @param {object} args - arguments.
- * @param {string} args.message - error message.
- * @param {number} args.code - error code.
- * @param {number} args.info - error info code.
+ * The code is a string that identifies the error:
+ * - ERR_LSS_TIMEOUT - the LSS slave did not answer. A time-out is not a
+ *   confirmation of the service.
+ * - ERR_LSS_FAILURE - the LSS slave confirmed that the service failed.
+ *   The properties errorCode and specificErrorCode have the values that
+ *   the LSS slave sent.
+ * - ERR_LSS_SCAN_FAILED - an error occurred during Fastscan. Try again.
+ * - ERR_LSS_BUSY - another LSS service is in progress.
+ *
+ * @param {string} message - error message.
+ * @param {object} [options] - optional arguments.
+ * @param {string} [options.code] - string that identifies the error.
+ * @param {number} [options.errorCode] - error code from the LSS slave.
+ * @param {number} [options.specificErrorCode] - implementation specific
+ * error code from the LSS slave. It has a meaning only if the error code
+ * is 255.
  */
 class LssError extends Error {
-    constructor(...args) {
-        if(typeof args[0] === 'object') {
-            args = args[0];
-        }
-        else {
-            args = {
-                message: args[0],
-                code: args[1],
-                info: args[2],
-            };
-        }
-
-        super(args.message);
-        this.code = args.code;
-        this.info = args.info;
+    constructor(message, options = {}) {
+        super(message);
 
         this.name = this.constructor.name;
+        this.code = options.code || 'ERR_LSS_FAILURE';
+        this.errorCode = options.errorCode;
+        this.specificErrorCode = options.specificErrorCode;
         Error.captureStackTrace(this, this.constructor);
     }
 }
 
 /**
  * CANopen LSS protocol handler.
+ *
+ * The class has the services of an LSS master and the behavior of an LSS
+ * slave. Only one device in a network may use the LSS master services.
  *
  * @param {ObjectDictionary} od - ObjectDictionary object.
  * @see CiA305 "Layer Settings Services and Protocol (LSS)"
@@ -130,8 +147,11 @@ class Lss extends Protocol {
         super(od);
 
         this._mode = LssMode.OPERATION;
-        this.deviceId = null;
-        this.pending = {};
+        this._timeout = 20;
+        this._pending = null;
+        this._busy = false;
+        this._identified = false;
+        this.nodeId = null;
         this.select = [];
         this.scanState = 0;
         this.identity = {
@@ -172,201 +192,160 @@ class Lss extends Protocol {
     }
 
     /**
-     * LSS Fastscan protocol.
+     * The time in ms that the LSS master waits for the response of an LSS
+     * slave. The time is for each message of a service.
      *
-     * Identifies exactly one LSS consumer device and switches it to
-     * configuration mode.
+     * @type {number}
+     * @since 7.0.0
+     */
+    get timeout() {
+        return this._timeout;
+    }
+
+    /**
+     * Change the time that the LSS master waits for the response of an LSS
+     * slave.
      *
-     * @param {object} [args] - arguments.
-     * @param {number} [args.vendorId] - vendor-id hint.
-     * @param {number} [args.productCode] - product-code hint.
-     * @param {number} [args.revisionNumber] - revision-number hint.
-     * @param {number} [args.serialNumber] - serial-number hint.
-     * @param {number} [args.timeout] - how long to wait for nodes to respond.
-     * @returns {Promise<null | object>} resolves to the discovered device's id (or null).
+     * In LSS, no response is the negative answer. A short time makes
+     * Fastscan quicker, but a response that arrives late gives a wrong
+     * result. LSS messages have a low priority, so use a longer time on a
+     * bus that has much traffic. The default of 20 ms is the response time
+     * that the Fastscan application note proposes for slow LSS slaves.
+     *
+     * @param {number} timeout - time in ms.
+     * @since 7.0.0
+     */
+    changeTimeout(timeout) {
+        if (typeof timeout !== 'number' || !(timeout > 0))
+            throw new RangeError('timeout must be a number of ms above 0');
+
+        this._timeout = timeout;
+    }
+
+    /**
+     * LSS Fastscan service.
+     *
+     * Identifies exactly one LSS slave that has no node-ID and switches it
+     * to configuration mode.
+     *
+     * The service finds each part of the LSS address in one of three ways:
+     * - Scan (default): find the value bit by bit, in 33 messages.
+     * - Match: if you give the value, only make sure that a node has it, in
+     *   one message.
+     * - Skip: if you name the part in the skip option, ignore it. You must
+     *   make sure that the other parts identify one node. You cannot skip
+     *   the vendor-id, and you can skip a maximum of two parts.
+     *
+     * The LSS master waits for the complete time-out after each message,
+     * because all LSS slaves that match send a response.
+     *
+     * @param {object} [options] - optional arguments.
+     * @param {number} [options.vendorId] - vendor-id to match.
+     * @param {number} [options.productCode] - product-code to match.
+     * @param {number} [options.revisionNumber] - revision-number to match.
+     * @param {number} [options.serialNumber] - serial-number to match.
+     * @param {Array<string>} [options.skip] - names of the parts to skip,
+     * for example ['revisionNumber'].
+     * @param {number} [options.timeout] - time in ms to wait for LSS
+     * slaves after each message (default {@link Lss#timeout}).
+     * @returns {Promise<null | object>} the LSS address { vendorId,
+     * productCode, revisionNumber, serialNumber } of the LSS slave that is
+     * now in configuration mode. A part that was skipped is undefined. The
+     * result is null if no LSS slave is without a node-ID, or if no LSS
+     * slave has the values to match. The promise is rejected with the code
+     * ERR_LSS_SCAN_FAILED if the scan found a value that no LSS slave
+     * confirmed.
      * @see https://www.can-cia.org/fileadmin/resources/documents/proceedings/2008_pfeiffer.pdf
      */
-    async fastscan(args={}) {
-        let vendorId = args.vendorId;
-        let productCode = args.productCode;
-        let revisionNumber = args.revisionNumber;
-        let serialNumber = args.serialNumber;
-        const timeout = args.timeout || 20;
-        let timeoutFlag = false;
+    async fastscan(options = {}) {
+        const timeout = this._timeoutOf(options);
+        const skip = options.skip || [];
+        if (!Array.isArray(skip))
+            throw new TypeError('skip must be an array of names');
 
-        // Initiate fastscan
-        await new Promise((resolve) => {
-            const timer = setTimeout(() => {
-                timeoutFlag = true;
-                resolve();
-            }, timeout);
+        for (const name of skip) {
+            if (!LSS_ADDRESS_PARTS.includes(name))
+                throw new TypeError(`unknown LSS address part (${name})`);
 
-            this.pending[0x4f] = { resolve, timer };
-
-            this._sendLssRequest(
-                LssCommand.FASTSCAN, Buffer.from([0, 0, 0, 0, 0x80]));
-        });
-
-        if (timeoutFlag)
-            return null; // No devices
-
-        // Find vendor-id
-        if (vendorId === undefined) {
-            vendorId = 0;
-            for (let i = 31; i >= 0; --i) {
-                await new Promise((resolve) => {
-                    const timer = setTimeout(() => {
-                        const bit = (1 << i) >>> 0;
-                        vendorId = (vendorId | bit) >>> 0;
-                        resolve();
-                    }, timeout);
-
-                    const data = Buffer.alloc(7);
-                    data.writeUInt32LE(vendorId);
-                    data[4] = i; // Bit checked
-                    data[5] = 0; // LSS sub
-                    data[6] = 0; // LSS next
-
-                    this.pending[0x4f] = { resolve, timer };
-                    this._sendLssRequest(LssCommand.FASTSCAN, data);
-                });
-            }
+            if (options[name] !== undefined)
+                throw new TypeError(`${name} cannot be matched and skipped`);
         }
 
-        // Verify vendor-id
-        await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                reject(new LssError('unverified vendorId', 255, 0));
-            }, timeout);
+        // Node selection needs the vendor-id and one other part.
+        if (skip.includes('vendorId'))
+            throw new RangeError('vendorId cannot be skipped');
 
-            const data = Buffer.alloc(7);
-            data.writeUInt32LE(vendorId);
-            data[4] = 0; // Bit checked
-            data[5] = 0; // LSS sub
-            data[6] = 1; // LSS next
+        if (new Set(skip).size > 2)
+            throw new RangeError('a maximum of two parts can be skipped');
 
-            this.pending[0x4f] = { resolve, timer };
-            this._sendLssRequest(LssCommand.FASTSCAN, data);
-        });
+        const parts = [];
+        for (let i = 0; i < LSS_ADDRESS_PARTS.length; ++i) {
+            const name = LSS_ADDRESS_PARTS[i];
+            if (skip.includes(name))
+                continue;
 
-        // Find product-code
-        if (productCode === undefined) {
-            productCode = 0;
-            for (let i = 31; i >= 0; --i) {
-                await new Promise((resolve) => {
-                    const timer = setTimeout(() => {
-                        const bit = (1 << i) >>> 0;
-                        productCode = (productCode | bit) >>> 0;
-                        resolve();
-                    }, timeout);
-
-                    const data = Buffer.alloc(7);
-                    data.writeUInt32LE(productCode);
-                    data[4] = i; // Bit checked
-                    data[5] = 1; // LSS sub
-                    data[6] = 1; // LSS next
-
-                    this.pending[0x4f] = { resolve, timer };
-                    this._sendLssRequest(LssCommand.FASTSCAN, data);
-                });
+            const match = options[name];
+            if (match !== undefined && (!Number.isInteger(match)
+                || match < 0 || match > 0xFFFFFFFF)) {
+                throw new RangeError(
+                    `${name} must be a 32-bit unsigned integer`);
             }
+
+            parts.push({ name, lssSub: i, match });
         }
 
-        // Verify product-code
-        await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                reject(new LssError('unverified productCode', 255, 0));
-            }, timeout);
+        this._lock();
+        try {
+            // All LSS slaves that have no node-ID reset their state and
+            // respond.
+            if (!await this._fastscanCycle(0, 0x80, 0, 0, timeout))
+                return null;
 
-            const data = Buffer.alloc(7);
-            data.writeUInt32LE(productCode);
-            data[4] = 0; // Bit checked
-            data[5] = 1; // LSS sub
-            data[6] = 2; // LSS next
+            const address = {};
+            for (let i = 0; i < parts.length; ++i) {
+                const { name, lssSub, match } = parts[i];
 
-            this.pending[0x4f] = { resolve, timer };
-            this._sendLssRequest(LssCommand.FASTSCAN, data);
-        });
+                let value = match;
+                if (value === undefined) {
+                    // No response means that the bit is 1.
+                    value = 0;
+                    for (let bit = 31; bit >= 0; --bit) {
+                        const ack = await this._fastscanCycle(
+                            value, bit, lssSub, lssSub, timeout);
 
-        // Find revision-number
-        if (revisionNumber === undefined) {
-            revisionNumber = 0;
-            for (let i = 31; i >= 0; --i) {
-                await new Promise((resolve) => {
-                    const timer = setTimeout(() => {
-                        const bit = (1 << i) >>> 0;
-                        revisionNumber = (revisionNumber | bit) >>> 0;
-                        resolve();
-                    }, timeout);
+                        if (!ack)
+                            value = (value | (1 << bit)) >>> 0;
+                    }
+                }
 
-                    const data = Buffer.alloc(7);
-                    data.writeUInt32LE(revisionNumber);
-                    data[4] = i; // Bit checked
-                    data[5] = 2; // LSS sub
-                    data[6] = 2; // LSS next
+                // The last part has a next part that is less than the
+                // part itself, which selects the LSS slave.
+                const lssNext = (i + 1 < parts.length)
+                    ? parts[i + 1].lssSub : 0;
 
-                    this.pending[0x4f] = { resolve, timer };
-                    this._sendLssRequest(LssCommand.FASTSCAN, data);
-                });
+                if (!await this._fastscanCycle(
+                    value, 0, lssSub, lssNext, timeout)) {
+                    if (match !== undefined)
+                        return null;
+
+                    throw new LssError(
+                        `Fastscan found a ${name} that no node confirmed`,
+                        { code: 'ERR_LSS_SCAN_FAILED' });
+                }
+
+                address[name] = value;
             }
+
+            return {
+                vendorId: address.vendorId,
+                productCode: address.productCode,
+                revisionNumber: address.revisionNumber,
+                serialNumber: address.serialNumber,
+            };
         }
-
-        // Verify revision-number
-        await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                reject(new LssError('unverified revisionNumber', 255, 0));
-            }, timeout);
-
-            const data = Buffer.alloc(7);
-            data.writeUInt32LE(revisionNumber);
-            data[4] = 0; // Bit checked
-            data[5] = 2; // LSS sub
-            data[6] = 3; // LSS next
-
-            this.pending[0x4f] = { resolve, timer };
-            this._sendLssRequest(LssCommand.FASTSCAN, data);
-        });
-
-        // Find serial-number
-        if (serialNumber === undefined) {
-            serialNumber = 0;
-            for (let i = 31; i >= 0; --i) {
-                await new Promise((resolve) => {
-                    const timer = setTimeout(() => {
-                        const bit = (1 << i) >>> 0;
-                        serialNumber = (serialNumber | bit) >>> 0;
-                        resolve();
-                    }, timeout);
-
-                    const data = Buffer.alloc(7);
-                    data.writeUInt32LE(serialNumber);
-                    data[4] = i; // Bit checked
-                    data[5] = 3; // LSS sub
-                    data[6] = 3; // LSS next
-
-                    this.pending[0x4f] = { resolve, timer };
-                    this._sendLssRequest(LssCommand.FASTSCAN, data);
-                });
-            }
+        finally {
+            this._busy = false;
         }
-
-        // Verify serial-number
-        await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                reject(new LssError('unverified serialNumber', 255, 0));
-            }, timeout);
-
-            const data = Buffer.alloc(7);
-            data.writeUInt32LE(serialNumber);
-            data[4] = 0; // Bit checked
-            data[5] = 3; // LSS sub
-            data[6] = 0; // LSS next
-
-            this.pending[0x4f] = { resolve, timer };
-            this._sendLssRequest(LssCommand.FASTSCAN, data);
-        });
-
-        return { vendorId, productCode, revisionNumber, serialNumber };
     }
 
     /**
@@ -376,8 +355,8 @@ class Lss extends Protocol {
      * @see CiA305 "Switch Mode Global" (§3.9.1)
      */
     switchModeGlobal(mode) {
-        if (mode === undefined)
-            throw ReferenceError('mode not defined');
+        if (mode !== LssMode.OPERATION && mode !== LssMode.CONFIGURATION)
+            throw new TypeError('mode must be an LssMode');
 
         this._sendLssRequest(
             LssCommand.SWITCH_MODE_GLOBAL, Buffer.from([mode]));
@@ -386,220 +365,180 @@ class Lss extends Protocol {
     /**
      * Service: switch mode selective.
      *
-     * @param {object} args - arguments.
-     * @param {number} args.vendorId - LSS consumer vendor-id.
-     * @param {number} args.productCode - LSS consumer product-code.
-     * @param {number} args.revisionNumber - LSS consumer revision-number.
-     * @param {number} args.serialNumber - LSS consumer serial-number.
-     * @param {number} [args.timeout] - time until promise is rejected
-     * (default 20 ms).
-     * @returns {Promise<LssMode>} - the actual mode of the LSS consumer.
+     * Switches the LSS slave that has the LSS address into configuration
+     * mode.
+     *
+     * @param {object} lssAddress - LSS address of the LSS slave.
+     * @param {number} lssAddress.vendorId - vendor-id.
+     * @param {number} lssAddress.productCode - product-code.
+     * @param {number} lssAddress.revisionNumber - revision-number.
+     * @param {number} lssAddress.serialNumber - serial-number.
+     * @param {object} [options] - optional arguments.
+     * @param {number} [options.timeout] - time in ms until the promise is
+     * rejected (default {@link Lss#timeout}).
+     * @returns {Promise} resolves when the LSS slave confirms that it is in
+     * configuration mode.
      * @see CiA305 "Switch Mode Selective" (§3.9.2)
      */
-    switchModeSelective(...args) {
-        if(typeof args[0] === 'object') {
-            args = args[0];
-        }
-        else {
-            args = {
-                vendorId: args[0],
-                productCode: args[1],
-                revisionNumber: args[2],
-                serialNumber: args[3],
-                timeout: args[4],
-            };
+    async switchModeSelective(lssAddress, options = {}) {
+        if (lssAddress === null || typeof lssAddress !== 'object')
+            throw new TypeError('lssAddress must be an object');
+
+        for (const name of LSS_ADDRESS_PARTS) {
+            const value = lssAddress[name];
+            if (!Number.isInteger(value) || value < 0 || value > 0xFFFFFFFF) {
+                throw new TypeError(
+                    `${name} must be a 32-bit unsigned integer`);
+            }
         }
 
-        const timeout = args.timeout || 20;
+        const timeout = this._timeoutOf(options);
 
-        return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                reject(new LssError('timeout'));
-            }, timeout);
-
-            // The consumer confirms that it is in configuration mode.
-            this.pending[LssCommand.SWITCH_MODE_SELECTIVE] = {
-                resolve: () => resolve(LssMode.CONFIGURATION),
-                timer,
-            };
-
+        await this._request(LssCommand.SWITCH_MODE_SELECTIVE, timeout, () => {
             const data = Buffer.alloc(4);
 
-            // Send vendor-id
-            data.writeUInt32LE(args.vendorId);
+            data.writeUInt32LE(lssAddress.vendorId);
             this._sendLssRequest(LssCommand.SWITCH_MODE_VENDOR_ID, data);
 
-            // Send product-code
-            data.writeUInt32LE(args.productCode);
+            data.writeUInt32LE(lssAddress.productCode);
             this._sendLssRequest(LssCommand.SWITCH_MODE_PRODUCT_CODE, data);
 
-            // Send revision-number
-            data.writeUInt32LE(args.revisionNumber);
+            data.writeUInt32LE(lssAddress.revisionNumber);
             this._sendLssRequest(LssCommand.SWITCH_MODE_REVISION_NUMBER, data);
 
-            // Send serial-number
-            data.writeUInt32LE(args.serialNumber);
+            data.writeUInt32LE(lssAddress.serialNumber);
             this._sendLssRequest(LssCommand.SWITCH_MODE_SERIAL_NUMBER, data);
         });
     }
 
     /**
-     * Service: configure node-id.
+     * Service: configure node-ID.
      *
-     * @param {number} nodeId - new node-id
-     * @param {number} timeout - time until promise is rejected.
+     * @param {number} nodeId - new node-ID [1-127], or 255 to make the
+     * node-ID not valid.
+     * @param {object} [options] - optional arguments.
+     * @param {number} [options.timeout] - time in ms until the promise is
+     * rejected (default {@link Lss#timeout}).
      * @returns {Promise} resolves when the service is finished.
      * @see CiA305 "Configure Node-ID Protocol" (§3.10.1)
      */
-    async configureNodeId(nodeId, timeout = 20) {
-        const result = await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                reject(new LssError('timeout'));
-            }, timeout);
+    async configureNodeId(nodeId, options = {}) {
+        const timeout = this._timeoutOf(options);
+        if (!Number.isInteger(nodeId) || nodeId < 0 || nodeId > 0xFF)
+            throw new TypeError('nodeId must be an integer in [0-255]');
 
-            this.pending[LssCommand.CONFIGURE_NODE_ID] = {
-                resolve,
-                timer
-            };
+        const result = await this._request(
+            LssCommand.CONFIGURE_NODE_ID, timeout, () => {
+                this._sendLssRequest(
+                    LssCommand.CONFIGURE_NODE_ID, Buffer.from([nodeId]));
+            });
 
-            this._sendLssRequest(
-                LssCommand.CONFIGURE_NODE_ID, Buffer.from([nodeId]));
-        });
-
-        let message = '';
-        switch (result[0]) {
-            case 0:
-                return; // Success
-            case 1:
-                message = 'Node-ID out of range';
-                break;
-            case 255:
-                message = 'Implementation specific error';
-                break;
-            default:
-                message = 'Unsupported error code';
-                break;
-        }
-
-        throw new LssError(message, result[0], result[1]);
+        this._checkResult(result, { 1: 'Node-ID out of range' });
     }
 
     /**
      * Service: configure bit timing parameters.
      *
-     * @param {number} tableSelect - which bit timing parameters table to use.
+     * @param {number} tableSelector - the bit timing parameter table to
+     * use. The value 0 is the standard CiA table.
      * @param {number} tableIndex - the entry in the selected table to use.
-     * @param {number} timeout - time until promise is rejected.
+     * @param {object} [options] - optional arguments.
+     * @param {number} [options.timeout] - time in ms until the promise is
+     * rejected (default {@link Lss#timeout}).
      * @returns {Promise} resolves when the service is finished.
      * @see CiA305 "Configure Bit Timing Parameters Protocol" (§3.10.2)
      */
-    async configureBitTiming(tableSelect, tableIndex, timeout = 20) {
-        const result = await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                reject(new LssError('timeout'));
-            }, timeout);
-
-            this.pending[LssCommand.CONFIGURE_BIT_TIMING] = {
-                resolve,
-                timer
-            };
-
-            this._sendLssRequest(
-                LssCommand.CONFIGURE_BIT_TIMING,
-                Buffer.from([tableSelect, tableIndex]));
-        });
-
-        let message = '';
-        switch (result[0]) {
-            case 0:
-                return; // Success
-            case 1:
-                message = 'Bit timing not supported';
-                break;
-            case 255:
-                message = 'Implementation specific error';
-                break;
-            default:
-                message = 'Unsupported error code';
-                break;
+    async configureBitTiming(tableSelector, tableIndex, options = {}) {
+        const timeout = this._timeoutOf(options);
+        for (const [name, value] of Object.entries(
+            { tableSelector, tableIndex })) {
+            if (!Number.isInteger(value) || value < 0 || value > 0xFF)
+                throw new TypeError(`${name} must be an integer in [0-255]`);
         }
 
-        throw new LssError(message, result[0], result[1]);
+        const result = await this._request(
+            LssCommand.CONFIGURE_BIT_TIMING, timeout, () => {
+                this._sendLssRequest(
+                    LssCommand.CONFIGURE_BIT_TIMING,
+                    Buffer.from([tableSelector, tableIndex]));
+            });
+
+        this._checkResult(result, { 1: 'Bit timing not supported' });
     }
 
     /**
      * Service: activate bit timing parameters.
      *
-     * @param {number} delay - switch delay in ms.
+     * @param {number} switchDelay - switch delay in ms.
      * @see CiA305 "Activate Bit Timing Parameters Protocol" (§3.10.3)
      */
-    activateBitTiming(delay) {
-        const switchDelay = Buffer.alloc(2);
-        switchDelay.writeUInt16LE(delay);
-        this._sendLssRequest(LssCommand.ACTIVATE_BIT_TIMING, switchDelay);
+    activateBitTiming(switchDelay) {
+        if (!Number.isInteger(switchDelay)
+            || switchDelay < 0 || switchDelay > 0xFFFF)
+            throw new TypeError('switchDelay must be an integer in [0-65535]');
+
+        const data = Buffer.alloc(2);
+        data.writeUInt16LE(switchDelay);
+        this._sendLssRequest(LssCommand.ACTIVATE_BIT_TIMING, data);
     }
 
     /**
      * Service: store configuration.
      *
-     * @param {number} timeout - time until promise is rejected.
+     * @param {object} [options] - optional arguments.
+     * @param {number} [options.timeout] - time in ms until the promise is
+     * rejected (default {@link Lss#timeout}).
      * @returns {Promise} resolves when the service is finished.
      * @see CiA305 "Store Configuration Protocol" (§3.10.4)
      */
-    async storeConfiguration(timeout = 20) {
-        const result = await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                reject(new LssError('timeout'));
-            }, timeout);
+    async storeConfiguration(options = {}) {
+        const timeout = this._timeoutOf(options);
+        const result = await this._request(
+            LssCommand.STORE_CONFIGURATION, timeout, () => {
+                this._sendLssRequest(LssCommand.STORE_CONFIGURATION);
+            });
 
-            this.pending[LssCommand.STORE_CONFIGURATION] = {
-                resolve,
-                timer
-            };
-
-            this._sendLssRequest(LssCommand.STORE_CONFIGURATION);
+        this._checkResult(result, {
+            1: 'Store configuration not supported',
+            2: 'Storage media access error',
         });
+    }
 
-        let message = '';
-        switch (result[0]) {
-            case 0:
-                return; // Success
-            case 1:
-                message = 'Store configuration not supported';
-                break;
-            case 2:
-                message = 'Storage media access error';
-                break;
-            case 255:
-                message = 'Implementation specific error';
-                break;
-            default:
-                message = 'Unsupported error code';
-                break;
-        }
-
-        throw new LssError(message, result[0], result[1]);
+    /**
+     * Service: inquire LSS address.
+     *
+     * Reads the complete LSS address of the LSS slave that is in
+     * configuration mode, with the four inquire identity protocols.
+     *
+     * @param {object} [options] - optional arguments.
+     * @param {number} [options.timeout] - time in ms to wait for each
+     * response (default {@link Lss#timeout}).
+     * @returns {Promise<object>} the LSS address { vendorId, productCode,
+     * revisionNumber, serialNumber }.
+     * @see CiA305 "Inquire LSS Address"
+     * @since 7.0.0
+     */
+    async inquireLssAddress(options = {}) {
+        return {
+            vendorId: await this.inquireVendorId(options),
+            productCode: await this.inquireProductCode(options),
+            revisionNumber: await this.inquireRevisionNumber(options),
+            serialNumber: await this.inquireSerialNumber(options),
+        };
     }
 
     /**
      * Service: inquire identity vendor-id.
      *
-     * @param {number} timeout - time until promise is rejected.
-     * @returns {Promise<number>} - LSS consumer vendor-id.
+     * @param {object} [options] - optional arguments.
+     * @param {number} [options.timeout] - time in ms until the promise is
+     * rejected (default {@link Lss#timeout}).
+     * @returns {Promise<number>} - LSS slave vendor-id.
      * @see CiA305 "Inquire Identity Vendor-ID Protocol" (§3.11.1.1)
      */
-    async inquireVendorId(timeout = 20) {
-        const result = await new Promise((resolve, reject) => {
-            const timer = setTimeout(
-                () => reject(new LssError('timeout')), timeout);
-
-            this.pending[LssCommand.INQUIRE_VENDOR_ID] = {
-                resolve,
-                timer
-            };
-
-            this._sendLssRequest(LssCommand.INQUIRE_VENDOR_ID);
-        });
+    async inquireVendorId(options = {}) {
+        const result = await this._inquire(
+            LssCommand.INQUIRE_VENDOR_ID, options);
 
         return result.readUInt32LE();
     }
@@ -607,22 +546,15 @@ class Lss extends Protocol {
     /**
      * Service: inquire identity product-code.
      *
-     * @param {number} timeout - time until promise is rejected.
-     * @returns {Promise<number>} - LSS consumer product-code.
+     * @param {object} [options] - optional arguments.
+     * @param {number} [options.timeout] - time in ms until the promise is
+     * rejected (default {@link Lss#timeout}).
+     * @returns {Promise<number>} - LSS slave product-code.
      * @see CiA305 "Inquire Identity Product-Code Protocol" (§3.11.1.2)
      */
-    async inquireProductCode(timeout = 20) {
-        const result = await new Promise((resolve, reject) => {
-            const timer = setTimeout(
-                () => reject(new LssError('timeout')), timeout);
-
-            this.pending[LssCommand.INQUIRE_PRODUCT_CODE] = {
-                resolve,
-                timer
-            };
-
-            this._sendLssRequest(LssCommand.INQUIRE_PRODUCT_CODE);
-        });
+    async inquireProductCode(options = {}) {
+        const result = await this._inquire(
+            LssCommand.INQUIRE_PRODUCT_CODE, options);
 
         return result.readUInt32LE();
     }
@@ -630,22 +562,15 @@ class Lss extends Protocol {
     /**
      * Service: inquire identity revision-number.
      *
-     * @param {number} timeout - time until promise is rejected.
-     * @returns {Promise<number>} - LSS consumer revision-number.
+     * @param {object} [options] - optional arguments.
+     * @param {number} [options.timeout] - time in ms until the promise is
+     * rejected (default {@link Lss#timeout}).
+     * @returns {Promise<number>} - LSS slave revision-number.
      * @see CiA305 "Inquire Identity Revision-Number Protocol" (§3.11.1.3)
      */
-    async inquireRevisionNumber(timeout = 20) {
-        const result = await new Promise((resolve, reject) => {
-            const timer = setTimeout(
-                () => reject(new LssError('timeout')), timeout);
-
-            this.pending[LssCommand.INQUIRE_REVISION_NUMBER] = {
-                resolve,
-                timer
-            };
-
-            this._sendLssRequest(LssCommand.INQUIRE_REVISION_NUMBER);
-        });
+    async inquireRevisionNumber(options = {}) {
+        const result = await this._inquire(
+            LssCommand.INQUIRE_REVISION_NUMBER, options);
 
         return result.readUInt32LE();
     }
@@ -653,22 +578,15 @@ class Lss extends Protocol {
     /**
      * Service: inquire identity serial-number.
      *
-     * @param {number} timeout - time until promise is rejected.
-     * @returns {Promise<number>} - LSS consumer serial-number.
+     * @param {object} [options] - optional arguments.
+     * @param {number} [options.timeout] - time in ms until the promise is
+     * rejected (default {@link Lss#timeout}).
+     * @returns {Promise<number>} - LSS slave serial-number.
      * @see CiA305 "Inquire Identity Serial-Number Protocol" (§3.11.1.4)
      */
-    async inquireSerialNumber(timeout = 20) {
-        const result = await new Promise((resolve, reject) => {
-            const timer = setTimeout(
-                () => reject(new LssError('timeout')), timeout);
-
-            this.pending[LssCommand.INQUIRE_SERIAL_NUMBER] = {
-                resolve,
-                timer
-            };
-
-            this._sendLssRequest(LssCommand.INQUIRE_SERIAL_NUMBER);
-        });
+    async inquireSerialNumber(options = {}) {
+        const result = await this._inquire(
+            LssCommand.INQUIRE_SERIAL_NUMBER, options);
 
         return result.readUInt32LE();
     }
@@ -676,26 +594,170 @@ class Lss extends Protocol {
     /**
      * Service: inquire node-ID.
      *
-     * @param {number} timeout - time until promise is rejected.
-     * @returns {Promise<number>} - LSS consumer node-ID. The value 255
-     * means that the node has no id.
+     * @param {object} [options] - optional arguments.
+     * @param {number} [options.timeout] - time in ms until the promise is
+     * rejected (default {@link Lss#timeout}).
+     * @returns {Promise<number>} - LSS slave node-ID. The value 255
+     * means that the node has no node-ID.
      * @see CiA305 "Inquire Node-ID Protocol" (§3.11.2)
      * @since 7.0.0
      */
-    async inquireNodeId(timeout = 20) {
-        const result = await new Promise((resolve, reject) => {
-            const timer = setTimeout(
-                () => reject(new LssError('timeout')), timeout);
-
-            this.pending[LssCommand.INQUIRE_NODE_ID] = {
-                resolve,
-                timer
-            };
-
-            this._sendLssRequest(LssCommand.INQUIRE_NODE_ID);
-        });
+    async inquireNodeId(options = {}) {
+        const result = await this._inquire(
+            LssCommand.INQUIRE_NODE_ID, options);
 
         return result.readUInt8();
+    }
+
+    /**
+     * Get the time-out of a service call.
+     *
+     * @param {object} options - the options argument of the service.
+     * @returns {number} time-out in ms.
+     * @private
+     */
+    _timeoutOf(options) {
+        if (options === null || typeof options !== 'object') {
+            throw new TypeError(
+                'options must be an object, for example { timeout: 20 }');
+        }
+
+        const timeout = options.timeout;
+        if (timeout === undefined)
+            return this._timeout;
+
+        if (typeof timeout !== 'number' || !(timeout > 0))
+            throw new RangeError('timeout must be a number of ms above 0');
+
+        return timeout;
+    }
+
+    /**
+     * Reserve the LSS master for one service. LSS has one response
+     * identifier for all LSS slaves, so only one service can be in progress.
+     *
+     * @private
+     */
+    _lock() {
+        if (this._busy) {
+            throw new LssError('another LSS service is in progress',
+                { code: 'ERR_LSS_BUSY' });
+        }
+
+        this._busy = true;
+    }
+
+    /**
+     * Do a confirmed LSS service.
+     *
+     * @param {LssCommand} command - command specifier of the response.
+     * @param {number} timeout - time in ms to wait for the response.
+     * @param {Function} send - function that sends the request.
+     * @returns {Promise<Buffer>} the 7 bytes that follow the command
+     * specifier in the response.
+     * @private
+     */
+    async _request(command, timeout, send) {
+        this._lock();
+        try {
+            return await new Promise((resolve, reject) => {
+                const timer = setTimeout(() => {
+                    this._pending = null;
+                    reject(new LssError(
+                        `no LSS response in ${timeout} ms`,
+                        { code: 'ERR_LSS_TIMEOUT' }));
+                }, timeout);
+
+                this._pending = { command, resolve, timer };
+
+                try {
+                    send();
+                }
+                catch (e) {
+                    clearTimeout(timer);
+                    this._pending = null;
+                    reject(e);
+                }
+            });
+        }
+        finally {
+            this._busy = false;
+        }
+    }
+
+    /**
+     * Do an LSS inquire service.
+     *
+     * @param {LssCommand} command - command specifier.
+     * @param {object} options - the options argument of the service.
+     * @returns {Promise<Buffer>} response data.
+     * @private
+     */
+    _inquire(command, options) {
+        const timeout = this._timeoutOf(options);
+        return this._request(
+            command, timeout, () => this._sendLssRequest(command));
+    }
+
+    /**
+     * Throw an error if the LSS slave confirmed that a service failed.
+     *
+     * @param {Buffer} result - response data.
+     * @param {object} messages - message for each error code.
+     * @private
+     */
+    _checkResult(result, messages) {
+        const errorCode = result[0];
+        if (errorCode === 0)
+            return;
+
+        let message = messages[errorCode];
+        if (message === undefined) {
+            message = (errorCode === 255)
+                ? 'Implementation specific error' : 'Unsupported error code';
+        }
+
+        throw new LssError(message, {
+            code: 'ERR_LSS_FAILURE',
+            errorCode,
+            specificErrorCode: result[1],
+        });
+    }
+
+    /**
+     * Send one Fastscan message and wait for the complete time-out.
+     *
+     * All LSS slaves that match send the same response. A response that
+     * arrives after the next message is sent is counted for that message,
+     * so the LSS master does not continue at the first response.
+     *
+     * @param {number} idNumber - value to compare.
+     * @param {number} bitCheck - lowest bit to compare, or 0x80 to start.
+     * @param {number} lssSub - part of the LSS address to compare.
+     * @param {number} lssNext - part of the LSS address of the next message.
+     * @param {number} timeout - time in ms to wait.
+     * @returns {Promise<boolean>} true if an LSS slave responded.
+     * @private
+     */
+    _fastscanCycle(idNumber, bitCheck, lssSub, lssNext, timeout) {
+        return new Promise((resolve, reject) => {
+            const data = Buffer.alloc(7);
+            data.writeUInt32LE(idNumber);
+            data[4] = bitCheck;
+            data[5] = lssSub;
+            data[6] = lssNext;
+
+            this._identified = false;
+            try {
+                this._sendLssRequest(LssCommand.FASTSCAN, data);
+            }
+            catch (e) {
+                reject(e);
+                return;
+            }
+
+            setTimeout(() => resolve(this._identified), timeout);
+        });
     }
 
     /**
@@ -709,8 +771,8 @@ class Lss extends Protocol {
             if(obj1018)
                 this._addEntry(obj1018);
 
-            this.addEdsCallback('newEntry', (obj) => this._addEntry(obj));
-            this.addEdsCallback('removeEntry', (obj) => this._removeEntry(obj));
+            this.addOdCallback('newEntry', (obj) => this._addEntry(obj));
+            this.addOdCallback('removeEntry', (obj) => this._removeEntry(obj));
 
             super.start();
         }
@@ -723,8 +785,8 @@ class Lss extends Protocol {
      */
     stop() {
         if(this.started) {
-            this.removeEdsCallback('newEntry');
-            this.removeEdsCallback('removeEntry');
+            this.removeOdCallback('newEntry');
+            this.removeOdCallback('removeEntry');
 
             const obj1018 = this.od.getEntry(0x1018);
             if(obj1018)
@@ -741,7 +803,7 @@ class Lss extends Protocol {
      * @param {number} message.id - CAN message identifier.
      * @param {Buffer} message.data - CAN message data;
      * @fires Lss#changeMode
-     * @fires Lss#changeDeviceId
+     * @fires Lss#changeNodeId
      * @fires Protocol#warning
      * @override
      */
@@ -758,17 +820,30 @@ class Lss extends Protocol {
 
         if (id === 0x7e4) {
             const cs = data[0];
-            if (this.pending[cs] !== undefined) {
-                clearTimeout(this.pending[cs].timer);
-                this.pending[cs].resolve(data.slice(1));
+            if (cs === LssCommand.IDENTIFY_SLAVE) {
+                this._identified = true;
+                return;
+            }
+
+            // A response that is late, or that no service waits for, is
+            // ignored.
+            const pending = this._pending;
+            if (pending !== null && pending.command === cs) {
+                this._pending = null;
+                clearTimeout(pending.timer);
+                pending.resolve(data.subarray(1));
             }
         }
         else if (id === 0x7e5) {
+            // The LSS slave is available only when the module is started.
+            if (!this.started)
+                return;
+
             const cs = data[0];
 
             if (cs === LssCommand.FASTSCAN) {
                 // Fastscan is only available for unconfigured nodes.
-                if (this.deviceId)
+                if (this.nodeId)
                     return;
 
                 const bitCheck = data[5];
@@ -778,7 +853,7 @@ class Lss extends Protocol {
                 if (bitCheck === 0x80) {
                     // Reset state
                     this.scanState = 0;
-                    this._sendLssResponse(0x4f);
+                    this._sendLssResponse(LssCommand.IDENTIFY_SLAVE);
                 }
                 else if (this.scanState === lssSub) {
                     if (bitCheck > 0x1f || lssSub > 3 || lssNext > 3)
@@ -818,7 +893,7 @@ class Lss extends Protocol {
                         if (bitCheck === 0 && lssNext < lssSub)
                             this.setMode(LssMode.CONFIGURATION);
 
-                        this._sendLssResponse(0x4f);
+                        this._sendLssResponse(LssCommand.IDENTIFY_SLAVE);
                     }
                 }
                 return;
@@ -872,15 +947,17 @@ class Lss extends Protocol {
 
                     try {
                         /**
-                         * LssCommand.CONFIGURE_NODE_ID was received. The
-                         * value 255 means that the device has no id. A
-                         * device that is in operation uses the new id
-                         * after the NMT service reset communication.
+                         * The LSS master configured the node-ID. The
+                         * value 255 means that the node has no node-ID.
+                         * A device that is in operation uses the new
+                         * node-ID after the NMT service reset
+                         * communication.
                          *
-                         * @event Lss#changeDeviceId
+                         * @event Lss#changeNodeId
                          * @type {number}
+                         * @since 7.0.0
                          */
-                        this.emit('changeDeviceId', data[1]);
+                        this.emit('changeNodeId', data[1]);
                         this._sendLssResponse(cs, 0);
                     }
                     catch (e) {
@@ -919,7 +996,7 @@ class Lss extends Protocol {
 
                 case LssCommand.INQUIRE_NODE_ID:
                     // The id 255 means "not configured"
-                    this._sendLssResponse(cs, this.deviceId || 0xFF);
+                    this._sendLssResponse(cs, this.nodeId || 0xFF);
                     return;
             }
         }

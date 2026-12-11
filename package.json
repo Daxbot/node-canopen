@@ -3,6 +3,10 @@
   "version": "6.2.1",
   "description": "CANopen implementation for Javascript",
   "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
   "scripts": {
     "test": "mocha ./test/test*.js ./test/functions/test*.js ./test/protocol/test*.js",
     "test:examples": "mocha ./test/examples/test*.js",
@@ -26,8 +30,7 @@
   ],
   "dependencies": {
     "canopen-eds": "^0.7.1",
-    "canopen-xdd": "^0.4.3",
-    "node-crc": "^1.3.2"
+    "canopen-xdd": "^0.4.3"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -43,12 +46,16 @@
     "socketcan": "^3.0.0"
   },
   "engines": {
-    "node": ">=14"
+    "node": ">=18"
   },
   "overrides": {
     "mocha": {
       "glob": "^14.0.9",
       "minimatch": "^11.0.12"
     }
-  }
+  },
+  "files": [
+    "index.js",
+    "source"
+  ]
 }

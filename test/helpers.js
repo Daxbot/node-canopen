@@ -45,11 +45,11 @@ function connect(...devices) {
 /**
  * Create devices that share a bus.
  *
- * @param {...number} ids - device identifiers.
+ * @param {...number} ids - node-IDs.
  * @returns {Array<Device>} the new devices.
  */
 function createBus(...ids) {
-    const devices = ids.map((id) => createDevice({ id }));
+    const devices = ids.map((nodeId) => createDevice({ nodeId }));
     connect(...devices);
     return devices;
 }

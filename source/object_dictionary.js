@@ -795,6 +795,7 @@ class ObjectDictionary extends EventEmitter {
         if (!isModel(source))
             throw new TypeError('source must be an Eds or a model object');
 
+        this._updateListener = (obj) => this._emitUpdate(obj);
         this._loadModel(source);
     }
 
@@ -840,8 +841,7 @@ class ObjectDictionary extends EventEmitter {
      */
     get nrOfRXPDO() {
         let count = 0;
-        for (let index of Object.keys(this._dataObjects)) {
-            index = parseInt(index, 16);
+        for (const index of this.keys()) {
             if (index >= 0x1400 && index <= 0x15FF)
                 count++;
         }
@@ -856,8 +856,7 @@ class ObjectDictionary extends EventEmitter {
      */
     get nrOfTXPDO() {
         let count = 0;
-        for (let index of Object.keys(this._dataObjects)) {
-            index = parseInt(index, 16);
+        for (const index of this.keys()) {
             if (index >= 0x1800 && index <= 0x19FF)
                 count++;
         }
@@ -965,9 +964,10 @@ class ObjectDictionary extends EventEmitter {
         // Keep the model entries for the fields that DataObject does not use.
         this._modelObjects = model.objects || {};
 
-        this._dataObjects = {};
+        this._dataObjects = new Map();
+        this._sortedKeys = null;
         this._nodeId = 0;
-        this.nameLookup = {};
+        this._nameLookup = new Map();
 
         for (const [key, entry] of Object.entries(this._modelObjects)) {
             const index = Number(key);
@@ -1012,33 +1012,51 @@ class ObjectDictionary extends EventEmitter {
     }
 
     /**
-     * Returns a new iterator object that iterates the keys for each entry.
+     * Get the index of each entry, in ascending order.
      *
-     * @returns {Iterable.<string>} Iterable keys.
-     * @since 6.0.0
+     * @returns {Array<number>} the indexes.
+     * @private
      */
-    keys() {
-        return Object.keys(this._dataObjects).values();
+    _keys() {
+        if (this._sortedKeys === null) {
+            this._sortedKeys = Array.from(this._dataObjects.keys())
+                .sort((a, b) => a - b);
+        }
+
+        return this._sortedKeys;
     }
 
     /**
-     * Returns a new iterator object that iterates DataObjects.
+     * Returns a new iterator object that iterates the index of each entry,
+     * in ascending order.
+     *
+     * @returns {Iterable.<number>} Iterable indexes.
+     * @since 6.0.0
+     */
+    keys() {
+        return this._keys().slice().values();
+    }
+
+    /**
+     * Returns a new iterator object that iterates DataObjects, in ascending
+     * order of the index.
      *
      * @returns {Iterable.<DataObject>} Iterable DataObjects.
      * @since 6.0.0
      */
     values() {
-        return Object.values(this._dataObjects).values();
+        return this._keys().map((k) => this._dataObjects.get(k)).values();
     }
 
     /**
-     * Returns a new iterator object that iterates key/DataObjects pairs.
+     * Returns a new iterator object that iterates index/DataObject pairs, in
+     * ascending order of the index.
      *
-     * @returns {Iterable.<Array>} Iterable [key, DataObjects].
+     * @returns {Iterable.<Array>} Iterable [index, DataObject].
      * @since 6.0.0
      */
     entries() {
-        return Object.entries(this._dataObjects).values();
+        return this._keys().map((k) => [k, this._dataObjects.get(k)]).values();
     }
 
     /**
@@ -1085,16 +1103,16 @@ class ObjectDictionary extends EventEmitter {
     }
 
     /**
-     * Get a data object by name.
+     * Get the data objects that have a name.
      *
      * @param {string} name - name of the data object.
      * @returns {Array<DataObject>} - all entries matching name.
      * @since 6.0.0
      */
     findEntry(name) {
-        const result = this.nameLookup[name];
+        const result = this._nameLookup.get(name);
         if (result !== undefined)
-            return result;
+            return result.slice();
 
         return [];
     }
@@ -1103,25 +1121,16 @@ class ObjectDictionary extends EventEmitter {
      * Get a data object by index.
      *
      * @param {number} index - index of the data object.
-     * @returns {DataObject | null} - entry matching index.
+     * @returns {DataObject | undefined} the entry, or undefined if it does
+     * not exist.
      */
     getEntry(index) {
-        let entry = null;
-        if (typeof index === 'string') {
-            // Name lookup
-            entry = this.findEntry(index);
-            if (entry.length > 1)
-                throw new EdsError('duplicate entry');
-
-            entry = entry[0];
-        }
-        else {
-            // Index lookup.
-            const key = index.toString(16).padStart(4, '0');
-            entry = this._dataObjects[key];
+        if (typeof index !== 'number') {
+            throw new TypeError(
+                'index must be a number (use findEntry to search by name)');
         }
 
-        return entry;
+        return this._dataObjects.get(index);
     }
 
     /**
@@ -1133,29 +1142,32 @@ class ObjectDictionary extends EventEmitter {
      * @fires ObjectDictionary#newEntry
      */
     addEntry(index, data) {
-        if (typeof index !== 'number')
-            throw new TypeError('index must be a number');
+        if (!Number.isInteger(index) || index < 0 || index > 0xFFFF)
+            throw new TypeError('index must be an integer in [0-0xFFFF]');
 
         const key = index.toString(16).padStart(4, '0');
-        if (this._dataObjects[key] !== undefined)
+        if (this._dataObjects.has(index))
             throw new EdsError(`${key} already exists`);
 
         const entry = new DataObject(key, data, this._nodeId);
 
         /**
-         * A DataObject was added to the Eds.
+         * A DataObject was added to the ObjectDictionary.
          *
          * @event ObjectDictionary#newEntry
          * @type {DataObject}
          */
         this.emit('newEntry', entry);
 
-        this._dataObjects[key] = entry;
+        this._dataObjects.set(index, entry);
+        this._sortedKeys = null;
+        entry.addListener('update', this._updateListener);
 
-        if (this.nameLookup[entry.parameterName] === undefined)
-            this.nameLookup[entry.parameterName] = [];
-
-        this.nameLookup[entry.parameterName].push(entry);
+        const names = this._nameLookup.get(entry.parameterName);
+        if (names === undefined)
+            this._nameLookup.set(entry.parameterName, [entry]);
+        else
+            names.push(entry);
 
         return entry;
     }
@@ -1172,16 +1184,19 @@ class ObjectDictionary extends EventEmitter {
         if (entry === undefined)
             throw new EdsError(`${index.toString(16)} does not exist`);
 
-        this.nameLookup[entry.parameterName].splice(
-            this.nameLookup[entry.parameterName].indexOf(entry), 1);
+        const names = this._nameLookup.get(entry.parameterName);
+        if (names !== undefined) {
+            names.splice(names.indexOf(entry), 1);
+            if (names.length === 0)
+                this._nameLookup.delete(entry.parameterName);
+        }
 
-        if (this.nameLookup[entry.parameterName].length === 0)
-            delete this.nameLookup[entry.parameterName];
-
-        delete this._dataObjects[entry.key];
+        this._dataObjects.delete(index);
+        this._sortedKeys = null;
+        entry.removeListener('update', this._updateListener);
 
         /**
-         * A DataObject was removed from the Eds.
+         * A DataObject was removed from the ObjectDictionary.
          *
          * @event ObjectDictionary#removeEntry
          * @type {DataObject}
@@ -1194,22 +1209,17 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get a sub-entry.
      *
-     * @param {number | string} index - index or name of the data object.
+     * @param {number} index - index of the data object.
      * @param {number} subIndex - subIndex of the data object.
-     * @returns {DataObject | null} - the sub-entry or null.
+     * @returns {DataObject | undefined} the sub-entry, or undefined if the
+     * entry or the sub-entry does not exist.
      */
     getSubEntry(index, subIndex) {
         const entry = this.getEntry(index);
+        if (entry === undefined || entry.subNumber === undefined)
+            return undefined;
 
-        if (entry === undefined)
-            throw new EdsError(`${index.toString(16)} does not exist`);
-
-        if (entry.subNumber === undefined) {
-            throw new EdsError(
-                `${index.toString(16)} does not support sub objects`);
-        }
-
-        return entry.at(subIndex) || null;
+        return entry.at(subIndex);
     }
 
     /**
@@ -1261,9 +1271,161 @@ class ObjectDictionary extends EventEmitter {
     }
 
     /**
+     * Get the data object that a multiplexer (index and sub-index) selects.
+     *
+     * Sub-index 0 of an entry that has no sub-entries is the entry. This is
+     * the same rule that the SDO services use.
+     *
+     * @param {number} index - index of the data object.
+     * @param {number} subIndex - sub-index of the data object.
+     * @returns {DataObject} the data object.
+     * @throws {EdsError} if the data object does not exist.
+     * @see CiA301 "SDO services" (§7.2.4.2)
+     * @private
+     */
+    _require(index, subIndex) {
+        if (!Number.isInteger(subIndex) || subIndex < 0 || subIndex > 0xFF)
+            throw new TypeError('subIndex must be an integer in [0-255]');
+
+        const entry = this.getEntry(index);
+        let obj;
+        if (entry !== undefined) {
+            if (entry.subNumber !== undefined)
+                obj = entry.at(subIndex);
+            else if (subIndex === 0)
+                obj = entry;
+        }
+
+        if (obj === undefined) {
+            const tag = `0x${index.toString(16)}sub${subIndex}`;
+            throw new EdsError(`entry ${tag} does not exist`);
+        }
+
+        return obj;
+    }
+
+    /**
+     * Get the value of a data object.
+     *
+     * @param {number} index - index of the data object.
+     * @param {number} [subIndex] - sub-index of the data object. Use 0, the
+     * default, for an entry that has no sub-entries.
+     * @returns {number | bigint | string | Date} the value.
+     * @throws {EdsError} if the data object does not exist.
+     * @since 7.0.0
+     */
+    getValue(index, subIndex = 0) {
+        return this._require(index, subIndex).value;
+    }
+
+    /**
+     * Set the value of a data object.
+     *
+     * @param {number} index - index of the data object.
+     * @param {number} subIndex - sub-index of the data object. Use 0 for an
+     * entry that has no sub-entries.
+     * @param {number | bigint | string | Date} value - value to set.
+     * @throws {EdsError} if the data object does not exist.
+     * @since 7.0.0
+     */
+    setValue(index, subIndex, value) {
+        if (value === undefined) {
+            throw new TypeError(
+                'value must be defined (call setValue(index, subIndex, value))');
+        }
+
+        this._require(index, subIndex).value = value;
+    }
+
+    /**
+     * Get the raw data of a data object.
+     *
+     * @param {number} index - index of the data object.
+     * @param {number} [subIndex] - sub-index of the data object. Use 0, the
+     * default, for an entry that has no sub-entries.
+     * @returns {Buffer} the raw data.
+     * @throws {EdsError} if the data object does not exist.
+     * @since 7.0.0
+     */
+    getRaw(index, subIndex = 0) {
+        return this._require(index, subIndex).raw;
+    }
+
+    /**
+     * Set the raw data of a data object.
+     *
+     * @param {number} index - index of the data object.
+     * @param {number} subIndex - sub-index of the data object. Use 0 for an
+     * entry that has no sub-entries.
+     * @param {Buffer} raw - raw data to set.
+     * @throws {EdsError} if the data object does not exist.
+     * @since 7.0.0
+     */
+    setRaw(index, subIndex, raw) {
+        if (!Buffer.isBuffer(raw)) {
+            throw new TypeError(
+                'raw must be a Buffer (call setRaw(index, subIndex, raw))');
+        }
+
+        this._require(index, subIndex).raw = raw;
+    }
+
+    /**
+     * Get the scale factor of a data object.
+     *
+     * @param {number} index - index of the data object.
+     * @param {number} [subIndex] - sub-index of the data object. Use 0, the
+     * default, for an entry that has no sub-entries.
+     * @returns {number | undefined} the scale factor.
+     * @throws {EdsError} if the data object does not exist.
+     * @since 7.0.0
+     */
+    getScale(index, subIndex = 0) {
+        return this._require(index, subIndex).scaleFactor;
+    }
+
+    /**
+     * Set the scale factor of a data object.
+     *
+     * @param {number} index - index of the data object.
+     * @param {number} subIndex - sub-index of the data object. Use 0 for an
+     * entry that has no sub-entries.
+     * @param {number} scaleFactor - scale factor to set.
+     * @throws {EdsError} if the data object does not exist.
+     * @since 7.0.0
+     */
+    setScale(index, subIndex, scaleFactor) {
+        if (typeof scaleFactor !== 'number') {
+            throw new TypeError('scaleFactor must be a number '
+                + '(call setScale(index, subIndex, scaleFactor))');
+        }
+
+        this._require(index, subIndex).scaleFactor = scaleFactor;
+    }
+
+    /**
+     * Emit the update event.
+     *
+     * @param {DataObject} obj - the data object that changed.
+     * @fires ObjectDictionary#update
+     * @private
+     */
+    _emitUpdate(obj) {
+        /**
+         * The value of a data object changed. The data object is an entry
+         * or a sub-entry.
+         *
+         * @event ObjectDictionary#update
+         * @type {DataObject}
+         * @since 7.0.0
+         */
+        this.emit('update', obj);
+    }
+
+    /**
      * Get object 0x1001 - Error register.
      *
-     * @returns {number} error register value.
+     * @returns {number | undefined} error register value, or undefined if the object does not exist.
      * @since 6.0.0
      */
     getErrorRegister() {
@@ -1271,7 +1433,7 @@ class ObjectDictionary extends EventEmitter {
         if (obj1001)
             return obj1001.value;
 
-        return null;
+        return undefined;
     }
 
     /**
@@ -1367,7 +1529,7 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1002 - Manufacturer status register.
      *
-     * @returns {number} status register value.
+     * @returns {number | undefined} status register value, or undefined if the object does not exist.
      * @since 6.0.0
      */
     getStatusRegister() {
@@ -1375,7 +1537,7 @@ class ObjectDictionary extends EventEmitter {
         if (obj1002)
             return obj1002.value;
 
-        return null;
+        return undefined;
     }
 
     /**
@@ -1541,7 +1703,7 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1005 - COB-ID SYNC.
      *
-     * @returns {number} Sync COB-ID.
+     * @returns {number | undefined} Sync COB-ID, or undefined if the object does not exist.
      * @since 6.0.0
      */
     getSyncCobId() {
@@ -1549,7 +1711,7 @@ class ObjectDictionary extends EventEmitter {
         if (obj1005)
             return obj1005.raw.readUInt16LE() & 0x7FF;
 
-        return null;
+        return undefined;
     }
 
     /**
@@ -1629,7 +1791,7 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1006 - Communication cycle period.
      *
-     * @returns {number} Sync interval in μs.
+     * @returns {number | undefined} Sync interval in μs, or undefined if the object does not exist.
      * @since 6.0.0
      */
     getSyncCyclePeriod() {
@@ -1637,7 +1799,7 @@ class ObjectDictionary extends EventEmitter {
         if (obj1006)
             return obj1006.value;
 
-        return null;
+        return undefined;
     }
 
     /**
@@ -1784,7 +1946,7 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1012 - COB-ID TIME.
      *
-     * @returns {number} Time COB-ID.
+     * @returns {number | undefined} Time COB-ID, or undefined if the object does not exist.
      * @since 6.0.0
      */
     getTimeCobId() {
@@ -1792,7 +1954,7 @@ class ObjectDictionary extends EventEmitter {
         if (obj1012)
             return obj1012.raw.readUInt16LE() & 0x7FF;
 
-        return null;
+        return undefined;
     }
 
     /**
@@ -1916,7 +2078,7 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1014 - COB-ID EMCY.
      *
-     * @returns {number} Emcy COB-ID.
+     * @returns {number | undefined} Emcy COB-ID, or undefined if the object does not exist.
      * @since 6.0.0
      */
     getEmcyCobId() {
@@ -1924,7 +2086,7 @@ class ObjectDictionary extends EventEmitter {
         if (obj1014)
             return obj1014.raw.readUInt16LE() & 0x7FF;
 
-        return null;
+        return undefined;
     }
 
     /**
@@ -2002,7 +2164,7 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1015 - Inhibit time EMCY.
      *
-     * @returns {number} Emcy inhibit time in 100 μs.
+     * @returns {number | undefined} Emcy inhibit time in 100 μs, or undefined if the object does not exist.
      * @since 6.0.0
      */
     getEmcyInhibitTime() {
@@ -2010,7 +2172,7 @@ class ObjectDictionary extends EventEmitter {
         if (obj1015)
             return obj1015.value;
 
-        return null;
+        return undefined;
     }
 
     /**
@@ -2040,7 +2202,7 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1016 - Consumer heartbeat time.
      *
-     * @returns {Array<object>} [{ deviceId, heartbeatTime } ... ]
+     * @returns {Array<object>} [{ nodeId, heartbeatTime } ... ]
      * @since 6.0.0
      */
     getHeartbeatConsumers() {
@@ -2055,10 +2217,10 @@ class ObjectDictionary extends EventEmitter {
                     continue;
 
                 const heartbeatTime = subObj.raw.readUInt16LE(0);
-                const deviceId = subObj.raw.readUInt8(2);
+                const nodeId = subObj.raw.readUInt8(2);
 
-                if (deviceId > 0 && deviceId <= 127)
-                    consumers.push({ deviceId, heartbeatTime });
+                if (nodeId > 0 && nodeId <= 127)
+                    consumers.push({ nodeId, heartbeatTime });
             }
         }
 
@@ -2071,7 +2233,7 @@ class ObjectDictionary extends EventEmitter {
      * - bit 16..23 - Node-ID of producer.
      * - bit 24..31 - Reserved (0x00);
      *
-     * @param {number} deviceId - device identifier [1-127].
+     * @param {number} nodeId - node-ID [1-127].
      * @param {number} timeout - milliseconds before a timeout is reported.
      * @param {object} [options] - DataObject creation options.
      * @param {number} [options.subIndex] - index to store the entry.
@@ -2079,12 +2241,12 @@ class ObjectDictionary extends EventEmitter {
      * @param {boolean} [options.saveDefault] - save value as default.
      * @since 6.0.0
      */
-    addHeartbeatConsumer(deviceId, timeout, options = {}) {
-        if (deviceId < 1 || deviceId > 0x7F)
-            throw RangeError('deviceId must be in range [1-127]');
+    addHeartbeatConsumer(nodeId, timeout, options = {}) {
+        if (nodeId < 1 || nodeId > 0x7F)
+            throw new RangeError('nodeId must be in range [1-127]');
 
         if (timeout < 0 || timeout > 0xffff)
-            throw RangeError('timeout must be in range [0-65535]');
+            throw new RangeError('timeout must be in range [0-65535]');
 
         let obj1016 = this.getEntry(0x1016);
         if (obj1016 === undefined) {
@@ -2096,9 +2258,9 @@ class ObjectDictionary extends EventEmitter {
 
         for (let i = 1; i <= obj1016.at(0).value; ++i) {
             const subObj = obj1016.at(i);
-            if (subObj && subObj.raw.readUInt8(2) === deviceId) {
-                deviceId = '0x' + deviceId.toString(16);
-                throw new EdsError(`consumer for ${deviceId} already exists`);
+            if (subObj && subObj.raw.readUInt8(2) === nodeId) {
+                nodeId = '0x' + nodeId.toString(16);
+                throw new EdsError(`consumer for ${nodeId} already exists`);
             }
         }
 
@@ -2118,14 +2280,14 @@ class ObjectDictionary extends EventEmitter {
 
         // Install sub entry
         const subObj = this.addSubEntry(0x1016, subIndex, {
-            parameterName: `Device 0x${deviceId.toString(16)}`,
+            parameterName: `Device 0x${nodeId.toString(16)}`,
             dataType: DataType.UNSIGNED32,
             accessType: options.accessType || AccessType.READ_WRITE,
         });
 
         const raw = Buffer.alloc(4);
         raw.writeUInt16LE(timeout, 0);
-        raw.writeUInt8(deviceId, 2);
+        raw.writeUInt8(nodeId, 2);
 
         subObj.raw = raw;
         if (options.saveDefault)
@@ -2135,10 +2297,10 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Remove an entry from object 0x1016 - Consumer heartbeat time.
      *
-     * @param {number} deviceId - id of the entry to remove.
+     * @param {number} nodeId - node-ID of the entry to remove.
      * @since 6.0.0
      */
-    removeHeartbeatConsumer(deviceId) {
+    removeHeartbeatConsumer(nodeId) {
         const obj1016 = this.getEntry(0x1016);
         if (obj1016 !== undefined) {
             const maxSubIndex = obj1016.at(0).value;
@@ -2147,7 +2309,7 @@ class ObjectDictionary extends EventEmitter {
                 if (subObj === undefined)
                     continue;
 
-                if (subObj.raw.readUInt8(2) === deviceId) {
+                if (subObj.raw.readUInt8(2) === nodeId) {
                     obj1016.removeSubObject(i);
                     break;
                 }
@@ -2158,7 +2320,7 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1017 - Producer heartbeat time.
      *
-     * @returns {number} heartbeat time in ms.
+     * @returns {number | undefined} heartbeat time in ms, or undefined if the object does not exist.
      * @since 6.0.0
      */
     getHeartbeatProducerTime() {
@@ -2166,7 +2328,7 @@ class ObjectDictionary extends EventEmitter {
         if (obj1017)
             return obj1017.value;
 
-        return null;
+        return undefined;
     }
 
     /**
@@ -2198,7 +2360,7 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1018 - Identity object.
      *
-     * @returns {object | null} identity.
+     * @returns {object | undefined} identity, or undefined if the object does not exist.
      * @since 6.0.0
      */
     getIdentity() {
@@ -2212,7 +2374,7 @@ class ObjectDictionary extends EventEmitter {
             };
         }
 
-        return null;
+        return undefined;
     }
 
     /**
@@ -2296,7 +2458,7 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1019 - Synchronous counter overflow value.
      *
-     * @returns {number} Sync counter overflow value.
+     * @returns {number | undefined} Sync counter overflow value, or undefined if the object does not exist.
      * @since 6.0.0
      */
     getSyncOverflow() {
@@ -2304,7 +2466,7 @@ class ObjectDictionary extends EventEmitter {
         if (obj1019)
             return obj1019.value;
 
-        return null;
+        return undefined;
     }
 
     /**
@@ -2379,7 +2541,7 @@ class ObjectDictionary extends EventEmitter {
      */
     addEmcyConsumer(cobId, options = {}) {
         if (cobId > 0x7FF)
-            throw RangeError('CAN extended frames not supported');
+            throw new RangeError('CAN extended frames not supported');
 
         let obj1028 = this.getEntry(0x1028);
         if (!obj1028) {
@@ -2457,25 +2619,22 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get SDO server parameters.
      *
-     * @returns {Array<object>} [{ deviceId, cobIdTx, cobIdRx } ... ]
+     * @returns {Array<object>} [{ index, sdoNumber, nodeId, cobIdTx,
+     * cobIdRx } ... ]. The SDO number is in the range [1-128]. The node-ID
+     * is the SDO client, or 0 for any client.
+     * @see CiA301 "SDO services" (§7.2.4.2)
      * @since 6.0.0
      */
     getSdoServerParameters() {
         const parameters = [];
 
-        for (let [index, entry] of this.entries()) {
-            index = parseInt(index, 16);
+        for (const [index, entry] of this.entries()) {
             if (index < 0x1200 || index > 0x127F)
                 continue;
 
-            const result = this._parseSdoParameter(entry);
-            if (result) {
-                parameters.push({
-                    cobIdRx: result[0],
-                    cobIdTx: result[1],
-                    deviceId: result[2],
-                });
-            }
+            const result = this._parseSdoServerParameter(entry);
+            if (result)
+                parameters.push(result);
         }
 
         return parameters;
@@ -2496,7 +2655,7 @@ class ObjectDictionary extends EventEmitter {
      * Sub-index 3 (optional):
      * - bit 0..7 - Node-ID of the SDO client.
      *
-     * @param {number} deviceId - device identifier [0-127]. The value 0
+     * @param {number} nodeId - node-ID [0-127]. The value 0
      * means any client.
      * @param {number} cobIdTx - COB-ID for outgoing messages (to client).
      * @param {number} cobIdRx - COB-ID for incoming messages (from client).
@@ -2508,10 +2667,10 @@ class ObjectDictionary extends EventEmitter {
      * @since 6.0.0
      */
     addSdoServerParameter(
-        deviceId, cobIdTx = 0x580, cobIdRx = 0x600, options = {}) {
+        nodeId, cobIdTx = 0x580, cobIdRx = 0x600, options = {}) {
 
-        if (deviceId < 0 || deviceId > 0x7F)
-            throw RangeError('deviceId must be in range [0-127]');
+        if (nodeId < 0 || nodeId > 0x7F)
+            throw new RangeError('nodeId must be in range [0-127]');
 
         let index = options.index;
         if (index) {
@@ -2551,57 +2710,54 @@ class ObjectDictionary extends EventEmitter {
 
         subObj1.value = cobIdRx;
         subObj2.value = cobIdTx;
-        subObj3.value = deviceId;
+        subObj3.value = nodeId;
 
         if (options.saveDefault) {
             subObj1.defaultValue = cobIdRx;
             subObj2.defaultValue = cobIdTx;
-            subObj3.defaultValue = deviceId;
+            subObj3.defaultValue = nodeId;
         }
 
         /**
-         * A SDO server parameter object was added.
+         * An SDO server parameter object was added.
          *
-         * @event ObjectDictionary#newSdoClient
+         * @event ObjectDictionary#newSdoServerParameter
          * @type {object}
+         * @property {number} index - index of the parameter object.
+         * @property {number} sdoNumber - SDO number [1-128].
+         * @property {number} cobIdRx - COB-ID client to server.
+         * @property {number} cobIdTx - COB-ID server to client.
+         * @property {number} nodeId - node-ID of the SDO client, or 0.
+         * @since 7.0.0
          */
-        const parsed = this._parseSdoParameter(obj);
-        if (parsed) {
-            this.emit('newSdoClient', {
-                cobIdRx: parsed[0],
-                cobIdTx: parsed[1],
-                deviceId: parsed[2],
-            });
-        }
+        const parsed = this._parseSdoServerParameter(obj);
+        if (parsed)
+            this.emit('newSdoServerParameter', parsed);
     }
 
     /**
      * Remove an SDO server parameter object.
      *
-     * @param {number} deviceId - device identifier [1-127].
+     * @param {number} nodeId - node-ID [1-127].
      * @since 6.0.0
      */
-    removeSdoServerParameter(deviceId) {
-        for (let [index, entry] of this.entries()) {
-            index = parseInt(index, 16);
+    removeSdoServerParameter(nodeId) {
+        for (const [index, entry] of this.entries()) {
             if (index < 0x1200 || index > 0x127F)
                 continue;
 
-            const result = this._parseSdoParameter(entry);
-            if (result && result[2] === deviceId) {
+            const result = this._parseSdoServerParameter(entry);
+            if (result && result.nodeId === nodeId) {
                 this.removeEntry(index);
 
                 /**
-                 * A SDO server parameter object was removed.
+                 * An SDO server parameter object was removed.
                  *
-                 * @event ObjectDictionary#removeSdoClient
+                 * @event ObjectDictionary#removeSdoServerParameter
                  * @type {object}
+                 * @since 7.0.0
                  */
-                this.emit('removeSdoClient', {
-                    cobIdRx: result[0],
-                    cobIdTx: result[1],
-                    deviceId: result[2],
-                });
+                this.emit('removeSdoServerParameter', result);
 
                 break;
             }
@@ -2611,25 +2767,22 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get SDO client parameters.
      *
-     * @returns {Array<object>} [{ deviceId, cobIdTx, cobIdRx } ... ]
+     * @returns {Array<object>} [{ index, sdoNumber, nodeId, cobIdTx,
+     * cobIdRx } ... ]. The SDO number is in the range [1-128]. The node-ID
+     * is the SDO server.
+     * @see CiA301 "SDO services" (§7.2.4.2)
      * @since 6.0.0
      */
     getSdoClientParameters() {
         const parameters = [];
 
-        for (let [index, entry] of this.entries()) {
-            index = parseInt(index, 16);
+        for (const [index, entry] of this.entries()) {
             if (index < 0x1280 || index > 0x12FF)
                 continue;
 
-            const result = this._parseSdoParameter(entry);
-            if (result) {
-                parameters.push({
-                    cobIdTx: result[0],
-                    cobIdRx: result[1],
-                    deviceId: result[2],
-                });
-            }
+            const result = this._parseSdoClientParameter(entry);
+            if (result)
+                parameters.push(result);
         }
 
         return parameters;
@@ -2650,7 +2803,7 @@ class ObjectDictionary extends EventEmitter {
      * Sub-index 3:
      * - bit 0..7 - Node-ID of the SDO server.
      *
-     * @param {number} deviceId - device identifier [1-127].
+     * @param {number} nodeId - node-ID [1-127].
      * @param {number} cobIdTx - COB-ID for outgoing messages (to server).
      * @param {number} cobIdRx - COB-ID for incoming messages (from server).
      * @param {object} [options] - DataObject creation options.
@@ -2661,10 +2814,10 @@ class ObjectDictionary extends EventEmitter {
      * @since 6.0.0
      */
     addSdoClientParameter(
-        deviceId, cobIdTx = 0x600, cobIdRx = 0x580, options = {}) {
+        nodeId, cobIdTx = 0x600, cobIdRx = 0x580, options = {}) {
 
-        if (!deviceId || deviceId < 1 || deviceId > 0x7F)
-            throw new RangeError('deviceId must be in range [1-127]');
+        if (!nodeId || nodeId < 1 || nodeId > 0x7F)
+            throw new RangeError('nodeId must be in range [1-127]');
 
         let index = options.index;
         if (index) {
@@ -2704,57 +2857,54 @@ class ObjectDictionary extends EventEmitter {
 
         subObj1.value = cobIdTx;
         subObj2.value = cobIdRx;
-        subObj3.value = deviceId;
+        subObj3.value = nodeId;
 
         if (options.saveDefault) {
             subObj1.defaultValue = cobIdTx;
             subObj2.defaultValue = cobIdRx;
-            subObj3.defaultValue = deviceId;
+            subObj3.defaultValue = nodeId;
         }
 
         /**
          * An SDO client parameter object was added.
          *
-         * @event ObjectDictionary#newSdoServer
+         * @event ObjectDictionary#newSdoClientParameter
          * @type {object}
+         * @property {number} index - index of the parameter object.
+         * @property {number} sdoNumber - SDO number [1-128].
+         * @property {number} cobIdTx - COB-ID client to server.
+         * @property {number} cobIdRx - COB-ID server to client.
+         * @property {number} nodeId - node-ID of the SDO server.
+         * @since 7.0.0
          */
-        const parsed = this._parseSdoParameter(obj);
-        if (parsed) {
-            this.emit('newSdoServer', {
-                cobIdTx: parsed[0],
-                cobIdRx: parsed[1],
-                deviceId: parsed[2],
-            });
-        }
+        const parsed = this._parseSdoClientParameter(obj);
+        if (parsed)
+            this.emit('newSdoClientParameter', parsed);
     }
 
     /**
      * Remove an SDO client parameter object.
      *
-     * @param {number} deviceId - device identifier [1-127].
+     * @param {number} nodeId - node-ID [1-127].
      * @since 6.0.0
      */
-    removeSdoClientParameter(deviceId) {
-        for (let [index, entry] of this.entries()) {
-            index = parseInt(index, 16);
+    removeSdoClientParameter(nodeId) {
+        for (const [index, entry] of this.entries()) {
             if (index < 0x1280 || index > 0x12FF)
                 continue;
 
-            const result = this._parseSdoParameter(entry);
-            if (result && result[2] === deviceId) {
+            const result = this._parseSdoClientParameter(entry);
+            if (result && result.nodeId === nodeId) {
                 this.removeEntry(index);
 
                 /**
                  * An SDO client parameter object was removed.
                  *
-                 * @event ObjectDictionary#removeSdoServer
+                 * @event ObjectDictionary#removeSdoClientParameter
                  * @type {object}
+                 * @since 7.0.0
                  */
-                this.emit('removeSdoServer', {
-                    cobIdTx: result[0],
-                    cobIdRx: result[1],
-                    deviceId: result[2],
-                });
+                this.emit('removeSdoClientParameter', result);
 
                 break;
             }
@@ -2770,8 +2920,7 @@ class ObjectDictionary extends EventEmitter {
     getReceivePdos() {
         const rpdo = [];
 
-        for (let index of this.keys()) {
-            index = parseInt(index, 16);
+        for (const index of this.keys()) {
             if (index < 0x1400 || index > 0x15FF)
                 continue;
 
@@ -2826,8 +2975,7 @@ class ObjectDictionary extends EventEmitter {
      * @since 6.0.0
      */
     addReceivePdo(pdo, options = {}) {
-        for (let [index, entry] of this.entries()) {
-            index = parseInt(index, 16);
+        for (const [index, entry] of this.entries()) {
             if (index < 0x1400 || index > 0x15FF)
                 continue;
 
@@ -2968,14 +3116,14 @@ class ObjectDictionary extends EventEmitter {
      * object with the communication parameter index (since 6.3.0).
      * @param {number} [target.index] - communication parameter index
      * (0x1400..0x15FF).
-     * @returns {object | null} removed RPDO, or null if none matched. A
+     * @returns {object | undefined} removed RPDO, or undefined if none matched. A
      * RPDO that is not valid gives an object with only its index.
      * @since 6.0.0
      */
     removeReceivePdo(target) {
         const index = this._findPdoIndex(target, 0x1400, 0x15FF);
         if (index === null)
-            return null;
+            return undefined;
 
         const pdo = this._tryParsePdo(index);
         this.removeEntry(index);
@@ -2983,7 +3131,7 @@ class ObjectDictionary extends EventEmitter {
             this.removeEntry(index + 0x200);
 
         if (!pdo)
-            return { index };
+            return { index, pdoNumber: (index & 0x1FF) + 1 };
 
         /**
          * A receive PDO was removed.
@@ -3006,8 +3154,7 @@ class ObjectDictionary extends EventEmitter {
     getTransmitPdos() {
         const tpdo = [];
 
-        for (let index of this.keys()) {
-            index = parseInt(index, 16);
+        for (const index of this.keys()) {
             if (index < 0x1800 || index > 0x19FF)
                 continue;
 
@@ -3066,8 +3213,7 @@ class ObjectDictionary extends EventEmitter {
      * @since 6.0.0
      */
     addTransmitPdo(pdo, options = {}) {
-        for (let [index, entry] of this.entries()) {
-            index = parseInt(index, 16);
+        for (const [index, entry] of this.entries()) {
             if (index < 0x1800 || index > 0x19FF)
                 continue;
 
@@ -3219,14 +3365,14 @@ class ObjectDictionary extends EventEmitter {
      * object with the communication parameter index (since 6.3.0).
      * @param {number} [target.index] - communication parameter index
      * (0x1800..0x19FF).
-     * @returns {object | null} removed TPDO, or null if none matched. A
+     * @returns {object | undefined} removed TPDO, or undefined if none matched. A
      * TPDO that is not valid gives an object with only its index.
      * @since 6.0.0
      */
     removeTransmitPdo(target) {
         const index = this._findPdoIndex(target, 0x1800, 0x19FF);
         if (index === null)
-            return null;
+            return undefined;
 
         const pdo = this._tryParsePdo(index);
         this.removeEntry(index);
@@ -3234,7 +3380,7 @@ class ObjectDictionary extends EventEmitter {
             this.removeEntry(index + 0x200);
 
         if (!pdo)
-            return { index };
+            return { index, pdoNumber: (index & 0x1FF) + 1 };
 
         /**
          * A transmit PDO was removed.
@@ -3266,8 +3412,7 @@ class ObjectDictionary extends EventEmitter {
             return index;
         }
 
-        for (let index of this.keys()) {
-            index = parseInt(index, 16);
+        for (const index of this.keys()) {
             if (index < first || index > last)
                 continue;
 
@@ -3366,6 +3511,7 @@ class ObjectDictionary extends EventEmitter {
 
         const pdo = {
             index,
+            pdoNumber: (index & 0x1FF) + 1,
             cobId,
             transmissionType,
             inhibitTime,
@@ -3476,6 +3622,50 @@ class ObjectDictionary extends EventEmitter {
         result[2] = subObj3 ? subObj3.value : 0;
 
         return result;
+    }
+
+    /**
+     * Parse an SDO server parameter object (0x1200..0x127F).
+     *
+     * @param {DataObject} entry - entry to parse.
+     * @returns {null | object} { index, sdoNumber, cobIdRx, cobIdTx,
+     * nodeId }, or null if the SDO is not valid.
+     * @private
+     */
+    _parseSdoServerParameter(entry) {
+        const result = this._parseSdoParameter(entry);
+        if (!result)
+            return null;
+
+        return {
+            index: entry.index,
+            sdoNumber: entry.index - 0x1200 + 1,
+            cobIdRx: result[0],
+            cobIdTx: result[1],
+            nodeId: result[2],
+        };
+    }
+
+    /**
+     * Parse an SDO client parameter object (0x1280..0x12FF).
+     *
+     * @param {DataObject} entry - entry to parse.
+     * @returns {null | object} { index, sdoNumber, cobIdTx, cobIdRx,
+     * nodeId }, or null if the SDO is not valid.
+     * @private
+     */
+    _parseSdoClientParameter(entry) {
+        const result = this._parseSdoParameter(entry);
+        if (!result)
+            return null;
+
+        return {
+            index: entry.index,
+            sdoNumber: entry.index - 0x1280 + 1,
+            cobIdTx: result[0],
+            cobIdRx: result[1],
+            nodeId: result[2],
+        };
     }
 }
 

@@ -340,11 +340,15 @@ class SdoTransfer extends EventEmitter {
      * Complete the transfer and reject its promise.
      *
      * @param {SdoCode} code - SDO abort code.
+     * @param {Error} [reason] - error to reject with. The default is an
+     * SdoError with the abort code.
      */
-    reject(code) {
+    reject(code, reason) {
         this.reset();
-        if (this._reject)
-            this._reject(new SdoError(code, this.index, this.subIndex));
+        if (this._reject) {
+            this._reject(reason
+                || new SdoError(code, this.index, this.subIndex));
+        }
     }
 
     /**

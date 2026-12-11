@@ -11,6 +11,7 @@ const { SdoCode, SdoTransfer, ClientCommand, ServerCommand } = require('./sdo');
 const calculateCrc = require('../functions/crc');
 const rawToType = require('../functions/raw_to_type');
 const typeToRaw = require('../functions/type_to_raw');
+const { codedError } = require('../errors');
 
 /**
  * Queue of pending transfers.
@@ -98,7 +99,7 @@ class SdoClient extends Protocol {
      */
     setBlockSize(value) {
         if (value < 1 || value > 127)
-            throw RangeError('blockSize must be in range [1-127]');
+            throw new RangeError('blockSize must be in range [1-127]');
 
         this._blockSize = value;
     }
@@ -108,69 +109,42 @@ class SdoClient extends Protocol {
      *
      * Read data from an SDO server.
      *
-     * @param {object} args - arguments to destructure.
-     * @param {number} args.deviceId - SDO server.
-     * @param {number} args.index - data index to upload.
-     * @param {number} args.subIndex - data subIndex to upload.
-     * @param {DataType} [args.dataType] - expected data type.
-     * @param {number} [args.timeout] - time before transfer is aborted.
+     * Select the SDO with the node-ID of the SDO server or with the SDO
+     * number. The SDO must have an SDO client parameter object, see
+     * {@link ObjectDictionary#addSdoClientParameter}.
+     *
+     * @param {object} args - arguments.
+     * @param {number} [args.nodeId] - node-ID of the SDO server.
+     * @param {number} [args.sdoNumber] - SDO number [1-128], which is the
+     * position of the SDO client parameter object (0x1280 is number 1).
+     * @param {number} args.index - index of the data to upload.
+     * @param {number} [args.subIndex] - sub-index of the data to upload
+     * (default 0).
+     * @param {DataType} [args.dataType] - expected data type. If it is not
+     * given, the result is a Buffer.
+     * @param {number} [args.timeout] - time in ms before the transfer is
+     * aborted (default 30). The value 0 means no time-out.
      * @param {boolean} [args.blockTransfer] - use block transfer protocol.
      * @param {number} [args.blockInterval] - minimum time between data blocks.
-     * @param {number} [args.cobIdRx] -  COB-ID server -> client.
+     * @param {number} [args.cobIdRx] - COB-ID server -> client, to select
+     * one of several SDOs to the same SDO server.
+     * @param {AbortSignal} [args.signal] - signal that aborts the transfer.
      * @returns {Promise<Buffer | number | bigint | string | Date>} resolves when the upload is complete.
      * @fires Protocol#message
+     * @see CiA301 "Service SDO upload" (§7.2.4.2.5)
      */
-    async upload(args) {
-        const deviceId = args.deviceId || args.serverId;
-        const index = args.index;
-        const subIndex = args.subIndex || null;
-        const timeout = args.timeout || 30;
-        const dataType = args.dataType || null;
-        const blockTransfer = args.blockTransfer || false;
-        const blockInterval = args.blockInterval;
-        const cobIdRx = args.cobIdRx || null;
+    async upload(args = {}) {
+        const server = this._findServer(args);
+        const options = this._transferOptions(args);
 
-        const server = this._getServer({ deviceId, cobIdRx });
-        if (!server) {
-            // User must call ObjectDictionary#addSdoClientParameter() first.
-            const id = deviceId.toString(16);
-            throw new ReferenceError(`SDO server 0x${id} not mapped`);
-        }
-
-        if (index === undefined)
-            throw ReferenceError('index must be defined');
-
-        const data = await server.queue.push(() => {
-            return new Promise((resolve, reject) => {
-                const transfer = new SdoTransfer({
-                    resolve,
-                    reject,
-                    index,
-                    subIndex,
-                    timeout,
-                    blockInterval,
-                    cobId: server.cobIdTx,
-                });
-
-                this.transfers[server.cobIdRx] = transfer;
-
-                const sendBuffer = Buffer.alloc(8);
-                sendBuffer.writeUInt16LE(index, 1);
-                sendBuffer.writeUInt8(subIndex, 3);
-
-                transfer.addListener('abort',
-                    (code) => this._abortTransfer(transfer, code));
-
-                transfer.start();
-
-                if (blockTransfer)
-                    this._blockUploadStart(transfer);
-                else
-                    this._uploadStart(transfer);
-            });
+        const data = await this._transfer(server, options, (transfer) => {
+            if (args.blockTransfer)
+                this._blockUploadStart(transfer);
+            else
+                this._uploadStart(transfer);
         });
 
-        return rawToType(data, dataType);
+        return rawToType(data, args.dataType || null);
     }
 
     /**
@@ -178,37 +152,34 @@ class SdoClient extends Protocol {
      *
      * Write data to an SDO server.
      *
-     * @param {object} args - arguments to destructure.
-     * @param {number} args.deviceId - SDO server.
+     * Select the SDO with the node-ID of the SDO server or with the SDO
+     * number. The SDO must have an SDO client parameter object, see
+     * {@link ObjectDictionary#addSdoClientParameter}.
+     *
+     * @param {object} args - arguments.
+     * @param {number} [args.nodeId] - node-ID of the SDO server.
+     * @param {number} [args.sdoNumber] - SDO number [1-128], which is the
+     * position of the SDO client parameter object (0x1280 is number 1).
      * @param {object} args.data - data to download.
-     * @param {number} args.index - index or name to download to.
-     * @param {number} args.subIndex - data subIndex to download to.
-     * @param {DataType} [args.dataType] - type of data to download.
-     * @param {number} [args.timeout] - time before transfer is aborted.
+     * @param {number} args.index - index of the data to download to.
+     * @param {number} [args.subIndex] - sub-index of the data to download
+     * to (default 0).
+     * @param {DataType} [args.dataType] - type of data to download. It is
+     * necessary if the data is not a Buffer or a DataObject.
+     * @param {number} [args.timeout] - time in ms before the transfer is
+     * aborted (default 30). The value 0 means no time-out.
      * @param {boolean} [args.blockTransfer] - use block transfer protocol.
      * @param {number} [args.blockInterval] - minimum time between data blocks.
-     * @param {number} [args.cobIdRx] -  COB-ID server -> client.
+     * @param {number} [args.cobIdRx] - COB-ID server -> client, to select
+     * one of several SDOs to the same SDO server.
+     * @param {AbortSignal} [args.signal] - signal that aborts the transfer.
+     * @returns {Promise} resolves when the download is complete.
      * @fires Protocol#message
+     * @see CiA301 "Service SDO download" (§7.2.4.2.2)
      */
-    async download(args) {
-        const deviceId = args.deviceId || args.serverId;
-        const index = args.index;
-        const subIndex = args.subIndex || null;
-        const timeout = args.timeout || 30;
-        const dataType = args.dataType || null;
-        const blockTransfer = args.blockTransfer || false;
-        const blockInterval = args.blockInterval;
-        const cobIdRx = args.cobIdRx || null;
-
-        const server = this._getServer({ deviceId, cobIdRx });
-        if (!server) {
-            // User must call ObjectDictionary#addSdoClientParameter() first.
-            const id = deviceId.toString(16);
-            throw new ReferenceError(`SDO server 0x${id} not mapped`);
-        }
-
-        if (index === undefined)
-            throw ReferenceError('index must be defined');
+    async download(args = {}) {
+        const server = this._findServer(args);
+        const options = this._transferOptions(args);
 
         let data = args.data;
         if (!Buffer.isBuffer(data)) {
@@ -216,44 +187,159 @@ class SdoClient extends Protocol {
                 data = data.raw;
             }
             else {
-                if (!dataType)
-                    throw ReferenceError('dataType must be defined');
+                if (!args.dataType)
+                    throw new TypeError('dataType must be defined');
 
-                data = typeToRaw(data, dataType);
+                data = typeToRaw(data, args.dataType);
                 if (data === undefined)
-                    throw TypeError(`unknown dataType ${dataType}`);
+                    throw new TypeError(`unknown dataType ${args.dataType}`);
             }
         }
 
-        await server.queue.push(() => {
+        options.data = data;
+        await this._transfer(server, options, (transfer) => {
+            if (args.blockTransfer)
+                this._blockDownloadStart(transfer);
+            else
+                this._downloadStart(transfer);
+        });
+    }
+
+    /**
+     * Find the SDO that a service call selects.
+     *
+     * @param {object} args - the arguments of the service.
+     * @returns {object} server object.
+     * @private
+     */
+    _findServer(args) {
+        if (args === null || typeof args !== 'object')
+            throw new TypeError('args must be an object');
+
+        if (args.deviceId !== undefined || args.serverId !== undefined) {
+            throw new TypeError(
+                'deviceId and serverId were renamed to nodeId in version 7');
+        }
+
+        const { nodeId, sdoNumber, cobIdRx } = args;
+        if (nodeId === undefined && sdoNumber === undefined)
+            throw new TypeError('nodeId or sdoNumber must be defined');
+
+        for (const server of this.sdoServers) {
+            if (sdoNumber !== undefined && server.sdoNumber !== sdoNumber)
+                continue;
+
+            if (nodeId !== undefined && server.nodeId !== nodeId)
+                continue;
+
+            if (cobIdRx && server.cobIdRx !== cobIdRx)
+                continue;
+
+            return server;
+        }
+
+        // User must call ObjectDictionary#addSdoClientParameter() first.
+        const tag = (nodeId !== undefined)
+            ? `to node 0x${nodeId.toString(16)}` : `number ${sdoNumber}`;
+
+        throw codedError('ERR_SDO_NOT_MAPPED',
+            `SDO ${tag} has no SDO client parameter, or the SDO client `
+            + 'is not started');
+    }
+
+    /**
+     * Get the options of a transfer from the arguments of a service.
+     *
+     * @param {object} args - the arguments of the service.
+     * @returns {object} { index, subIndex, timeout, blockInterval, signal }
+     * @private
+     */
+    _transferOptions(args) {
+        const { index, blockInterval, signal } = args;
+        if (!Number.isInteger(index) || index < 0 || index > 0xFFFF)
+            throw new TypeError('index must be an integer in [0-0xFFFF]');
+
+        const subIndex = (args.subIndex === undefined || args.subIndex === null)
+            ? 0 : args.subIndex;
+
+        if (!Number.isInteger(subIndex) || subIndex < 0 || subIndex > 0xFF)
+            throw new TypeError('subIndex must be an integer in [0-255]');
+
+        const timeout = (args.timeout === undefined) ? 30 : args.timeout;
+        if (typeof timeout !== 'number' || !(timeout >= 0))
+            throw new RangeError('timeout must be a number of ms, or 0');
+
+        return { index, subIndex, timeout, blockInterval, signal };
+    }
+
+    /**
+     * Do a transfer when the SDO is free.
+     *
+     * @param {object} server - server object.
+     * @param {object} options - transfer options.
+     * @param {Function} start - function that sends the first message.
+     * @returns {Promise<Buffer | undefined>} the data of an upload.
+     * @private
+     */
+    _transfer(server, options, start) {
+        const signal = options.signal;
+        const abortReason = () => {
+            if (signal.reason !== undefined)
+                return signal.reason;
+
+            const reason = new Error('The transfer was aborted');
+            reason.name = 'AbortError';
+            reason.code = 'ABORT_ERR';
+            return reason;
+        };
+
+        if (signal && signal.aborted)
+            return Promise.reject(abortReason());
+
+        return server.queue.push(() => {
             return new Promise((resolve, reject) => {
+                if (signal && signal.aborted) {
+                    reject(abortReason());
+                    return;
+                }
+
+                let onAbort = null;
                 const transfer = new SdoTransfer({
+                    resolve: (data) => {
+                        if (signal)
+                            signal.removeEventListener('abort', onAbort);
+
+                        resolve(data);
+                    },
+                    reject: (error) => {
+                        if (signal)
+                            signal.removeEventListener('abort', onAbort);
+
+                        reject(error);
+                    },
+                    index: options.index,
+                    subIndex: options.subIndex,
+                    data: options.data,
+                    timeout: options.timeout,
+                    blockInterval: options.blockInterval,
                     cobId: server.cobIdTx,
-                    resolve,
-                    reject,
-                    index,
-                    subIndex,
-                    data,
-                    timeout,
-                    blockInterval,
                 });
 
-                this.transfers[server.cobIdRx] = transfer;
+                // Tell the server that the transfer ended, then reject
+                // with the reason of the signal.
+                onAbort = () => this._abortTransfer(
+                    transfer, SdoCode.GENERAL_ERROR, abortReason());
 
-                const sendBuffer = Buffer.alloc(8);
-                sendBuffer.writeUInt16LE(index, 1);
-                sendBuffer.writeUInt8(subIndex, 3);
+                if (signal)
+                    signal.addEventListener('abort', onAbort, { once: true });
+
+                this.transfers[server.cobIdRx] = transfer;
 
                 transfer.addListener('abort',
                     (code) => this._abortTransfer(transfer, code));
 
                 transfer.start();
-
-                if (blockTransfer)
-                    this._blockDownloadStart(transfer);
-                else
-                    this._downloadStart(transfer);
-
+                start(transfer);
             });
         });
     }
@@ -269,10 +355,10 @@ class SdoClient extends Protocol {
             for (const server of this.od.getSdoClientParameters())
                 this._addServer(server);
 
-            this.addEdsCallback('newSdoServer',
+            this.addOdCallback('newSdoClientParameter',
                 (server) => this._addServer(server));
 
-            this.addEdsCallback('removeSdoServer',
+            this.addOdCallback('removeSdoClientParameter',
                 (server) => this._removeServer(server));
 
             super.start();
@@ -286,8 +372,8 @@ class SdoClient extends Protocol {
      */
     stop() {
         if(this.started) {
-            this.removeEdsCallback('newSdoServer');
-            this.removeEdsCallback('removeSdoServer');
+            this.removeOdCallback('newSdoClientParameter');
+            this.removeOdCallback('removeSdoClientParameter');
 
             for (const server of this.od.getSdoClientParameters())
                 this._removeServer(server);
@@ -369,36 +455,19 @@ class SdoClient extends Protocol {
     }
 
     /**
-     * Returns the first SDO server matching deviceId.
-     *
-     * @param {object} args - SDO client parameters.
-     * @param {number} args.deviceId - device identifier.
-     * @param {number} args.cobIdRx - COB-ID server -> client.
-     * @returns {object | null} server object if found.
-     */
-    _getServer({ deviceId, cobIdRx }) {
-        for(const server of this.sdoServers) {
-            if(server.deviceId === deviceId) {
-                if(!cobIdRx || cobIdRx === server.cobIdRx)
-                    return server;
-            }
-        }
-
-        return null;
-    }
-
-    /**
      * Add an SDO server.
      *
      * @param {object} args - SDO client parameters.
-     * @param {number} args.deviceId - device identifier.
+     * @param {number} args.nodeId - node-ID of the SDO server.
+     * @param {number} args.sdoNumber - SDO number.
      * @param {number} args.cobIdTx - COB-ID client -> server.
      * @param {number} args.cobIdRx - COB-ID server -> client.
      * @private
      */
-    _addServer({ deviceId, cobIdTx, cobIdRx }) {
+    _addServer({ nodeId, sdoNumber, cobIdTx, cobIdRx }) {
         this.sdoServers.push({
-            deviceId,
+            nodeId,
+            sdoNumber,
             cobIdTx,
             cobIdRx,
             queue: new Queue(),
@@ -409,11 +478,11 @@ class SdoClient extends Protocol {
      * Remove an SDO server.
      *
      * @param {object} args - SDO client parameters.
-     * @param {number} args.deviceId - device identifier.
+     * @param {number} args.nodeId - node-ID of the SDO server.
      * @param {number} args.cobIdRx - COB-ID server -> client.
      * @private
      */
-    _removeServer({ deviceId, cobIdRx }) {
+    _removeServer({ nodeId, cobIdRx }) {
         const transfer = this.transfers[cobIdRx];
         if (transfer) {
             if(transfer.active)
@@ -424,7 +493,7 @@ class SdoClient extends Protocol {
 
         const sdoServers = [];
         for(const server of this.sdoServers) {
-            if(server.deviceId === deviceId) {
+            if(server.nodeId === nodeId) {
                 if(!cobIdRx || cobIdRx === server.cobIdRx)
                     continue; // Remove server
             }
@@ -974,17 +1043,24 @@ class SdoClient extends Protocol {
      *
      * @param {SdoTransfer} transfer - SDO context.
      * @param {SdoCode} code - SDO abort code.
+     * @param {Error} [reason] - error for the promise of the transfer. The
+     * default is an SdoError with the abort code.
      * @fires Protocol#message
      * @private
      */
-    _abortTransfer(transfer, code) {
+    _abortTransfer(transfer, code, reason) {
         const sendBuffer = Buffer.alloc(8);
         sendBuffer.writeUInt8(0x80);
         sendBuffer.writeUInt16LE(transfer.index, 1);
         sendBuffer.writeUInt8(transfer.subIndex, 3);
         sendBuffer.writeUInt32LE(code, 4);
-        this.send(transfer.cobId, sendBuffer);
-        transfer.reject(code);
+
+        try {
+            this.send(transfer.cobId, sendBuffer);
+        }
+        finally {
+            transfer.reject(code, reason);
+        }
     }
 }
 

@@ -7,21 +7,31 @@ const { Device } = require('../../index.js');
 /**
  * NMT consumer example.
  *
- * This example shows how configure a heartbeat consumer.
+ * This example shows how to configure a heartbeat consumer.
  *
  * @param {Device} device - Device object.
- * @param {number} consumerId - device id of the heartbeat to consume.
+ * @param {number} consumerId - node-ID of the heartbeat producer.
  */
 async function main(device, consumerId) {
     await new Promise((resolve) => {
-        device.nmt.addListener('timeout', (deviceId) => {
-            console.log('Heartbeat timeout for 0x' +  deviceId.toString(16));
-            device.stop();
-            resolve();
+        // The heartbeat event reports a change of the NMT state and a
+        // time-out of the heartbeat.
+        device.nmt.addListener('heartbeatEvent', (event) => {
+            const { nodeId, state, reason, nmtState } = event;
+            const node = '0x' + nodeId.toString(16);
+
+            if (reason === 'stateChange') {
+                console.log(`Node ${node} is in NMT state ${nmtState}`);
+            }
+            else if (state === 'occurred') {
+                console.log(`Heartbeat time-out for node ${node}`);
+                device.stop();
+                resolve();
+            }
         });
 
-        device.nmt.addListener('heartbeat', ({ deviceId }) => {
-            console.log('Heartbeat detected for 0x' +  deviceId.toString(16));
+        device.nmt.addListener('bootUp', ({ nodeId }) => {
+            console.log('Boot-up of node 0x' + nodeId.toString(16));
         });
 
         device.od.addHeartbeatConsumer(consumerId, 200);
@@ -33,9 +43,11 @@ if (require.main === module) {
     // Connect the Device with a socketcan RawChannel object.
     const can = require('socketcan');
     const channel = can.createRawChannel('can0');
-    const device = new Device({ id: 0xA });
+    const device = new Device({
+        nodeId: 0xA,
+        send: (m) => channel.send(m),
+    });
 
-    device.addListener('message', (m) => channel.send(m));
     channel.addListener('onMessage', (m) => device.receive(m));
     channel.start();
 

@@ -11,12 +11,12 @@ describe('Examples', function () {
 
     beforeEach(function () {
         deviceA = new Device({
-            id: 0xA,
+            nodeId: 0xA,
             enableLss: true
         });
 
         deviceB = new Device({
-            id: 0xB,
+            nodeId: 0xB,
             enableLss: true
         });
 
@@ -48,18 +48,19 @@ describe('Examples', function () {
     });
 
     it('should run fastscan', function () {
-        // Fastscan finds only a node that has no id.
-        deviceA.id = undefined;
+        // Fastscan finds only a node that has no node-ID.
+        deviceA.nodeId = undefined;
 
+        // A short time-out, because the bus is in memory.
         return Promise.all([
             examples.lssConsumer(deviceA),
-            examples.lssFastscan(deviceB),
+            examples.lssFastscan(deviceB, 0x20, { timeout: 5 }),
         ]);
     });
 
     it('should run nmt', function () {
         return Promise.all([
-            examples.nmtConsumer(deviceA, deviceB.id),
+            examples.nmtConsumer(deviceA, deviceB.nodeId),
             examples.nmtProducer(deviceB),
         ]);
     });
@@ -73,8 +74,8 @@ describe('Examples', function () {
 
     it('should run sdo', function () {
         return Promise.all([
-            examples.sdoServer(deviceA, deviceB.id),
-            examples.sdoClient(deviceB, deviceA.id),
+            examples.sdoServer(deviceA, deviceB.nodeId),
+            examples.sdoClient(deviceB, deviceA.nodeId),
         ]);
     });
 

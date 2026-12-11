@@ -11,26 +11,26 @@ const { Device, DataType } = require('../../../index.js');
  * and uploads (reads) data from an SDO server.
  *
  * @param {Device} device - Device object.
- * @param {number} serverId - device id of the SDO server.
+ * @param {number} nodeId - node-ID of the SDO server.
  */
-async function main(device, serverId) {
+async function main(device, nodeId) {
     // Add the SDO client parameters.
-    const cobIdTx = 0x600 | device.id; // client to server
-    const cobIdRx = 0x580 | device.id; // server to client
-    device.od.addSdoClientParameter(serverId, cobIdTx, cobIdRx);
+    const cobIdTx = 0x600 | device.nodeId; // client to server
+    const cobIdRx = 0x580 | device.nodeId; // server to client
+    device.od.addSdoClientParameter(nodeId, cobIdTx, cobIdRx);
     device.start();
 
     // Write date to the server then read it back.
     const date = new Date();
-    await device.sdo.download({
-        serverId: serverId,
+    await device.sdoClient.download({
+        nodeId,
         data: date.toString(),
         dataType: DataType.VISIBLE_STRING,
         index: 0x2000,
     });
 
-    const value = await device.sdo.upload({
-        serverId: serverId,
+    const value = await device.sdoClient.upload({
+        nodeId,
         dataType: DataType.VISIBLE_STRING,
         index: 0x2000,
     });
@@ -43,9 +43,11 @@ if (require.main === module) {
     // Connect the Device with a socketcan RawChannel object.
     const can = require('socketcan');
     const channel = can.createRawChannel('can0');
-    const device = new Device({ id: 0xB });
+    const device = new Device({
+        nodeId: 0xB,
+        send: (m) => channel.send(m),
+    });
 
-    device.addListener('message', (m) => channel.send(m));
     channel.addListener('onMessage', (m) => device.receive(m));
     channel.start();
 

@@ -5,9 +5,10 @@ const { Device, LssMode } = require('../../index.js');
 /* eslint no-console: "off", "no-constant-condition": "off" */
 
 /**
- * LSS consumer example.
+ * LSS slave example.
  *
- * This example shows how create an LSS consumer.
+ * This example shows how to create an LSS slave. An LSS master can give a
+ * node-ID to the device.
  *
  * @param {Device} device - Device object.
  */
@@ -28,23 +29,31 @@ async function main(device) {
             console.log('Changed mode to',
                 (mode) ? 'CONFIGURATION' : 'OPERATION');
 
-            if(mode === LssMode.OPERATION)
+            if (mode === LssMode.OPERATION)
                 resolve();
         });
 
-        device.lss.addListener('changeDeviceId', (newId) => {
-            console.log('Changed device id to', newId);
+        device.lss.addListener('changeNodeId', (nodeId) => {
+            console.log('Changed node-ID to', nodeId);
         });
+
+        // A device that has no node-ID starts only the layer setting
+        // services and waits for an LSS master.
+        device.start();
     });
+
+    device.stop();
 }
 
 if (require.main === module) {
     // Connect the Device with a socketcan RawChannel object.
     const can = require('socketcan');
     const channel = can.createRawChannel('can0');
-    const device = new Device({ enableLss: true });
+    const device = new Device({
+        enableLss: true,
+        send: (m) => channel.send(m),
+    });
 
-    device.addListener('message', (m) => channel.send(m));
     channel.addListener('onMessage', (m) => device.receive(m));
     channel.start();
 

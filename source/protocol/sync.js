@@ -5,7 +5,7 @@
  */
 
 const Protocol = require('./protocol');
-const { EdsError } = require('canopen-eds');
+const { codedError } = require('../errors');
 const { ObjectDictionary } = require('../object_dictionary');
 
 /**
@@ -33,17 +33,20 @@ class Sync extends Protocol {
     /**
      * Service: SYNC write.
      *
-     * @param {number | null} counter - sync counter;
+     * @param {number} [counter] - sync counter [1-240].
      * @fires Protocol#message
+     * @see CiA301 "Service SYNC write" (§7.2.5.2.2)
      */
-    write(counter = null) {
-        if(!this._generate)
-            throw new EdsError('SYNC generation is disabled');
+    write(counter) {
+        if(!this._generate) {
+            throw codedError('ERR_SYNC_DISABLED',
+                'SYNC generation is disabled');
+        }
 
         if (!this._cobId)
-            throw new EdsError('COB-ID SYNC may not be 0');
+            throw codedError('ERR_SYNC_DISABLED', 'COB-ID SYNC may not be 0');
 
-        if(counter !== null)
+        if(counter !== undefined && counter !== null)
             this.send(this._cobId, Buffer.from([counter]));
         else
             this.send(this._cobId);
@@ -68,8 +71,8 @@ class Sync extends Protocol {
             if(obj1019)
                 this._addEntry(obj1019);
 
-            this.addEdsCallback('newEntry', (obj) => this._addEntry(obj));
-            this.addEdsCallback('removeEntry', (obj) => this._removeEntry(obj));
+            this.addOdCallback('newEntry', (obj) => this._addEntry(obj));
+            this.addOdCallback('removeEntry', (obj) => this._removeEntry(obj));
 
             super.start();
         }
@@ -82,8 +85,8 @@ class Sync extends Protocol {
      */
     stop() {
         if(this.started) {
-            this.removeEdsCallback('newEntry');
-            this.removeEdsCallback('removeEntry');
+            this.removeOdCallback('newEntry');
+            this.removeOdCallback('removeEntry');
 
             const obj1005 = this.od.getEntry(0x1005);
             if(obj1005)

@@ -12,15 +12,15 @@ const fs = require('fs/promises');
  * data to an SDO server.
  *
  * @param {Device} device - Device object.
- * @param {number} serverId - device id of the SDO server.
+ * @param {number} nodeId - node-ID of the SDO server.
  * @param {string} infile - path on the server to read from.
  * @param {string} outfile - path on the client to write to.
  */
-async function main(device, serverId, infile, outfile) {
+async function main(device, nodeId, infile, outfile) {
     // Add the SDO client parameters.
-    const cobIdTx = 0x600 | device.id; // client to server
-    const cobIdRx = 0x580 | device.id; // server to client
-    device.od.addSdoClientParameter(serverId, cobIdTx, cobIdRx);
+    const cobIdTx = 0x600 | device.nodeId; // client to server
+    const cobIdRx = 0x580 | device.nodeId; // server to client
+    device.od.addSdoClientParameter(nodeId, cobIdTx, cobIdRx);
     device.start();
 
     let data = null;
@@ -35,16 +35,16 @@ async function main(device, serverId, infile, outfile) {
     }
 
     // First write the path to 0x2000
-    await device.sdo.download({
-        serverId: serverId,
+    await device.sdoClient.download({
+        nodeId,
         data: outfile,
         dataType: DataType.VISIBLE_STRING,
         index: 0x2000,
     });
 
     // Write the file
-    await device.sdo.download({
-        serverId: serverId,
+    await device.sdoClient.download({
+        nodeId,
         data: data,
         dataType: DataType.DOMAIN,
         index: 0x2002,
@@ -61,9 +61,11 @@ if (require.main === module) {
     // Connect the Device with a socketcan RawChannel object.
     const can = require('socketcan');
     const channel = can.createRawChannel('can0');
-    const device = new Device({ id: 0xB });
+    const device = new Device({
+        nodeId: 0xB,
+        send: (m) => channel.send(m),
+    });
 
-    device.addListener('message', (m) => channel.send(m));
     channel.addListener('onMessage', (m) => device.receive(m));
     channel.start();
 

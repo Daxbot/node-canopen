@@ -11,7 +11,7 @@ const { Device, DataType } = require('../../../index.js');
  * Object Dictionary using the SDO protocol.
  *
  * @param {Device} device - Device object.
- * @param {number} clientId - device id of the SDO client.
+ * @param {number} clientId - node-ID of the SDO client.
  */
 async function main(device, clientId) {
     await new Promise((resolve) => {
@@ -48,9 +48,11 @@ if (require.main === module) {
     // Connect the Device with a socketcan RawChannel object.
     const can = require('socketcan');
     const channel = can.createRawChannel('can0');
-    const device = new Device({ id: 0xA });
+    const device = new Device({
+        nodeId: 0xA,
+        send: (m) => channel.send(m),
+    });
 
-    device.addListener('message', (m) => channel.send(m));
     channel.addListener('onMessage', (m) => device.receive(m));
     channel.start();
 

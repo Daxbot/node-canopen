@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const { Device, DataType } = require('../../index');
+const { Device, DataType, NmtCommand } = require('../../index');
 
 /* eslint no-console: "off" */
 
@@ -26,11 +26,11 @@ async function main(device) {
 
         // Start the device and enter NmtState.OPERATIONAL.
         device.start();
-        device.nmt.startNode();
+        device.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
 
         let timer = null;
-        device.pdo.on('pdo', ({ cobId, dataObjects }) => {
-            console.log('Received PDO 0x' + cobId.toString(16));
+        device.pdo.on('pdo', ({ pdoNumber, cobId, dataObjects }) => {
+            console.log(`Received RPDO ${pdoNumber} (0x${cobId.toString(16)})`);
             for (const obj of dataObjects)
                 console.log(`Set ${obj} to ${obj.value}`);
 
@@ -51,9 +51,11 @@ if (require.main === module) {
     // Connect the Device with a socketcan RawChannel object.
     const can = require('socketcan');
     const channel = can.createRawChannel('can0');
-    const device = new Device({ id: 0xA });
+    const device = new Device({
+        nodeId: 0xA,
+        send: (m) => channel.send(m),
+    });
 
-    device.addListener('message', (m) => channel.send(m));
     channel.addListener('onMessage', (m) => device.receive(m));
     channel.start();
 

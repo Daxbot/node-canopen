@@ -60,7 +60,7 @@ class SdoServer extends Protocol {
      */
     setBlockSize(value) {
         if (value < 1 || value > 127)
-            throw RangeError('blockSize must be in range [1-127]');
+            throw new RangeError('blockSize must be in range [1-127]');
 
         this._blockSize = value;
     }
@@ -73,7 +73,7 @@ class SdoServer extends Protocol {
      */
     setBlockInterval(value) {
         if(value < 0)
-            throw RangeError('blockInterval must be positive or zero');
+            throw new RangeError('blockInterval must be positive or zero');
 
         this._blockInterval = value;
     }
@@ -89,10 +89,10 @@ class SdoServer extends Protocol {
             for (const client of this.od.getSdoServerParameters())
                 this._addClient(client);
 
-            this.addEdsCallback('newSdoClient',
+            this.addOdCallback('newSdoServerParameter',
                 (client) => this._addClient(client));
 
-            this.addEdsCallback('removeSdoClient',
+            this.addOdCallback('removeSdoServerParameter',
                 (client) => this._removeClient(client));
 
             super.start();
@@ -106,8 +106,8 @@ class SdoServer extends Protocol {
      */
     stop() {
         if(this.started) {
-            this.removeEdsCallback('newSdoClient');
-            this.removeEdsCallback('removeSdoClient');
+            this.removeOdCallback('newSdoServerParameter');
+            this.removeOdCallback('removeSdoServerParameter');
 
             for (const client of this.od.getSdoServerParameters())
                 this._removeClient(client);

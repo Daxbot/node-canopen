@@ -1,5 +1,5 @@
 const {
-    AccessType, DataType, ObjectType, SdoCode, SdoError,
+    AccessType, DataType, NmtCommand, ObjectType, SdoCode, SdoError,
 } = require('../../index');
 const {
     expect, createBus, createDevice, stopAll, settle, record, collect, sleep,
@@ -23,7 +23,7 @@ const typedValues = [
  * @returns {Promise<*>} the value.
  */
 function sdoUpload(device, args) {
-    return device.sdo.upload({ timeout: 1000, ...args });
+    return device.sdoClient.upload({ timeout: 1000, ...args });
 }
 
 /**
@@ -34,7 +34,7 @@ function sdoUpload(device, args) {
  * @returns {Promise} resolves when the transfer ends.
  */
 function sdoDownload(device, args) {
-    return device.sdo.download({ timeout: 1000, ...args });
+    return device.sdoClient.download({ timeout: 1000, ...args });
 }
 
 /**
@@ -51,6 +51,8 @@ function pattern(size) {
     return data;
 }
 
+const notMappedError = { code: 'ERR_SDO_NOT_MAPPED' };
+
 describe('Sdo', function () {
     let client;
     let server;
@@ -58,8 +60,8 @@ describe('Sdo', function () {
     beforeEach(function () {
         [client, server] = createBus(0xA, 0xB);
 
-        server.od.addSdoServerParameter(client.id, 0x58B, 0x60B);
-        client.od.addSdoClientParameter(server.id, 0x60B, 0x58B);
+        server.od.addSdoServerParameter(client.nodeId, 0x58B, 0x60B);
+        client.od.addSdoClientParameter(server.nodeId, 0x60B, 0x58B);
 
         server.od.addEntry(0x2000, {
             parameterName: 'Domain',
@@ -81,7 +83,7 @@ describe('Sdo', function () {
                 });
 
                 await sdoDownload(client, {
-                    serverId: server.id,
+                    nodeId: server.nodeId,
                     index: 0x3000,
                     dataType: type,
                     data: value,
@@ -90,7 +92,7 @@ describe('Sdo', function () {
                 expect(server.getValue(0x3000)).to.deep.equal(value);
 
                 const result = await sdoUpload(client, {
-                    serverId: server.id,
+                    nodeId: server.nodeId,
                     index: 0x3000,
                     dataType: DataType[type],
                 });
@@ -107,7 +109,7 @@ describe('Sdo', function () {
 
             // Raw data comes from a Buffer or from a DataObject.
             await sdoDownload(client, {
-                serverId: server.id,
+                nodeId: server.nodeId,
                 index: 0x3000,
                 data: Buffer.from([0x34, 0x12]),
             });
@@ -115,13 +117,13 @@ describe('Sdo', function () {
             expect(server.getValue(0x3000)).to.equal(0x1234);
 
             await sdoDownload(client, {
-                serverId: server.id,
+                nodeId: server.nodeId,
                 index: 0x2000,
                 data: obj,
             });
 
             const result = await sdoUpload(client, {
-                serverId: server.id,
+                nodeId: server.nodeId,
                 index: 0x2000,
             });
 
@@ -145,7 +147,7 @@ describe('Sdo', function () {
             });
 
             await sdoDownload(client, {
-                serverId: server.id,
+                nodeId: server.nodeId,
                 index: 0x3000,
                 subIndex: 1,
                 dataType: DataType.UNSIGNED16,
@@ -153,19 +155,19 @@ describe('Sdo', function () {
             });
 
             await sdoDownload(client, {
-                serverId: server.id,
+                nodeId: server.nodeId,
                 index: 0x3000,
                 subIndex: 2,
                 dataType: DataType.VISIBLE_STRING,
                 data: 'sub-entry text',
             });
 
-            expect(server.getValueArray(0x3000, 1)).to.equal(0xBEEF);
-            expect(server.getValueArray(0x3000, 2)).to.equal('sub-entry text');
+            expect(server.getValue(0x3000, 1)).to.equal(0xBEEF);
+            expect(server.getValue(0x3000, 2)).to.equal('sub-entry text');
 
             // Sub-index 0 has the highest sub-index.
             const maxSubIndex = await sdoUpload(client, {
-                serverId: server.id,
+                nodeId: server.nodeId,
                 index: 0x3000,
                 subIndex: 0,
                 dataType: DataType.UNSIGNED8,
@@ -181,14 +183,14 @@ describe('Sdo', function () {
         describe(`${mode} transfer`, function () {
             it('should transfer data of any size', async function () {
                 // A small block size makes more than one block.
-                client.sdo.setBlockSize(3);
+                client.sdoClient.setBlockSize(3);
                 server.sdoServer.setBlockSize(3);
 
                 for (const size of [1, 4, 5, 6, 7, 8, 14, 21, 22, 100]) {
                     const data = pattern(size);
 
                     await sdoDownload(client, {
-                        serverId: server.id,
+                        nodeId: server.nodeId,
                         index: 0x2000,
                         data,
                         blockTransfer,
@@ -198,7 +200,7 @@ describe('Sdo', function () {
                         .to.deep.equal(data);
 
                     const result = await sdoUpload(client, {
-                        serverId: server.id,
+                        nodeId: server.nodeId,
                         index: 0x2000,
                         blockTransfer,
                     });
@@ -239,7 +241,7 @@ describe('Sdo', function () {
 
                 const download = (index, data, subIndex) => {
                     return sdoDownload(client, {
-                        serverId: server.id,
+                        nodeId: server.nodeId,
                         index,
                         subIndex,
                         data,
@@ -250,7 +252,7 @@ describe('Sdo', function () {
 
                 const upload = (index, subIndex) => {
                     return sdoUpload(client, {
-                        serverId: server.id,
+                        nodeId: server.nodeId,
                         index,
                         subIndex,
                         blockTransfer,
@@ -292,7 +294,7 @@ describe('Sdo', function () {
 
             server.sdoServer.setBlockInterval(0);
             await sdoDownload(client, {
-                serverId: server.id,
+                nodeId: server.nodeId,
                 index: 0x2000,
                 data,
                 blockTransfer: true,
@@ -300,7 +302,7 @@ describe('Sdo', function () {
             });
 
             const result = await sdoUpload(client, {
-                serverId: server.id,
+                nodeId: server.nodeId,
                 index: 0x2000,
                 blockTransfer: true,
             });
@@ -318,7 +320,7 @@ describe('Sdo', function () {
                 });
 
                 const args = {
-                    serverId: server.id,
+                    nodeId: server.nodeId,
                     index: 0x3000,
                     dataType: DataType.VISIBLE_STRING,
                     blockTransfer,
@@ -338,7 +340,7 @@ describe('Sdo', function () {
             });
 
             const download = (data, blockTransfer) => sdoDownload(client, {
-                serverId: server.id,
+                nodeId: server.nodeId,
                 index: 0x3000,
                 data: Buffer.alloc(data),
                 blockTransfer,
@@ -377,10 +379,10 @@ describe('Sdo', function () {
         });
 
         it('should abort a sub-index of a VAR', async function () {
-            const args = { serverId: server.id, index: 0x2000, subIndex: 1 };
+            const args = { nodeId: server.nodeId, index: 0x2000, subIndex: 1 };
 
             for (const blockTransfer of [false, true]) {
-                const error = await client.sdo
+                const error = await client.sdoClient
                     .upload({ ...args, blockTransfer })
                     .then(() => null, (e) => e);
 
@@ -391,10 +393,10 @@ describe('Sdo', function () {
 
         it('should end an upload with the last data segment', async function () {
             // 7 bytes fit in one segment.
-            server.setRaw(0x2000, pattern(7));
+            server.setRaw(0x2000, 0, pattern(7));
 
             const messages = record(server, 'message');
-            await sdoUpload(client, { serverId: server.id, index: 0x2000 });
+            await sdoUpload(client, { nodeId: server.nodeId, index: 0x2000 });
             await settle();
 
             // Initiate response and one segment
@@ -407,7 +409,7 @@ describe('Sdo', function () {
 
         beforeEach(function () {
             args = {
-                serverId: server.id,
+                nodeId: server.nodeId,
                 index: 0x1003,
                 dataType: DataType.UNSIGNED32,
             };
@@ -462,8 +464,8 @@ describe('Sdo', function () {
 
         beforeEach(function () {
             // A bus that can lose messages
-            a = createDevice({ id: 0x30 });
-            b = createDevice({ id: 0x31 });
+            a = createDevice({ nodeId: 0x30 });
+            b = createDevice({ nodeId: 0x31 });
             drop = () => false;
 
             for (const [from, to] of [[a, b], [b, a]]) {
@@ -473,14 +475,14 @@ describe('Sdo', function () {
                 });
             }
 
-            b.od.addSdoServerParameter(a.id, 0x5B1, 0x631);
-            a.od.addSdoClientParameter(b.id, 0x631, 0x5B1);
+            b.od.addSdoServerParameter(a.nodeId, 0x5B1, 0x631);
+            a.od.addSdoClientParameter(b.nodeId, 0x631, 0x5B1);
             b.od.addEntry(0x2000, {
                 parameterName: 'Domain',
                 objectType: ObjectType.DOMAIN,
             }).raw = pattern(200);
 
-            a.sdo.setBlockSize(5);
+            a.sdoClient.setBlockSize(5);
             b.sdoServer.setBlockSize(5);
             a.start();
             b.start();
@@ -508,7 +510,7 @@ describe('Sdo', function () {
 
             dropOnce(0x631, 3);
             await sdoDownload(a, {
-                serverId: b.id,
+                nodeId: b.nodeId,
                 index: 0x2000,
                 data,
                 blockTransfer: true,
@@ -521,7 +523,7 @@ describe('Sdo', function () {
         it('should send a lost upload segment again', async function () {
             dropOnce(0x5B1, 3);
             const result = await sdoUpload(a, {
-                serverId: b.id,
+                nodeId: b.nodeId,
                 index: 0x2000,
                 blockTransfer: true,
                 timeout: 200,
@@ -540,7 +542,7 @@ describe('Sdo', function () {
             });
 
             await sdoDownload(a, {
-                serverId: b.id,
+                nodeId: b.nodeId,
                 index: 0x2000,
                 data,
                 blockTransfer: true,
@@ -558,7 +560,7 @@ describe('Sdo', function () {
         const blockData = (i) => pattern(50 + i).map((b) => b ^ (i + 1));
 
         it('should queue block transfers to one server', async function () {
-            client.sdo.setBlockSize(3);
+            client.sdoClient.setBlockSize(3);
             server.sdoServer.setBlockSize(3);
 
             const transfers = [];
@@ -574,13 +576,13 @@ describe('Sdo', function () {
                 });
 
                 transfers.push(sdoUpload(client, {
-                    serverId: server.id,
+                    nodeId: server.nodeId,
                     index: 0x3000 + i,
                     blockTransfer: true,
                 }));
 
                 transfers.push(sdoDownload(client, {
-                    serverId: server.id,
+                    nodeId: server.nodeId,
                     index: 0x3100 + i,
                     data: blockData(i + 4),
                     blockTransfer: true,
@@ -597,19 +599,21 @@ describe('Sdo', function () {
 
         it('should run block transfers to many servers', async function () {
             const [master, ...servers] = createBus(0x1, 0x2, 0x3, 0x4);
-            master.sdo.setBlockSize(3);
+            master.sdoClient.setBlockSize(3);
 
             for (const device of servers) {
-                const cobIdRx = 0x600 + device.id;
-                const cobIdTx = 0x580 + device.id;
+                const cobIdRx = 0x600 + device.nodeId;
+                const cobIdTx = 0x580 + device.nodeId;
 
-                device.od.addSdoServerParameter(master.id, cobIdTx, cobIdRx);
-                master.od.addSdoClientParameter(device.id, cobIdRx, cobIdTx);
+                device.od.addSdoServerParameter(
+                    master.nodeId, cobIdTx, cobIdRx);
+                master.od.addSdoClientParameter(
+                    device.nodeId, cobIdRx, cobIdTx);
 
                 device.od.addEntry(0x3000, {
                     parameterName: 'Upload',
                     objectType: ObjectType.DOMAIN,
-                }).raw = blockData(device.id);
+                }).raw = blockData(device.nodeId);
 
                 device.od.addEntry(0x3001, {
                     parameterName: 'Download',
@@ -624,22 +628,22 @@ describe('Sdo', function () {
 
             const [uploads] = await Promise.all([
                 Promise.all(servers.map((device) => sdoUpload(master, {
-                    serverId: device.id,
+                    nodeId: device.nodeId,
                     index: 0x3000,
                     blockTransfer: true,
                 }))),
                 Promise.all(servers.map((device) => sdoDownload(master, {
-                    serverId: device.id,
+                    nodeId: device.nodeId,
                     index: 0x3001,
-                    data: blockData(device.id + 0x10),
+                    data: blockData(device.nodeId + 0x10),
                     blockTransfer: true,
                 }))),
             ]);
 
             for (const [i, device] of servers.entries()) {
-                expect(uploads[i]).to.deep.equal(blockData(device.id));
+                expect(uploads[i]).to.deep.equal(blockData(device.nodeId));
                 expect(device.getRaw(0x3001))
-                    .to.deep.equal(blockData(device.id + 0x10));
+                    .to.deep.equal(blockData(device.nodeId + 0x10));
             }
         });
 
@@ -648,23 +652,25 @@ describe('Sdo', function () {
             device.sdoServer.setBlockSize(3);
 
             for (const master of clients) {
-                const cobIdRx = 0x640 + master.id;
-                const cobIdTx = 0x5C0 + master.id;
+                const cobIdRx = 0x640 + master.nodeId;
+                const cobIdTx = 0x5C0 + master.nodeId;
 
-                device.od.addSdoServerParameter(master.id, cobIdTx, cobIdRx);
-                master.od.addSdoClientParameter(device.id, cobIdRx, cobIdTx);
+                device.od.addSdoServerParameter(
+                    master.nodeId, cobIdTx, cobIdRx);
+                master.od.addSdoClientParameter(
+                    device.nodeId, cobIdRx, cobIdTx);
 
-                device.od.addEntry(0x3000 + master.id, {
-                    parameterName: `Upload ${master.id}`,
+                device.od.addEntry(0x3000 + master.nodeId, {
+                    parameterName: `Upload ${master.nodeId}`,
                     objectType: ObjectType.DOMAIN,
-                }).raw = blockData(master.id);
+                }).raw = blockData(master.nodeId);
 
-                device.od.addEntry(0x3100 + master.id, {
-                    parameterName: `Download ${master.id}`,
+                device.od.addEntry(0x3100 + master.nodeId, {
+                    parameterName: `Download ${master.nodeId}`,
                     objectType: ObjectType.DOMAIN,
                 });
 
-                master.sdo.setBlockSize(3);
+                master.sdoClient.setBlockSize(3);
                 master.start();
             }
 
@@ -672,22 +678,22 @@ describe('Sdo', function () {
 
             const [uploads] = await Promise.all([
                 Promise.all(clients.map((master) => sdoUpload(master, {
-                    serverId: device.id,
-                    index: 0x3000 + master.id,
+                    nodeId: device.nodeId,
+                    index: 0x3000 + master.nodeId,
                     blockTransfer: true,
                 }))),
                 Promise.all(clients.map((master) => sdoDownload(master, {
-                    serverId: device.id,
-                    index: 0x3100 + master.id,
-                    data: blockData(master.id + 0x10),
+                    nodeId: device.nodeId,
+                    index: 0x3100 + master.nodeId,
+                    data: blockData(master.nodeId + 0x10),
                     blockTransfer: true,
                 }))),
             ]);
 
             for (const [i, master] of clients.entries()) {
-                expect(uploads[i]).to.deep.equal(blockData(master.id));
-                expect(device.getRaw(0x3100 + master.id))
-                    .to.deep.equal(blockData(master.id + 0x10));
+                expect(uploads[i]).to.deep.equal(blockData(master.nodeId));
+                expect(device.getRaw(0x3100 + master.nodeId))
+                    .to.deep.equal(blockData(master.nodeId + 0x10));
             }
         });
     });
@@ -703,7 +709,7 @@ describe('Sdo', function () {
                 });
 
                 transfers.push(sdoUpload(client, {
-                    serverId: server.id,
+                    nodeId: server.nodeId,
                     index: 0x3000 + i,
                     dataType: DataType.VISIBLE_STRING,
                 }));
@@ -721,16 +727,18 @@ describe('Sdo', function () {
         it('should use more than one server at the same time', async function () {
             const [master, ...servers] = createBus(0x1, 0x2, 0x3);
             for (const device of servers) {
-                const cobIdRx = 0x600 + device.id;
-                const cobIdTx = 0x580 + device.id;
+                const cobIdRx = 0x600 + device.nodeId;
+                const cobIdTx = 0x580 + device.nodeId;
 
-                device.od.addSdoServerParameter(master.id, cobIdTx, cobIdRx);
-                master.od.addSdoClientParameter(device.id, cobIdRx, cobIdTx);
+                device.od.addSdoServerParameter(
+                    master.nodeId, cobIdTx, cobIdRx);
+                master.od.addSdoClientParameter(
+                    device.nodeId, cobIdRx, cobIdTx);
 
                 device.od.addEntry(0x3000, {
                     parameterName: 'Name',
                     dataType: DataType.VISIBLE_STRING,
-                    defaultValue: `the name of device ${device.id}`,
+                    defaultValue: `the name of device ${device.nodeId}`,
                 });
 
                 device.start();
@@ -740,7 +748,7 @@ describe('Sdo', function () {
 
             const results = await Promise.all(servers.map((device) => {
                 return sdoUpload(master, {
-                    serverId: device.id,
+                    nodeId: device.nodeId,
                     index: 0x3000,
                     dataType: DataType.VISIBLE_STRING,
                 });
@@ -753,10 +761,10 @@ describe('Sdo', function () {
         });
 
         it('should time out if the server does not answer', async function () {
-            server.nmt.stopNode();
+            server.nmt.sendInternalCommand(NmtCommand.ENTER_STOPPED);
 
             const error = await sdoUpload(client, {
-                serverId: server.id,
+                nodeId: server.nodeId,
                 index: 0x2000,
                 timeout: 20,
             }).then(() => null, (e) => e);
@@ -765,15 +773,15 @@ describe('Sdo', function () {
             expect(error.code).to.equal(SdoCode.TIMEOUT);
 
             // The server answers again after it leaves the STOPPED state.
-            server.nmt.enterPreOperational();
-            await sdoUpload(client, { serverId: server.id, index: 0x2000 });
+            server.nmt.sendInternalCommand(NmtCommand.ENTER_PRE_OPERATIONAL);
+            await sdoUpload(client, { nodeId: server.nodeId, index: 0x2000 });
         });
 
         it('should accept an upload without a size', async function () {
             // A server that is not on the bus
             client.od.addSdoClientParameter(0x20, 0x620, 0x5A0);
 
-            const upload = sdoUpload(client, { serverId: 0x20, index: 0x2000 });
+            const upload = sdoUpload(client, { nodeId: 0x20, index: 0x2000 });
             const send = (hex) => client.receive({
                 id: 0x5A0,
                 data: Buffer.from(hex, 'hex'),
@@ -786,7 +794,7 @@ describe('Sdo', function () {
 
             // Block upload: initiate, one segment of 3 bytes, then end
             const block = sdoUpload(client, {
-                serverId: 0x20,
+                nodeId: 0x20,
                 index: 0x2000,
                 blockTransfer: true,
             });
@@ -800,7 +808,7 @@ describe('Sdo', function () {
         it('should not answer an abort from the server', async function () {
             const messages = record(client, 'message');
             await expect(sdoUpload(client, {
-                serverId: server.id,
+                nodeId: server.nodeId,
                 index: 0x4000,
             })).to.be.rejectedWith(SdoError);
 
@@ -812,46 +820,136 @@ describe('Sdo', function () {
         it('should not use an SDO that is not valid', async function () {
             client.od.addSdoClientParameter(0x20, 0x80000620, 0x5A0);
 
-            await expect(sdoUpload(client, { serverId: 0x20, index: 0x2000 }))
-                .to.be.rejectedWith(ReferenceError);
+            await expect(sdoUpload(client, { nodeId: 0x20, index: 0x2000 }))
+                .to.be.rejected.and.eventually.include(notMappedError);
         });
 
         it('should reject a transfer that it cannot start', async function () {
             const args = {
-                serverId: server.id,
+                nodeId: server.nodeId,
                 index: 0x2000,
                 data: 1,
                 dataType: DataType.UNSIGNED8,
             };
 
             // The server is not in the object dictionary.
-            await expect(sdoUpload(client, { ...args, serverId: 0x7F }))
-                .to.be.rejectedWith(ReferenceError);
-            await expect(sdoDownload(client, { ...args, serverId: 0x7F }))
-                .to.be.rejectedWith(ReferenceError);
+            await expect(sdoUpload(client, { ...args, nodeId: 0x7F }))
+                .to.be.rejected.and.eventually.include(notMappedError);
+            await expect(sdoDownload(client, { ...args, nodeId: 0x7F }))
+                .to.be.rejected.and.eventually.include(notMappedError);
 
             // An argument is missing.
             await expect(sdoUpload(client, { ...args, index: undefined }))
-                .to.be.rejectedWith(ReferenceError);
+                .to.be.rejectedWith(TypeError);
             await expect(sdoDownload(client, { ...args, index: undefined }))
-                .to.be.rejectedWith(ReferenceError);
+                .to.be.rejectedWith(TypeError);
             await expect(sdoDownload(client, { ...args, dataType: undefined }))
-                .to.be.rejectedWith(ReferenceError);
+                .to.be.rejectedWith(TypeError);
+            await expect(sdoUpload(client, { index: 0x2000 }))
+                .to.be.rejectedWith(TypeError, 'nodeId or sdoNumber');
+
+            // The names of version 6
+            await expect(sdoUpload(client, { ...args, deviceId: 0xB }))
+                .to.be.rejectedWith(TypeError, 'nodeId');
+            await expect(sdoUpload(client, { ...args, serverId: 0xB }))
+                .to.be.rejectedWith(TypeError, 'nodeId');
+        });
+
+        it('should select an SDO with the SDO number', async function () {
+            // The SDO number is the argument of the SDO services
+            // (CiA 301). SDO 1 has the parameter object 0x1280.
+            const [parameter] = client.od.getSdoClientParameters();
+            expect(parameter).to.include(
+                { sdoNumber: 1, nodeId: server.nodeId });
+
+            server.setRaw(0x2000, 0, Buffer.from([0x5A]));
+            const value = await sdoUpload(client, {
+                sdoNumber: 1,
+                index: 0x2000,
+                dataType: DataType.UNSIGNED8,
+            });
+
+            expect(value).to.equal(0x5A);
+
+            await expect(sdoUpload(client, { sdoNumber: 2, index: 0x2000 }))
+                .to.be.rejected.and.eventually.include(notMappedError);
+
+            // If both are given, they must select the same SDO.
+            await expect(sdoUpload(client, {
+                sdoNumber: 1,
+                nodeId: 0x7F,
+                index: 0x2000,
+            })).to.be.rejected.and.eventually.include(notMappedError);
+        });
+
+        it('should abort a transfer with an AbortSignal', async function () {
+            server.nmt.sendInternalCommand(NmtCommand.ENTER_STOPPED);
+
+            const controller = new AbortController();
+            const messages = record(client, 'message');
+            const upload = sdoUpload(client, {
+                nodeId: server.nodeId,
+                index: 0x2000,
+                signal: controller.signal,
+            });
+
+            await settle();
+            controller.abort();
+
+            const error = await upload.then(() => null, (e) => e);
+            expect(error.name).to.equal('AbortError');
+
+            // The upload request, then the abort for the server
+            expect(messages).to.have.lengthOf(2);
+            expect(messages[1].data[0]).to.equal(0x80);
+
+            // A signal that is already aborted sends nothing.
+            messages.length = 0;
+            await expect(sdoUpload(client, {
+                nodeId: server.nodeId,
+                index: 0x2000,
+                signal: controller.signal,
+            })).to.be.rejected;
+            expect(messages).to.be.empty;
+
+            // The SDO is free for the next transfer.
+            server.nmt.sendInternalCommand(NmtCommand.ENTER_PRE_OPERATIONAL);
+            await sdoUpload(client, { nodeId: server.nodeId, index: 0x2000 });
+        });
+
+        it('should not time out if the time-out is 0', async function () {
+            server.nmt.sendInternalCommand(NmtCommand.ENTER_STOPPED);
+
+            const controller = new AbortController();
+            let settled = false;
+            const upload = client.sdoClient.upload({
+                nodeId: server.nodeId,
+                index: 0x2000,
+                timeout: 0,
+                signal: controller.signal,
+            }).then(() => null, (e) => e).finally(() => settled = true);
+
+            // The default time-out is 30 ms.
+            await sleep(60);
+            expect(settled).to.equal(false);
+
+            controller.abort();
+            expect((await upload).name).to.equal('AbortError');
         });
 
         it('should follow object dictionary changes while it runs', async function () {
-            client.od.removeSdoClientParameter(server.id);
-            const args = { serverId: server.id, index: 0x2000 };
+            client.od.removeSdoClientParameter(server.nodeId);
+            const args = { nodeId: server.nodeId, index: 0x2000 };
 
             await expect(sdoUpload(client, args))
-                .to.be.rejectedWith(ReferenceError);
+                .to.be.rejected.and.eventually.include(notMappedError);
 
-            client.od.addSdoClientParameter(server.id, 0x60B, 0x58B);
+            client.od.addSdoClientParameter(server.nodeId, 0x60B, 0x58B);
             await sdoUpload(client, args);
         });
 
         it('should read only one byte of the block size', async function () {
-            server.setRaw(0x2000, pattern(100));
+            server.setRaw(0x2000, 0, pattern(100));
 
             // Block upload with a block size of 4 and a protocol switch
             // threshold of 21.
@@ -877,7 +975,7 @@ describe('Sdo', function () {
         });
 
         it('should limit the block size to [1-127]', function () {
-            for (const module of [client.sdo, server.sdoServer]) {
+            for (const module of [client.sdoClient, server.sdoServer]) {
                 expect(() => module.setBlockSize(0)).to.throw(RangeError);
                 expect(() => module.setBlockSize(128)).to.throw(RangeError);
 

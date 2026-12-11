@@ -7,15 +7,21 @@ const { Device, LssMode } = require('../../index.js');
 /**
  * LSS fastscan example.
  *
- * This example shows how configure a network containing multiple LSS slaves
- * using LSS fastscan.
+ * This example shows how to configure a network that contains multiple LSS
+ * slaves with LSS Fastscan. Call it again for each node, until no node is
+ * found.
  *
  * @param {Device} device - Device object.
- * @param {number} nodeId - node id to assign.
+ * @param {number} nodeId - node-ID to assign.
+ * @param {object} [options] - options for Lss#fastscan.
  */
-async function main(device, nodeId=0x20) {
-    // Set exactly 1 node into configuration mode.
-    const result = await device.lss.fastscan();
+async function main(device, nodeId = 0x20, options = {}) {
+    // Set exactly 1 node into configuration mode. The LSS master waits
+    // the complete time-out for each message of the scan, so a scan of
+    // all four parts of the LSS address takes about 130 time-outs. To
+    // make the scan shorter, give the values that you know, for example
+    // fastscan({ vendorId: 0x1234 }).
+    const result = await device.lss.fastscan(options);
     if (result === null) {
         console.log('All nodes configured!');
         return;
@@ -27,11 +33,11 @@ async function main(device, nodeId=0x20) {
     console.log(`  Revision number: 0x${result.revisionNumber.toString(16)}`);
     console.log(`  Serial number: 0x${result.serialNumber.toString(16)}`);
 
-    // Set the new node id.
-    console.log(`Setting node to id 0x${nodeId}`);
-    await device.lss.configureNodeId(nodeId++);
+    // Set the new node-ID.
+    console.log(`Setting node-ID 0x${nodeId.toString(16)}`);
+    await device.lss.configureNodeId(nodeId);
 
-    // Switch selected node into operation mode. */
+    // Switch the selected node into operation mode.
     device.lss.switchModeGlobal(LssMode.OPERATION);
 }
 
@@ -39,9 +45,11 @@ if (require.main === module) {
     // Connect the Device with a socketcan RawChannel object.
     const can = require('socketcan');
     const channel = can.createRawChannel('can0');
-    const device = new Device({ enableLss: true });
+    const device = new Device({
+        enableLss: true,
+        send: (m) => channel.send(m),
+    });
 
-    device.addListener('message', (m) => channel.send(m));
     channel.addListener('onMessage', (m) => device.receive(m));
     channel.start();
 

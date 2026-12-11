@@ -1,4 +1,3 @@
-const { EdsError } = require('../../index');
 const {
     expect, createBus, stopAll, waitFor, settle, record, collect,
 } = require('../helpers');
@@ -59,10 +58,12 @@ describe('Sync', function () {
 
     it('should not write if generation is not configured', function () {
         // The consumer has the COB-ID, but does not generate SYNC.
-        expect(() => consumer.sync.write()).to.throw(EdsError);
+        expect(() => consumer.sync.write())
+            .to.throw().with.property('code', 'ERR_SYNC_DISABLED');
 
         producer.od.removeEntry(0x1005);
-        expect(() => producer.sync.write()).to.throw(EdsError);
+        expect(() => producer.sync.write())
+            .to.throw().with.property('code', 'ERR_SYNC_DISABLED');
     });
 
     it('should ignore SYNC on a different COB-ID', async function () {

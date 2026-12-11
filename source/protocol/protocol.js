@@ -188,8 +188,9 @@ class Protocol extends EventEmitter {
      *
      * @param {string} eventName - the name of the event.
      * @param {Function} listener - the callback function.
+     * @protected
      */
-    addEdsCallback(eventName, listener) {
+    addOdCallback(eventName, listener) {
         if(this.callbacks[eventName])
             throw new Error(eventName + ' already exists');
 
@@ -201,8 +202,9 @@ class Protocol extends EventEmitter {
      * Remove a listener from the ObjectDictionary.
      *
      * @param {string} eventName - the name of the event.
+     * @protected
      */
-    removeEdsCallback(eventName) {
+    removeOdCallback(eventName) {
         this.od.removeListener(eventName, this.callbacks[eventName]);
         delete this.callbacks[eventName];
     }
@@ -213,6 +215,7 @@ class Protocol extends EventEmitter {
      * @param {DataObject} entry - event emitter.
      * @param {Function} listener - event listener.
      * @param {string} [key] - event key.
+     * @protected
      */
     addUpdateCallback(entry, listener, key='') {
         if(!key)
@@ -230,6 +233,7 @@ class Protocol extends EventEmitter {
      *
      * @param {DataObject} entry - event emitter.
      * @param {string} [key] - event key.
+     * @protected
      */
     removeUpdateCallback(entry, key='') {
         if(!key)

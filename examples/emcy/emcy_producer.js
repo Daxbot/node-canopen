@@ -16,8 +16,7 @@ async function main(device) {
         device.od.setEmcyCobId(0x8A);
         device.start();
 
-        device.emcy.write({
-            code: EmcyType.GENERIC_ERROR,
+        device.emcy.write(EmcyType.GENERIC_ERROR, {
             info: Buffer.from([0x1, 0x2, 0x3, 0x4, 0x5]),
         });
 
@@ -30,9 +29,11 @@ if (require.main === module) {
     // Connect the Device with a socketcan RawChannel object.
     const can = require('socketcan');
     const channel = can.createRawChannel('can0');
-    const device = new Device({ id: 0xB });
+    const device = new Device({
+        nodeId: 0xB,
+        send: (m) => channel.send(m),
+    });
 
-    device.addListener('message', (m) => channel.send(m));
     channel.addListener('onMessage', (m) => device.receive(m));
     channel.start();
 

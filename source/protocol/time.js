@@ -6,7 +6,8 @@
 
 const Protocol = require('./protocol');
 const { ObjectDictionary } = require('../object_dictionary');
-const { DataType, EdsError } = require('canopen-eds');
+const { DataType } = require('canopen-eds');
+const { codedError } = require('../errors');
 const rawToType = require('../functions/raw_to_type');
 const typeToRaw = require('../functions/type_to_raw');
 
@@ -32,15 +33,18 @@ class Time extends Protocol {
     /**
      * Service: TIME write.
      *
-     * @param {Date} date - date to write.
+     * @param {Date} [date] - date to write (default now).
      * @fires Protocol#message
+     * @see CiA301 "Service TIME write" (§7.2.6.2.2)
      */
     write(date) {
-        if (!this._produce)
-            throw new EdsError('TIME production is disabled');
+        if (!this._produce) {
+            throw codedError('ERR_TIME_DISABLED',
+                'TIME production is disabled');
+        }
 
         if(!this._cobId)
-            throw new EdsError('COB-ID TIME may not be 0');
+            throw codedError('ERR_TIME_DISABLED', 'COB-ID TIME may not be 0');
 
         if(!date)
             date = new Date();
@@ -59,8 +63,8 @@ class Time extends Protocol {
             if(obj1012)
                 this._addEntry(obj1012);
 
-            this.addEdsCallback('newEntry', (obj) => this._addEntry(obj));
-            this.addEdsCallback('removeEntry', (obj) => this._removeEntry(obj));
+            this.addOdCallback('newEntry', (obj) => this._addEntry(obj));
+            this.addOdCallback('removeEntry', (obj) => this._removeEntry(obj));
 
             super.start();
         }
@@ -73,8 +77,8 @@ class Time extends Protocol {
      */
     stop() {
         if(this.started) {
-            this.removeEdsCallback('newEntry');
-            this.removeEdsCallback('removeEntry');
+            this.removeOdCallback('newEntry');
+            this.removeOdCallback('removeEntry');
 
             const obj1012 = this.od.getEntry(0x1012);
             if(obj1012)

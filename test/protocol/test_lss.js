@@ -1,4 +1,4 @@
-const { LssError, LssMode, NmtState } = require('../../index');
+const { LssError, LssMode, NmtCommand, NmtState } = require('../../index');
 const {
     expect, connect, createDevice, stopAll, waitFor, settle, record,
 } = require('../helpers');
@@ -11,20 +11,49 @@ const identityA = {
 };
 
 const identityB = { ...identityA, serialNumber: 0x12345679 };
+const identityC = { ...identityA, serialNumber: 0x02345678 };
+
+// The parts of the LSS address that the three nodes share.
+const shared = {
+    vendorId: identityA.vendorId,
+    productCode: identityA.productCode,
+    revisionNumber: identityA.revisionNumber,
+};
+
+/**
+ * Get the error of a promise that must be rejected.
+ *
+ * @param {Promise} promise - promise to wait for.
+ * @returns {Promise<Error | null>} the error, or null if there is none.
+ */
+function errorOf(promise) {
+    return promise.then(() => null, (e) => e);
+}
 
 describe('Lss', function () {
     let master;
     let nodeA;
     let nodeB;
 
+    /**
+     * Create an LSS slave that has no node-ID. It starts in the LSS init
+     * state, where only the layer setting services are available.
+     *
+     * @param {object} identity - LSS address of the node.
+     * @returns {object} the new device.
+     */
+    function createSlave(identity) {
+        const device = createDevice({ enableLss: true });
+        device.od.setIdentity(identity);
+        device.start();
+        return device;
+    }
+
     beforeEach(function () {
         // The nodes have no id yet. The master gives them one.
-        master = createDevice({ id: 0x1 });
-        nodeA = createDevice({ enableLss: true });
-        nodeB = createDevice({ enableLss: true });
-
-        nodeA.od.setIdentity(identityA);
-        nodeB.od.setIdentity(identityB);
+        master = createDevice({ nodeId: 0x1 });
+        nodeA = createSlave(identityA);
+        nodeB = createSlave(identityB);
     });
 
     afterEach(stopAll);
@@ -32,11 +61,33 @@ describe('Lss', function () {
     /**
      * Switch node A to configuration mode.
      *
-     * @returns {Promise<number>} the mode that node A confirms.
+     * @returns {Promise} resolves when node A confirms.
      */
     function selectNodeA() {
         return master.lss.switchModeSelective(identityA);
     }
+
+    describe('LSS init state', function () {
+        it('should start only LSS on a device that has no node-ID', function () {
+            expect(nodeA.lss.started).to.equal(true);
+            expect(nodeA.nmt.started).to.equal(false);
+            expect(nodeA.state).to.equal(NmtState.INITIALIZING);
+        });
+
+        it('should not answer before the device starts', async function () {
+            const idle = createDevice({ enableLss: true });
+            idle.od.setIdentity(identityC);
+            connect(master, idle);
+
+            expect(await master.lss.fastscan({ timeout: 5 })).to.equal(null);
+        });
+
+        it('should not start a device that has no node-ID and no LSS', function () {
+            const device = createDevice();
+            expect(() => device.start())
+                .to.throw().with.property('code', 'ERR_NO_NODE_ID');
+        });
+    });
 
     describe('Mode switching', function () {
         beforeEach(function () {
@@ -59,9 +110,13 @@ describe('Lss', function () {
         });
 
         it('should ignore a mode value that is reserved', async function () {
+            // The LSS master does not send a mode that is reserved.
+            expect(() => master.lss.switchModeGlobal(2)).to.throw(TypeError);
+            expect(() => master.lss.switchModeGlobal()).to.throw(TypeError);
+
             const changed = record(nodeA.lss, 'changeMode');
-            master.lss.switchModeGlobal(2);
-            await settle();
+            const data = Buffer.from([4, 2, 0, 0, 0, 0, 0, 0]);
+            nodeA.receive({ id: 0x7E5, data });
             expect(changed).to.be.empty;
 
             master.lss.switchModeGlobal(LssMode.CONFIGURATION);
@@ -69,23 +124,39 @@ describe('Lss', function () {
             expect(changed).to.deep.equal([LssMode.CONFIGURATION]);
         });
 
-        it('should switch only the node with the identity', async function () {
+        it('should switch only the node with the LSS address', async function () {
             const other = record(nodeB.lss, 'changeMode');
 
-            expect(await selectNodeA()).to.equal(LssMode.CONFIGURATION);
+            // The service has no result value (CiA 305).
+            expect(await selectNodeA()).to.equal(undefined);
             expect(nodeA.lss.mode).to.equal(LssMode.CONFIGURATION);
             expect(other).to.be.empty;
             expect(nodeB.lss.mode).to.equal(LssMode.OPERATION);
         });
 
-        it('should time out if no node has the identity', async function () {
-            const request = master.lss.switchModeSelective({
-                ...identityA,
-                serialNumber: 1,
-                timeout: 10,
-            });
+        it('should require a complete LSS address', async function () {
+            const { vendorId, productCode, revisionNumber } = identityA;
 
-            await expect(request).to.be.rejectedWith(LssError, 'timeout');
+            await expect(master.lss.switchModeSelective(
+                { vendorId, productCode, revisionNumber }))
+                .to.be.rejectedWith(TypeError, 'serialNumber');
+
+            // The parts of the address are not positional arguments.
+            await expect(master.lss.switchModeSelective(
+                vendorId, productCode, revisionNumber, 1))
+                .to.be.rejectedWith(TypeError);
+        });
+
+        it('should time out if no node has the LSS address', async function () {
+            const request = master.lss.switchModeSelective(
+                { ...identityA, serialNumber: 1 }, { timeout: 10 });
+
+            // A time-out is not a failure that a node confirmed.
+            const error = await errorOf(request);
+            expect(error).to.be.an.instanceof(LssError);
+            expect(error.code).to.equal('ERR_LSS_TIMEOUT');
+            expect(error.errorCode).to.equal(undefined);
+
             expect(nodeA.lss.mode).to.equal(LssMode.OPERATION);
             expect(nodeB.lss.mode).to.equal(LssMode.OPERATION);
         });
@@ -96,7 +167,7 @@ describe('Lss', function () {
             connect(master, nodeA, nodeB);
         });
 
-        it('should inquire the identity of the selected node', async function () {
+        it('should inquire the LSS address of the selected node', async function () {
             await selectNodeA();
 
             expect({
@@ -105,6 +176,9 @@ describe('Lss', function () {
                 revisionNumber: await master.lss.inquireRevisionNumber(),
                 serialNumber: await master.lss.inquireSerialNumber(),
             }).to.deep.equal(identityA);
+
+            expect(await master.lss.inquireLssAddress())
+                .to.deep.equal(identityA);
         });
 
         it('should follow identity changes while it runs', async function () {
@@ -114,19 +188,22 @@ describe('Lss', function () {
             expect(await master.lss.inquireSerialNumber()).to.equal(99);
         });
 
-        it('should set the id of the selected node', async function () {
+        it('should set the node-ID of the selected node', async function () {
+            const changed = record(nodeA.lss, 'changeNodeId');
+
             await selectNodeA();
             await master.lss.configureNodeId(0x30);
 
-            expect(nodeA.id).to.equal(0x30);
-            expect(nodeB.id).to.equal(undefined);
+            expect(changed).to.deep.equal([0x30]);
+            expect(nodeA.nodeId).to.equal(0x30);
+            expect(nodeB.nodeId).to.equal(undefined);
 
-            // The id 255 removes the configuration.
+            // The node-ID 255 removes the configuration.
             await master.lss.configureNodeId(255);
-            expect(nodeA.id).to.equal(undefined);
+            expect(nodeA.nodeId).to.equal(undefined);
         });
 
-        it('should inquire the id of the selected node', async function () {
+        it('should inquire the node-ID of the selected node', async function () {
             await selectNodeA();
             expect(await master.lss.inquireNodeId()).to.equal(255);
 
@@ -134,19 +211,20 @@ describe('Lss', function () {
             expect(await master.lss.inquireNodeId()).to.equal(0x30);
         });
 
-        it('should use a new id after a reset if it runs', async function () {
+        it('should use a new node-ID after a reset if it runs', async function () {
             await selectNodeA();
             await master.lss.configureNodeId(0x30);
             nodeA.start();
+            expect(nodeA.state).to.equal(NmtState.PRE_OPERATIONAL);
 
             await master.lss.configureNodeId(0x31);
-            expect(nodeA.id).to.equal(0x30);
+            expect(nodeA.nodeId).to.equal(0x30);
 
-            nodeA.nmt.resetCommunication();
+            nodeA.nmt.sendInternalCommand(NmtCommand.RESET_COMMUNICATION);
             await waitFor(nodeA.nmt, 'changeState',
                 (state) => state === NmtState.PRE_OPERATIONAL);
 
-            expect(nodeA.id).to.equal(0x31);
+            expect(nodeA.nodeId).to.equal(0x31);
         });
 
         it('should stay available after a reset', async function () {
@@ -157,7 +235,7 @@ describe('Lss', function () {
             await master.lss.configureNodeId(0x30);
             nodeA.start();
 
-            nodeA.nmt.resetNode();
+            nodeA.nmt.sendInternalCommand(NmtCommand.RESET_NODE);
             await waitFor(nodeA.nmt, 'changeState',
                 (state) => state === NmtState.PRE_OPERATIONAL);
 
@@ -165,86 +243,273 @@ describe('Lss', function () {
                 .to.equal(identityA.serialNumber);
         });
 
-        it('should reject an id that is out of range', async function () {
+        it('should report a node-ID that the node rejects', async function () {
             await selectNodeA();
             await master.lss.configureNodeId(0x30);
 
             for (const id of [0, 128, 200]) {
-                const error = await master.lss.configureNodeId(id)
-                    .then(() => null, (e) => e);
+                const error = await errorOf(master.lss.configureNodeId(id));
 
+                // The node confirmed the failure with an error code.
                 expect(error, id).to.be.an.instanceof(LssError);
-                expect(error.code, id).to.equal(1);
+                expect(error.code, id).to.equal('ERR_LSS_FAILURE');
+                expect(error.errorCode, id).to.equal(1);
+                expect(error.specificErrorCode, id).to.equal(0);
             }
 
-            expect(nodeA.id).to.equal(0x30);
+            expect(nodeA.nodeId).to.equal(0x30);
         });
 
         it('should report services that the node does not support', async function () {
             await selectNodeA();
 
             const requests = [
-                master.lss.configureBitTiming(0, 4),
-                master.lss.storeConfiguration(),
+                () => master.lss.configureBitTiming(0, 4),
+                () => master.lss.storeConfiguration(),
             ];
 
             for (const request of requests) {
-                const error = await request.then(() => null, (e) => e);
+                const error = await errorOf(request());
                 expect(error).to.be.an.instanceof(LssError);
-                expect(error.code).to.equal(1);
+                expect(error.code).to.equal('ERR_LSS_FAILURE');
+                expect(error.errorCode).to.equal(1);
             }
         });
 
         it('should time out if no node is selected', async function () {
-            await expect(master.lss.inquireVendorId(10))
-                .to.be.rejectedWith(LssError, 'timeout');
-            await expect(master.lss.configureNodeId(0x30, 10))
-                .to.be.rejectedWith(LssError, 'timeout');
+            const requests = [
+                () => master.lss.inquireVendorId({ timeout: 10 }),
+                () => master.lss.configureNodeId(0x30, { timeout: 10 }),
+            ];
 
-            expect(nodeA.id).to.equal(undefined);
+            for (const request of requests) {
+                const error = await errorOf(request());
+                expect(error).to.be.an.instanceof(LssError);
+                expect(error.code).to.equal('ERR_LSS_TIMEOUT');
+            }
+
+            expect(nodeA.nodeId).to.equal(undefined);
+        });
+
+        it('should take the time-out from the options or the module', async function () {
+            expect(master.lss.timeout).to.equal(20);
+
+            master.lss.changeTimeout(5);
+            expect(master.lss.timeout).to.equal(5);
+
+            const start = Date.now();
+            await errorOf(master.lss.inquireVendorId());
+            expect(Date.now() - start).to.be.below(20);
+
+            expect(() => master.lss.changeTimeout(0)).to.throw(RangeError);
+
+            // The time-out is not a positional argument.
+            await expect(master.lss.inquireVendorId(10))
+                .to.be.rejectedWith(TypeError, 'options');
+            await expect(master.lss.configureNodeId(0x30, 10))
+                .to.be.rejectedWith(TypeError, 'options');
+        });
+
+        it('should do one service at a time', async function () {
+            await selectNodeA();
+
+            const first = master.lss.inquireVendorId();
+            const error = await errorOf(master.lss.inquireSerialNumber());
+
+            expect(error).to.be.an.instanceof(LssError);
+            expect(error.code).to.equal('ERR_LSS_BUSY');
+            expect(await first).to.equal(identityA.vendorId);
+        });
+
+        it('should ignore a response that no service waits for', async function () {
+            await selectNodeA();
+
+            // A late response to an inquire of the serial-number.
+            const late = Buffer.alloc(8);
+            late[0] = 93;
+            late.writeUInt32LE(1234, 1);
+
+            const request = master.lss.inquireVendorId();
+            master.receive({ id: 0x7E4, data: late });
+            expect(await request).to.equal(identityA.vendorId);
         });
     });
 
     describe('Fastscan', function () {
-        // Fastscan finds one node, so only node A is on the bus.
-        it('should find the identity of a node', async function () {
+        const timeout = 5;
+
+        it('should find the LSS address of a node', async function () {
             connect(master, nodeA);
 
-            const identity = await master.lss.fastscan({ timeout: 10 });
+            const address = await master.lss.fastscan({ timeout });
 
-            expect(identity).to.deep.equal(identityA);
+            expect(address).to.deep.equal(identityA);
             expect(nodeA.lss.mode).to.equal(LssMode.CONFIGURATION);
         });
 
-        it('should not find a node that has an id', async function () {
-            connect(master, nodeA);
-            nodeA.id = 0x30;
+        it('should select one node when several nodes have no node-ID', async function () {
+            const nodeC = createSlave(identityC);
+            connect(master, nodeA, nodeB, nodeC);
 
-            expect(await master.lss.fastscan({ timeout: 10 })).to.equal(null);
+            // All nodes that match send a response to each message. The
+            // scan finds the node that has the lowest serial-number.
+            const address = await master.lss.fastscan({ ...shared, timeout });
+
+            expect(address).to.deep.equal(identityC);
+            expect(nodeC.lss.mode).to.equal(LssMode.CONFIGURATION);
+            expect(nodeA.lss.mode).to.equal(LssMode.OPERATION);
+            expect(nodeB.lss.mode).to.equal(LssMode.OPERATION);
         });
 
-        it('should use the parts of the identity that it gets', async function () {
-            connect(master, nodeA);
+        it('should find each node in turn', async function () {
+            connect(master, nodeA, nodeB);
 
-            const identity = await master.lss.fastscan({
+            const found = [];
+            for (let nodeId = 0x30; ; ++nodeId) {
+                const address = await master.lss.fastscan(
+                    { ...shared, timeout });
+
+                if (address === null)
+                    break;
+
+                found.push(address.serialNumber);
+                await master.lss.configureNodeId(nodeId);
+                master.lss.switchModeGlobal(LssMode.OPERATION);
+                await settle();
+            }
+
+            expect(found).to.deep.equal(
+                [identityA.serialNumber, identityB.serialNumber]);
+            expect(nodeA.nodeId).to.equal(0x30);
+            expect(nodeB.nodeId).to.equal(0x31);
+        });
+
+        it('should not count a response that is late for the next message', async function () {
+            // Node B answers after node A, as on a real bus.
+            master.addListener('message', (m) => {
+                setImmediate(() => nodeA.receive(m));
+                setImmediate(() => nodeB.receive(m));
+            });
+            nodeA.addListener('message',
+                (m) => setImmediate(() => master.receive(m)));
+            nodeB.addListener('message',
+                (m) => setTimeout(() => master.receive(m), 2));
+
+            const address = await master.lss.fastscan(
+                { ...shared, timeout: 10 });
+
+            expect(address).to.deep.equal(identityA);
+        });
+
+        it('should not find a node that has a node-ID', async function () {
+            connect(master, nodeA);
+            nodeA.nodeId = 0x30;
+
+            expect(await master.lss.fastscan({ timeout })).to.equal(null);
+        });
+
+        it('should match the parts of the LSS address that it gets', async function () {
+            const log = connect(master, nodeA);
+
+            const address = await master.lss.fastscan({
                 vendorId: identityA.vendorId,
                 revisionNumber: identityA.revisionNumber,
-                timeout: 10,
+                timeout,
             });
 
-            expect(identity).to.deep.equal(identityA);
+            expect(address).to.deep.equal(identityA);
+
+            // 1 message to start, 1 for each part to match, and 33 for
+            // each part to scan.
+            const requests = log.filter((m) => m.id === 0x7E5);
+            expect(requests).to.have.lengthOf(1 + 1 + 33 + 1 + 33);
         });
 
-        it('should reject an identity that no node has', async function () {
+        it('should skip the parts of the LSS address in the skip option', async function () {
+            const log = connect(master, nodeA);
+
+            const address = await master.lss.fastscan({
+                vendorId: identityA.vendorId,
+                skip: ['productCode', 'revisionNumber'],
+                timeout,
+            });
+
+            expect(address).to.deep.equal({
+                vendorId: identityA.vendorId,
+                productCode: undefined,
+                revisionNumber: undefined,
+                serialNumber: identityA.serialNumber,
+            });
+
+            expect(nodeA.lss.mode).to.equal(LssMode.CONFIGURATION);
+            expect(log.filter((m) => m.id === 0x7E5))
+                .to.have.lengthOf(1 + 1 + 33);
+
+            // Inquire the parts that were skipped.
+            expect(await master.lss.inquireLssAddress())
+                .to.deep.equal(identityA);
+        });
+
+        it('should limit the parts that can be skipped', async function () {
+            const scans = [
+                [{ skip: ['vendorId'] }, RangeError],
+                [{ skip: ['productCode', 'revisionNumber', 'serialNumber'] },
+                    RangeError],
+                [{ skip: ['serial'] }, TypeError],
+                [{ serialNumber: 1, skip: ['serialNumber'] }, TypeError],
+                [{ skip: 'serialNumber' }, TypeError],
+            ];
+
+            for (const [options, type] of scans) {
+                await expect(master.lss.fastscan(options))
+                    .to.be.rejectedWith(type);
+            }
+        });
+
+        it('should return null if no node has the values to match', async function () {
             connect(master, nodeA);
 
-            await expect(master.lss.fastscan({ vendorId: 5, timeout: 10 }))
-                .to.be.rejectedWith(LssError);
+            // No response is the negative answer, not an error.
+            expect(await master.lss.fastscan({ vendorId: 5, timeout }))
+                .to.equal(null);
+            expect(nodeA.lss.mode).to.equal(LssMode.OPERATION);
         });
 
         it('should return null if no node answers', async function () {
             connect(master);
-            expect(await master.lss.fastscan({ timeout: 10 })).to.equal(null);
+            expect(await master.lss.fastscan({ timeout })).to.equal(null);
+        });
+
+        it('should fail if no node confirms the value that it found', async function () {
+            // A node that answers each message of the scan, but not the
+            // message that makes sure of the complete value.
+            master.addListener('message', (m) => {
+                if (m.id !== 0x7E5 || m.data[0] !== 81)
+                    return;
+
+                const bitCheck = m.data[5];
+                if (bitCheck !== 0) {
+                    const data = Buffer.alloc(8);
+                    data[0] = 79;
+                    setImmediate(() => master.receive({ id: 0x7E4, data }));
+                }
+            });
+
+            const error = await errorOf(master.lss.fastscan(
+                { skip: ['productCode', 'revisionNumber'], timeout }));
+
+            expect(error).to.be.an.instanceof(LssError);
+            expect(error.code).to.equal('ERR_LSS_SCAN_FAILED');
+        });
+
+        it('should do one scan at a time', async function () {
+            connect(master, nodeA);
+
+            const first = master.lss.fastscan({ ...shared, timeout });
+            const error = await errorOf(master.lss.fastscan({ timeout }));
+
+            expect(error.code).to.equal('ERR_LSS_BUSY');
+            expect(await first).to.deep.equal(identityA);
         });
     });
 });

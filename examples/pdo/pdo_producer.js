@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const { Device, DataType } = require('../../index');
+const { Device, DataType, NmtCommand } = require('../../index');
 
 /**
  * TPDO example.
@@ -25,12 +25,12 @@ async function main(device) {
 
         // Start the device and enter NmtState.OPERATIONAL.
         device.start();
-        device.nmt.startNode();
+        device.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
 
         // Send the PDO
         let count = 0;
         const timer = setInterval(() => {
-            device.setValue(0x2000, ++count);
+            device.setValue(0x2000, 0, ++count);
 
             if (count >= 3) {
                 // Cleanup
@@ -46,9 +46,11 @@ if (require.main === module) {
     // Connect the Device with a socketcan RawChannel object.
     const can = require('socketcan');
     const channel = can.createRawChannel('can0');
-    const device = new Device({ id: 0xB });
+    const device = new Device({
+        nodeId: 0xB,
+        send: (m) => channel.send(m),
+    });
 
-    device.addListener('message', (m) => channel.send(m));
     channel.addListener('onMessage', (m) => device.receive(m));
     channel.start();
 
