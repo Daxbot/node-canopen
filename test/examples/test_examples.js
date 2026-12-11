@@ -48,6 +48,9 @@ describe('Examples', function () {
     });
 
     it('should run fastscan', function () {
+        // Fastscan finds only a node that has no id.
+        deviceA.id = undefined;
+
         return Promise.all([
             examples.lssConsumer(deviceA),
             examples.lssFastscan(deviceB),

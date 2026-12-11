@@ -35,6 +35,8 @@ class Device extends EventEmitter {
         this._stateListener = null;
         this._resetListener = null;
         this._timeoutListener = null;
+        this._lssEnabled = false;
+        this._pendingId = null;
 
         if (args.eds !== undefined)
             throw new TypeError('args.eds was renamed to args.od in version 7');
@@ -78,9 +80,17 @@ class Device extends EventEmitter {
             args.enableLss = this.od.lssSupported;
 
         if (args.enableLss) {
+            this._lssEnabled = true;
             this.lss.addListener('changeDeviceId', (id) => {
                 // The id 255 means "not configured" (CiA305)
-                this.id = (id === 0xFF) ? undefined : id;
+                id = (id === 0xFF) ? undefined : id;
+
+                // A device that is in operation keeps its id until the
+                // NMT service reset communication.
+                if (this.nmt.started)
+                    this._pendingId = { id };
+                else
+                    this.id = id;
             });
             this.lss.start();
         }
@@ -99,6 +109,7 @@ class Device extends EventEmitter {
         this._id = value;
         this.od.nodeId = value;
         this.nmt.deviceId = value;
+        this.lss.deviceId = value;
     }
 
     /**
@@ -228,6 +239,10 @@ class Device extends EventEmitter {
             this._timeoutListener = () => this._heartbeatTimeout();
             this.nmt.addListener('timeout', this._timeoutListener);
         }
+
+        // LSS is available in every NMT state.
+        if (this._lssEnabled)
+            this.lss.start();
 
         this.nmt.start();
     }
@@ -614,8 +629,20 @@ class Device extends EventEmitter {
             // Stop all modules
             this.stop();
 
-            // Re-start Nmt and transition to PRE_OPERATIONAL
-            this.start();
+            // Use the id that LSS configured
+            if (this._pendingId) {
+                this.id = this._pendingId.id;
+                this._pendingId = null;
+            }
+
+            if (this.id) {
+                // Re-start Nmt and transition to PRE_OPERATIONAL
+                this.start();
+            }
+            else if (this._lssEnabled) {
+                // The device has no id, so only LSS is available.
+                this.lss.start();
+            }
         });
     }
 

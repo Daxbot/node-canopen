@@ -1,4 +1,4 @@
-const { LssError, LssMode } = require('../../index');
+const { LssError, LssMode, NmtState } = require('../../index');
 const {
     expect, connect, createDevice, stopAll, waitFor, collect,
 } = require('../helpers');
@@ -58,6 +58,12 @@ describe('Lss', function () {
             }
         });
 
+        it('should ignore a mode value that is reserved', async function () {
+            const changed = collect(nodeA.lss, 'changeMode', 20);
+            master.lss.switchModeGlobal(2);
+            expect(await changed).to.be.empty;
+        });
+
         it('should switch only the node with the identity', async function () {
             const other = collect(nodeB.lss, 'changeMode', 20);
 
@@ -115,6 +121,45 @@ describe('Lss', function () {
             expect(nodeA.id).to.equal(undefined);
         });
 
+        it('should inquire the id of the selected node', async function () {
+            await selectNodeA();
+            expect(await master.lss.inquireNodeId()).to.equal(255);
+
+            await master.lss.configureNodeId(0x30);
+            expect(await master.lss.inquireNodeId()).to.equal(0x30);
+        });
+
+        it('should use a new id after a reset if it runs', async function () {
+            await selectNodeA();
+            await master.lss.configureNodeId(0x30);
+            nodeA.start();
+
+            await master.lss.configureNodeId(0x31);
+            expect(nodeA.id).to.equal(0x30);
+
+            nodeA.nmt.resetCommunication();
+            await waitFor(nodeA.nmt, 'changeState',
+                (state) => state === NmtState.PRE_OPERATIONAL);
+
+            expect(nodeA.id).to.equal(0x31);
+        });
+
+        it('should stay available after a reset', async function () {
+            // A reset restores the default values.
+            nodeA.od.setIdentity(identityA, { saveDefault: true });
+
+            await selectNodeA();
+            await master.lss.configureNodeId(0x30);
+            nodeA.start();
+
+            nodeA.nmt.resetNode();
+            await waitFor(nodeA.nmt, 'changeState',
+                (state) => state === NmtState.PRE_OPERATIONAL);
+
+            expect(await master.lss.inquireSerialNumber())
+                .to.equal(identityA.serialNumber);
+        });
+
         it('should reject an id that is out of range', async function () {
             await selectNodeA();
             await master.lss.configureNodeId(0x30);
@@ -164,6 +209,13 @@ describe('Lss', function () {
 
             expect(identity).to.deep.equal(identityA);
             expect(nodeA.lss.mode).to.equal(LssMode.CONFIGURATION);
+        });
+
+        it('should not find a node that has an id', async function () {
+            connect(master, nodeA);
+            nodeA.id = 0x30;
+
+            expect(await master.lss.fastscan({ timeout: 10 })).to.equal(null);
         });
 
         it('should use the parts of the identity that it gets', async function () {

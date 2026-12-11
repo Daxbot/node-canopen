@@ -71,6 +71,7 @@ const LssCommand = {
     INQUIRE_PRODUCT_CODE: 91,
     INQUIRE_REVISION_NUMBER: 92,
     INQUIRE_SERIAL_NUMBER: 93,
+    INQUIRE_NODE_ID: 94,
 };
 
 /**
@@ -129,6 +130,7 @@ class Lss extends Protocol {
         super(od);
 
         this._mode = LssMode.OPERATION;
+        this.deviceId = null;
         this.pending = {};
         this.select = [];
         this.scanState = 0;
@@ -672,6 +674,31 @@ class Lss extends Protocol {
     }
 
     /**
+     * Service: inquire node-ID.
+     *
+     * @param {number} timeout - time until promise is rejected.
+     * @returns {Promise<number>} - LSS consumer node-ID. The value 255
+     * means that the node has no id.
+     * @see CiA305 "Inquire Node-ID Protocol" (§3.11.2)
+     * @since 7.0.0
+     */
+    async inquireNodeId(timeout = 20) {
+        const result = await new Promise((resolve, reject) => {
+            const timer = setTimeout(
+                () => reject(new LssError('timeout')), timeout);
+
+            this.pending[LssCommand.INQUIRE_NODE_ID] = {
+                resolve,
+                timer
+            };
+
+            this._sendLssRequest(LssCommand.INQUIRE_NODE_ID);
+        });
+
+        return result.readUInt8();
+    }
+
+    /**
      * Start the module.
      *
      * @override
@@ -730,6 +757,9 @@ class Lss extends Protocol {
 
             if (cs === LssCommand.FASTSCAN) {
                 // Fastscan is only available for unconfigured nodes.
+                if (this.deviceId)
+                    return;
+
                 const bitCheck = data[5];
                 const lssSub = data[6];
                 const lssNext = data[7];
@@ -786,8 +816,12 @@ class Lss extends Protocol {
             // Switch mode commands
             switch (cs) {
                 case LssCommand.SWITCH_MODE_GLOBAL:
-                    this.setMode(data[1]);
-                    this.select = [];
+                    // Other mode values are reserved.
+                    if (data[1] === LssMode.OPERATION
+                        || data[1] === LssMode.CONFIGURATION) {
+                        this.setMode(data[1]);
+                        this.select = [];
+                    }
                     return;
 
                 case LssCommand.SWITCH_MODE_VENDOR_ID:
@@ -828,7 +862,9 @@ class Lss extends Protocol {
                     try {
                         /**
                          * LssCommand.CONFIGURE_NODE_ID was received. The
-                         * value 255 means that the device has no id.
+                         * value 255 means that the device has no id. A
+                         * device that is in operation uses the new id
+                         * after the NMT service reset communication.
                          *
                          * @event Lss#changeDeviceId
                          * @type {number}
@@ -866,6 +902,11 @@ class Lss extends Protocol {
 
                 case LssCommand.INQUIRE_SERIAL_NUMBER:
                     this._sendLssIdentity(cs, this.identity.serialNumber);
+                    return;
+
+                case LssCommand.INQUIRE_NODE_ID:
+                    // The id 255 means "not configured"
+                    this._sendLssResponse(cs, this.deviceId || 0xFF);
                     return;
             }
         }
