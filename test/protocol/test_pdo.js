@@ -1,4 +1,6 @@
-const { DataType, EdsError, ObjectType } = require('../../index');
+const {
+    DataType, EdsError, EmcyCode, ObjectType,
+} = require('../../index');
 const {
     expect, createBus, stopAll, waitFor, collect, sleep,
 } = require('../helpers');
@@ -220,6 +222,23 @@ describe('Pdo', function () {
             // Bytes after the mapping are ignored.
             consumer.receive({ id: 0x18A, data: Buffer.alloc(8, 1) });
             expect(consumer.getValue(0x2000)).to.equal(1);
+        });
+
+        it('should report an RPDO that is too short', async function () {
+            consumer.od.setEmcyCobId(0x8B);
+            producer.od.addEmcyConsumer(0x8B);
+            consumer.nmt.startNode();
+
+            const fault = waitFor(consumer.pdo, 'fault');
+            const emergency = waitFor(producer.emcy, 'emergency');
+            consumer.receive({ id: 0x18A, data: Buffer.from([1, 2, 3]) });
+
+            expect((await fault).code).to.equal(EmcyCode.PDO_LENGTH);
+
+            // The device sends the fault as an emergency object.
+            const { em } = await emergency;
+            expect(em.code).to.equal(EmcyCode.PDO_LENGTH);
+            expect(em.info.readUInt16LE()).to.equal(0x18A);
         });
 
         it('should not give an RPDO a SYNC start value', function () {

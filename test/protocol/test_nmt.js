@@ -247,6 +247,15 @@ describe('Nmt', function () {
             expect(master.state).to.equal(NmtState.STOPPED);
         });
 
+        it('should report a fault', async function () {
+            const fault = waitFor(master.nmt, 'fault');
+            nodeA.od.setHeartbeatProducerTime(0);
+
+            const { code, info } = await fault;
+            expect(code).to.equal(EmcyCode.HEARTBEAT);
+            expect(info).to.deep.equal(Buffer.from([nodeA.id]));
+        });
+
         it('should send an emergency object', async function () {
             master.od.setEmcyCobId(0x81);
             nodeB.od.addEmcyConsumer(0x81);

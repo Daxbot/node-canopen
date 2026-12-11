@@ -5,6 +5,7 @@
  */
 
 const Protocol = require('./protocol');
+const { EmcyCode } = require('./emcy');
 const { EdsError } = require('canopen-eds');
 const { DataObject, ObjectDictionary } = require('../object_dictionary');
 
@@ -159,6 +160,7 @@ class Pdo extends Protocol {
      * @param {number} message.id - CAN message identifier.
      * @param {Buffer} message.data - CAN message data;
      * @fires Pdo#pdo
+     * @fires Protocol#fault
      * @override
      */
     receive({ id, data }) {
@@ -196,8 +198,13 @@ class Pdo extends Protocol {
         const pdo = this.receiveMap[id];
         if(pdo) {
             // A PDO that is shorter than its mapping is not processed.
-            if (data.length < pdo.dataSize)
+            if (data.length < pdo.dataSize) {
+                // The error info is the COB-ID of the PDO.
+                const info = Buffer.alloc(2);
+                info.writeUInt16LE(id);
+                this.reportFault(EmcyCode.PDO_LENGTH, info);
                 return;
+            }
 
             let updated = false;
             for (const { object, offset, size } of pdo.mapping) {

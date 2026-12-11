@@ -34,7 +34,6 @@ class Device extends EventEmitter {
         super();
         this._stateListener = null;
         this._resetListener = null;
-        this._timeoutListener = null;
         this._lssEnabled = false;
         this._pendingId = null;
 
@@ -57,8 +56,10 @@ class Device extends EventEmitter {
             time: new Time(this.od),
         };
 
-        for (const obj of Object.values(this.protocol))
+        for (const obj of Object.values(this.protocol)) {
             obj.addListener('message', (m) => this.emit('message', m));
+            obj.addListener('fault', (fault) => this._handleFault(fault));
+        }
 
         if (args.id !== undefined) {
             if (args.id < 1 || args.id > 0x7F)
@@ -241,11 +242,6 @@ class Device extends EventEmitter {
             this.nmt.addListener('changeState', this._stateListener);
         }
 
-        if (!this._timeoutListener) {
-            this._timeoutListener = () => this._heartbeatTimeout();
-            this.nmt.addListener('timeout', this._timeoutListener);
-        }
-
         // LSS is available in every NMT state.
         if (this._lssEnabled)
             this.lss.start();
@@ -265,9 +261,6 @@ class Device extends EventEmitter {
 
             this.nmt.removeListener('changeState', this._stateListener);
             this._stateListener = null;
-
-            this.nmt.removeListener('timeout', this._timeoutListener);
-            this._timeoutListener = null;
         }
         catch (e) { /* ignore */ }
 
@@ -653,27 +646,35 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Called on Nmt#timeout
+     * Called on Protocol#fault
      *
-     * A heartbeat time-out is a communication error. The device sends an
-     * emergency object, if it can, and changes its NMT state as object
-     * 0x1029 (Error behavior) tells it to. If the object does not exist, then
-     * a device in NMT state operational enters NMT state pre-operational.
+     * The device sends the fault as an emergency object, if it can.
      *
-     * @listens Nmt#timeout
+     * A heartbeat time-out is also a communication error. The device then
+     * changes its NMT state as object 0x1029 (Error behavior) tells it to.
+     * If the object does not exist, then a device in NMT state operational
+     * enters NMT state pre-operational.
+     *
+     * @param {object} fault - fault data.
+     * @param {number} fault.code - emergency error code.
+     * @param {Buffer} [fault.info] - error info.
+     * @listens Protocol#fault
      * @see CiA301 "Object 1029h: Error behavior object" (§7.5.2.32)
      * @private
      */
-    _heartbeatTimeout() {
+    _handleFault({ code, info }) {
         try {
             if (this.emcy.started)
-                this.emcy.write({ code: EmcyCode.HEARTBEAT });
+                this.emcy.write({ code, info });
         }
         catch (e) {
             // The device does not produce emergency objects.
             if (!(e instanceof EdsError))
                 throw e;
         }
+
+        if (code !== EmcyCode.HEARTBEAT)
+            return;
 
         let behavior = 0;
         const obj1029 = this.od.getEntry(0x1029);

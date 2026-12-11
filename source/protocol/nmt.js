@@ -5,6 +5,7 @@
  */
 
 const Protocol = require('./protocol');
+const { EmcyCode } = require('./emcy');
 const { DataObject, ObjectDictionary } = require('../object_dictionary');
 
 /**
@@ -323,6 +324,7 @@ class Nmt extends Protocol {
      * @fires Nmt#changeState
      * @fires Nmt#heartbeat
      * @fires Nmt#timeout
+     * @fires Protocol#fault
      * @override
      */
     receive({ id, data }) {
@@ -373,6 +375,10 @@ class Nmt extends Protocol {
                          * @type {number}
                          */
                         this.emit('timeout', deviceId);
+
+                        // The error info is the node-ID of the producer.
+                        this.reportFault(
+                            EmcyCode.HEARTBEAT, Buffer.from([deviceId]));
                     }, consumer.interval);
                 }
                 else {
