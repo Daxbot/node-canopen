@@ -310,11 +310,18 @@ class Pdo extends Protocol {
     _refreshPdo(index) {
         let pdo = null;
         try {
-            pdo = this.od._parsePdo(index);
+            // A PDO that has no communication or mapping parameter is not
+            // there, for example while addTransmitPdo() adds its entries.
+            // This is not a configuration error, so it gives no warning.
+            if (this.od.getEntry(index) && this.od.getEntry(index + 0x200))
+                pdo = this.od._parsePdo(index);
         }
         catch (e) {
             if (!(e instanceof EdsError))
                 throw e;
+
+            this.reportWarning('ERR_PDO_MAPPING',
+                `PDO 0x${index.toString(16)} is not in use: ${e.message}`, e);
         }
 
         const current = this.activePdos[index];

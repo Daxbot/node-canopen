@@ -7,7 +7,9 @@
 const Protocol = require('./protocol');
 const { AccessType, dataTypeSize } = require('canopen-eds');
 const { ObjectDictionary } = require('../object_dictionary');
-const { SdoCode, SdoTransfer, ClientCommand, ServerCommand } = require('./sdo');
+const {
+    SdoCode, SdoError, SdoTransfer, ClientCommand, ServerCommand,
+} = require('./sdo');
 const calculateCrc = require('../functions/crc');
 const rawToType = require('../functions/raw_to_type');
 
@@ -129,8 +131,11 @@ class SdoServer extends Protocol {
             return;
 
         // An SDO message always has 8 bytes.
-        if (data.length !== 8)
+        if (data.length !== 8) {
+            this.reportWarning('ERR_FRAME_LENGTH',
+                `SDO 0x${id.toString(16)} has ${data.length} bytes, not 8`);
             return;
+        }
 
         if (client.blockTransfer) {
             // Block download, sub-block in progress
@@ -152,6 +157,7 @@ class SdoServer extends Protocol {
                 this._uploadSegment(client, data);
                 break;
             case ClientCommand.ABORT:
+                this._reportAbort(client, data.readUInt32LE(4), 'client');
                 client.reject();
                 break;
             case ClientCommand.BLOCK_UPLOAD:
@@ -809,6 +815,7 @@ class SdoServer extends Protocol {
     _blockDownloadSegment(client, data) {
         if (data[0] === 0x80) {
             // There is no sequence number 0, so this is an abort.
+            this._reportAbort(client, data.readUInt32LE(4), 'client');
             client.reject();
             return;
         }
@@ -924,7 +931,24 @@ class SdoServer extends Protocol {
         sendBuffer.writeUInt8(transfer.subIndex, 3);
         sendBuffer.writeUInt32LE(code, 4);
         this.send(transfer.cobId, sendBuffer);
+        this._reportAbort(transfer, code, 'server');
         transfer.reject(code);
+    }
+
+    /**
+     * Report an aborted transfer as a warning. The application has no
+     * other way to see a transfer that a client started.
+     *
+     * @param {SdoTransfer} transfer - SDO context.
+     * @param {SdoCode} code - SDO abort code.
+     * @param {string} source - who aborted, 'server' or 'client'.
+     * @fires Protocol#warning
+     * @private
+     */
+    _reportAbort(transfer, code, source) {
+        const error = new SdoError(code, transfer.index, transfer.subIndex);
+        this.reportWarning('ERR_SDO_ABORT',
+            `SDO transfer aborted by the ${source}: ${error.message}`, error);
     }
 }
 

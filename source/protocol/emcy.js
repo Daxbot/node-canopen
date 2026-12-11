@@ -406,11 +406,18 @@ class Emcy extends Protocol {
      * @param {number} message.id - CAN message identifier.
      * @param {Buffer} message.data - CAN message data;
      * @fires Emcy#emergency
+     * @fires Protocol#warning
      * @override
      */
     receive({ id, data }) {
-        if (data.length !== 8)
+        if (!this.consumers.includes(id))
             return;
+
+        if (data.length !== 8) {
+            this.reportWarning('ERR_FRAME_LENGTH',
+                `EMCY 0x${id.toString(16)} has ${data.length} bytes, not 8`);
+            return;
+        }
 
         for (const cobId of this.consumers) {
             if (id === cobId) {

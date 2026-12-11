@@ -63,6 +63,7 @@ class Device extends EventEmitter {
                 (fault) => this._handleFault(fault, true));
             obj.addListener('faultCleared',
                 (fault) => this._handleFaultCleared(fault));
+            obj.addListener('warning', (w) => this._emitWarning(w));
         }
 
         if (args.id !== undefined) {
@@ -211,19 +212,25 @@ class Device extends EventEmitter {
      * @param {number} message.len - CAN message length in bytes.
      * @param {boolean} [message.rtr] - true for a remote frame.
      * @param {boolean} [message.ext] - true for an extended frame.
+     * @fires Device#error
      */
     receive(message) {
         // The modules use only data frames with an 11-bit identifier.
         if (message.rtr || message.ext)
             return;
 
-        if (message.id === 0x0) {
-            // Reserve COB-ID 0x0 for NMT
-            this.nmt.receive(message);
-        }
-        else {
-            for (const obj of Object.values(this.protocol))
+        // Reserve COB-ID 0x0 for NMT
+        const modules = (message.id === 0x0)
+            ? [this.nmt] : Object.values(this.protocol);
+
+        // An exception in one module does not stop the other modules.
+        for (const obj of modules) {
+            try {
                 obj.receive(message);
+            }
+            catch (e) {
+                this._emitError(e, obj.constructor.name);
+            }
         }
     }
 
@@ -703,22 +710,27 @@ class Device extends EventEmitter {
         this.od.reset({ communication: !resetNode });
 
         setImmediate(() => {
-            // Stop all modules
-            this.stop();
+            try {
+                // Stop all modules
+                this.stop();
 
-            // Use the id that LSS configured
-            if (this._pendingId) {
-                this.id = this._pendingId.id;
-                this._pendingId = null;
-            }
+                // Use the id that LSS configured
+                if (this._pendingId) {
+                    this.id = this._pendingId.id;
+                    this._pendingId = null;
+                }
 
-            if (this.id) {
-                // Re-start Nmt and transition to PRE_OPERATIONAL
-                this.start();
+                if (this.id) {
+                    // Re-start Nmt and transition to PRE_OPERATIONAL
+                    this.start();
+                }
+                else if (this._lssEnabled) {
+                    // The device has no id, so only LSS is available.
+                    this.lss.start();
+                }
             }
-            else if (this._lssEnabled) {
-                // The device has no id, so only LSS is available.
-                this.lss.start();
+            catch (e) {
+                this._emitError(e, this.constructor.name);
             }
         });
     }
@@ -786,6 +798,11 @@ class Device extends EventEmitter {
     /**
      * Send an emergency object, if the device produces them.
      *
+     * A fault can start in a timer, where nothing catches an exception. So
+     * if the send fails, for example because the device does not produce
+     * emergency objects or the 'message' listener throws, the device emits
+     * a warning and continues.
+     *
      * @param {number} code - emergency error code.
      * @param {Buffer} [info] - error info.
      * @private
@@ -796,10 +813,66 @@ class Device extends EventEmitter {
                 this.emcy.write({ code, info });
         }
         catch (e) {
-            // The device does not produce emergency objects.
-            if (!(e instanceof EdsError))
-                throw e;
+            const warning = new Error(
+                `EMCY 0x${code.toString(16)} was not sent: ${e.message}`);
+
+            warning.name = 'Warning';
+            warning.code = 'ERR_EMCY_NOT_SENT';
+            warning.module = this.constructor.name;
+            warning.cause = e;
+            this._emitWarning(warning);
         }
+    }
+
+    /**
+     * Emit a warning.
+     *
+     * @param {Error} warning - warning to emit.
+     * @fires Device#warning
+     * @private
+     */
+    _emitWarning(warning) {
+        /**
+         * The device ignored or dropped something, and continues. A warning
+         * is not a fault: it does not change the error register and it is
+         * not sent as an emergency object.
+         *
+         * @event Device#warning
+         * @type {Error}
+         * @property {string} code - short name of the problem, for example
+         * ERR_FRAME_LENGTH.
+         * @property {string} module - class name of the source, for example
+         * SdoServer.
+         * @property {Error} [cause] - the error that the device caught.
+         * @since 7.0.0
+         */
+        this.emit('warning', warning);
+    }
+
+    /**
+     * Emit an error that the device caught where the application cannot.
+     *
+     * @param {Error} error - error to emit.
+     * @param {string} module - class name of the source.
+     * @fires Device#error
+     * @private
+     */
+    _emitError(error, module) {
+        if (error !== null && typeof error === 'object'
+            && error.module === undefined)
+            error.module = module;
+
+        /**
+         * An exception occurred in the handling of a received message or
+         * in an NMT reset. If there is no listener for this event, then
+         * the exception is thrown, as Node.js does for all error events.
+         *
+         * @event Device#error
+         * @type {Error}
+         * @property {string} module - class name of the source.
+         * @since 7.0.0
+         */
+        this.emit('error', error);
     }
 
     /**

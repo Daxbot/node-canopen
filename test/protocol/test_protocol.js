@@ -23,6 +23,25 @@ describe('Protocol', function () {
         expect(cleared).to.deep.equal(faults);
     });
 
+    it('should report a warning as an event', function () {
+        const protocol = new Protocol(new ObjectDictionary());
+        const cause = new Error('cause');
+
+        // A warning with no listener is not an error.
+        protocol.reportWarning('ERR_TEST', 'test');
+
+        const warnings = [];
+        protocol.addListener('warning', (warning) => warnings.push(warning));
+        protocol.reportWarning('ERR_TEST', 'test', cause);
+
+        expect(warnings).to.have.lengthOf(1);
+        expect(warnings[0]).to.be.an.instanceof(Error);
+        expect(warnings[0].message).to.equal('test');
+        expect(warnings[0].code).to.equal('ERR_TEST');
+        expect(warnings[0].module).to.equal('Protocol');
+        expect(warnings[0].cause).to.equal(cause);
+    });
+
     it('should require an ObjectDictionary', function () {
         expect(() => new Protocol({})).to.throw(TypeError);
         expect(() => new Protocol(new ObjectDictionary())).to.not.throw();

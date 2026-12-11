@@ -1,7 +1,7 @@
 const { Eds } = require('canopen-eds');
 const {
     Device, DataType, EdsError, EmcyCode, EmcyType, NmtState,
-    ObjectDictionary, ObjectType,
+    ObjectDictionary, ObjectType, SdoCode,
 } = require('../index');
 const {
     expect, connect, createBus, createDevice, stopAll, waitFor, settle,
@@ -201,6 +201,23 @@ describe('Device', function () {
             expect(emergencies[0].info[0]).to.equal(7);
         });
 
+        it('should handle a fault when the emergency send throws', function () {
+            const error = new Error('bus off');
+            device.on('message', () => {
+                throw error;
+            });
+
+            const faults = record(device, 'fault');
+            const warnings = record(device, 'warning');
+
+            expect(() => device.raiseFault(0xFF01)).to.not.throw();
+            expect(faults).to.have.lengthOf(1);
+            expect(device.od.getErrorRegister()).to.equal(0x01);
+            expect(warnings).to.have.lengthOf(1);
+            expect(warnings[0].code).to.equal('ERR_EMCY_NOT_SENT');
+            expect(warnings[0].cause).to.equal(error);
+        });
+
         it('should set the error register flags it is given', async function () {
             device.raiseFault(0xFF01, { register: { manufacturer: true } });
             device.raiseFault(0x3100);
@@ -294,6 +311,140 @@ describe('Device', function () {
             expect(() => device.raiseFault(0xFF01, { info: Buffer.alloc(6) }))
                 .to.throw(TypeError);
             expect(device.od.getErrorRegister()).to.equal(0);
+        });
+    });
+
+    describe('Warnings and errors', function () {
+        let device;
+        let warnings;
+
+        beforeEach(function () {
+            device = createDevice({ id: 0xA });
+            device.od.addSdoServerParameter(0xB, 0x58A, 0x60A);
+            device.od.addEmcyConsumer(0x8B);
+            device.od.setTimeCobId(0x100);
+            device.od.setTimeConsumerEnable(true);
+
+            warnings = [];
+            device.on('warning', (warning) => warnings.push(warning));
+            device.start();
+        });
+
+        it('should warn about a frame of the wrong length', function () {
+            const short = Buffer.from([1, 2, 3]);
+            const frames = [
+                [0x000, 'Nmt', Buffer.from([1])],
+                [0x60A, 'SdoServer', short],
+                [0x08B, 'Emcy', short],
+                [0x100, 'Time', short],
+                [0x7E5, 'Lss', short],
+            ];
+
+            for (const [id, module, data] of frames) {
+                warnings.length = 0;
+                device.receive({ id, data });
+
+                expect(warnings, module).to.have.lengthOf(1);
+                expect(warnings[0]).to.be.an.instanceof(Error);
+                expect(warnings[0].name).to.equal('Warning');
+                expect(warnings[0].code).to.equal('ERR_FRAME_LENGTH');
+                expect(warnings[0].module).to.equal(module);
+            }
+
+            // A short frame that no module uses has no warning.
+            warnings.length = 0;
+            device.receive({ id: 0x08C, data: short });
+            expect(warnings).to.be.empty;
+        });
+
+        it('should warn about an aborted SDO transfer', function () {
+            // Upload of an object that does not exist
+            device.receive({
+                id: 0x60A,
+                data: Buffer.from('4000400000000000', 'hex'),
+            });
+
+            expect(warnings).to.have.lengthOf(1);
+            expect(warnings[0].code).to.equal('ERR_SDO_ABORT');
+            expect(warnings[0].module).to.equal('SdoServer');
+            expect(warnings[0].cause.code).to.equal(SdoCode.OBJECT_UNDEFINED);
+
+            // Abort from the client
+            device.receive({
+                id: 0x60A,
+                data: Buffer.from('8000400000000405', 'hex'),
+            });
+
+            expect(warnings).to.have.lengthOf(2);
+            expect(warnings[1].code).to.equal('ERR_SDO_ABORT');
+            expect(warnings[1].cause.code).to.equal(SdoCode.TIMEOUT);
+        });
+
+        it('should warn about a PDO that it cannot use', function () {
+            const obj = device.od.addEntry(0x2000, {
+                parameterName: 'Byte',
+                dataType: DataType.UNSIGNED8,
+            });
+
+            device.od.addTransmitPdo({ cobId: 0x18A, dataObjects: [obj] });
+            device.nmt.startNode();
+            expect(warnings).to.be.empty;
+
+            // An extended frame COB-ID is not supported.
+            device.od.getEntry(0x1800).at(1).value = 0x2000018A;
+
+            expect(warnings).to.have.lengthOf(1);
+            expect(warnings[0].code).to.equal('ERR_PDO_MAPPING');
+            expect(warnings[0].module).to.equal('Pdo');
+            expect(warnings[0].cause).to.be.an.instanceof(EdsError);
+        });
+
+        it('should warn about an emergency that it cannot send', function () {
+            // The device has no COB-ID EMCY.
+            device.raiseFault(0xFF01);
+
+            expect(warnings).to.have.lengthOf(1);
+            expect(warnings[0].code).to.equal('ERR_EMCY_NOT_SENT');
+            expect(warnings[0].module).to.equal('Device');
+        });
+
+        it('should emit an exception of a module as an error', function () {
+            device.time.receive = () => {
+                throw new Error('bad frame');
+            };
+
+            const message = { id: 0x000, data: Buffer.from([1, 0]) };
+            const other = { id: 0x123, data: Buffer.alloc(0) };
+
+            // With no listener the exception is thrown.
+            expect(() => device.receive(other)).to.throw('bad frame');
+
+            const errors = [];
+            device.on('error', (error) => errors.push(error));
+            device.receive(other);
+
+            expect(errors).to.have.lengthOf(1);
+            expect(errors[0].message).to.equal('bad frame');
+            expect(errors[0].module).to.equal('Time');
+
+            // The other modules still get their messages.
+            device.receive(message);
+            expect(device.state).to.equal(NmtState.OPERATIONAL);
+        });
+
+        it('should emit an exception of a reset as an error', async function () {
+            const error = waitFor(device, 'error');
+
+            // The device cannot start again after the reset.
+            device.emcy.start = () => {
+                throw new Error('bad start');
+            };
+
+            device.nmt.resetCommunication();
+
+            const { message, module } = await error;
+            expect(message).to.equal('bad start');
+            expect(module).to.equal('Device');
         });
     });
 

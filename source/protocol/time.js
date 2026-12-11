@@ -91,10 +91,16 @@ class Time extends Protocol {
      * @param {number} message.id - CAN message identifier.
      * @param {Buffer} message.data - CAN message data;
      * @fires Time#time
+     * @fires Protocol#warning
      * @override
      */
     receive({ id, data }) {
         if (this._consume && this._cobId === id) {
+            if (data.length < 6) {
+                this.reportWarning('ERR_FRAME_LENGTH',
+                    `TIME has ${data.length} bytes, not 6`);
+                return;
+            }
             const date = rawToType(data, DataType.TIME_OF_DAY);
 
             /**

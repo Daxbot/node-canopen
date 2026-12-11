@@ -742,9 +742,20 @@ class Lss extends Protocol {
      * @param {Buffer} message.data - CAN message data;
      * @fires Lss#changeMode
      * @fires Lss#changeDeviceId
+     * @fires Protocol#warning
      * @override
      */
     receive({ id, data }) {
+        if (id !== 0x7e4 && id !== 0x7e5)
+            return;
+
+        // An LSS message always has 8 bytes.
+        if (data.length !== 8) {
+            this.reportWarning('ERR_FRAME_LENGTH',
+                `LSS 0x${id.toString(16)} has ${data.length} bytes, not 8`);
+            return;
+        }
+
         if (id === 0x7e4) {
             const cs = data[0];
             if (this.pending[cs] !== undefined) {
@@ -872,9 +883,11 @@ class Lss extends Protocol {
                         this.emit('changeDeviceId', data[1]);
                         this._sendLssResponse(cs, 0);
                     }
-                    catch {
+                    catch (e) {
                         // Error: Node-ID out of range
                         this._sendLssResponse(cs, 1);
+                        this.reportWarning('ERR_LSS_NODE_ID',
+                            `node-ID ${data[1]} was not accepted`, e);
                     }
                     return;
 

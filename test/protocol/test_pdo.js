@@ -205,6 +205,22 @@ describe('Pdo', function () {
             expect(consumer.getValue(0x2001)).to.equal(0x3322);
         });
 
+        it('should not warn while a PDO is added', async function () {
+            const warnings = record(producer, 'warning');
+            producer.nmt.startNode();
+
+            producer.od.addTransmitPdo({
+                cobId: 0x18A,
+                dataObjects: addDataObjects(producer),
+            });
+
+            producer.setValue(0x2000, 1);
+            await settle();
+
+            expect(warnings).to.be.empty;
+            expect(sent(0x18A)).to.equal(1);
+        });
+
         it('should not process an RPDO that is too short', function () {
             consumer.nmt.startNode();
 
