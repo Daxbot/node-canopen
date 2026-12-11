@@ -223,6 +223,8 @@ class EmcyMessage {
                 return 'Temperature error';
             case EmcyType.TEMPERATURE_AMBIENT:
                 return 'Ambient temperature';
+            case EmcyType.TEMPERATURE_DEVICE:
+                return 'CANopen device temperature';
             case EmcyType.HARDWARE:
                 return 'CANopen device hardware';
             case EmcyType.SOFTWARE_GENERAL:
@@ -304,6 +306,10 @@ class Emcy extends Protocol {
     /**
      * Service: EMCY write.
      *
+     * The error is also added to object 0x1003 (Pre-defined error field),
+     * if the object exists. The first 2 bytes of the error info are the
+     * additional information of that entry.
+     *
      * @param {object} args - arguments.
      * @param {number} args.code - error code.
      * @param {Buffer} [args.info] - error info.
@@ -329,6 +335,10 @@ class Emcy extends Protocol {
 
         const register = this.od.getErrorRegister();
         const em = new EmcyMessage({ code, register, info });
+
+        // An error reset is not an error.
+        if (em.code && this.od.getEntry(0x1003))
+            this.od.pushErrorHistory(em.code, em.info.subarray(0, 2));
 
         if(this.sendTimer)
             this.sendQueue.push([ this._cobId, em.toBuffer() ]);

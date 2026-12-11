@@ -32,6 +32,21 @@ describe('Emcy', function () {
         expect([...em.info]).to.deep.equal([1, 2, 3, 0, 0]);
     });
 
+    it('should add the error to the history (0x1003)', function () {
+        producer.od.setErrorHistoryLength(2);
+
+        producer.emcy.write(0x1000, Buffer.from([1, 2, 3, 4, 5]));
+        producer.emcy.write(0x2000);
+
+        // An error reset is not an error.
+        producer.emcy.write(0x0000);
+
+        expect(producer.od.getErrorHistory()).to.deep.equal([
+            { code: 0x2000, info: 0 },
+            { code: 0x1000, info: 0x0201 },
+        ]);
+    });
+
     it('should accept the arguments of write as an object', async function () {
         const received = waitFor(consumer.emcy, 'emergency');
         producer.emcy.write({

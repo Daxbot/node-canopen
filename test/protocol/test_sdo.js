@@ -401,6 +401,59 @@ describe('Sdo', function () {
         });
     });
 
+    describe('Pre-defined error field (0x1003)', function () {
+        let args;
+
+        beforeEach(function () {
+            args = {
+                serverId: server.id,
+                index: 0x1003,
+                dataType: DataType.UNSIGNED32,
+            };
+
+            server.od.setErrorHistoryLength(4);
+            server.od.pushErrorHistory(0x1000);
+            server.od.pushErrorHistory(0x2000, 7);
+        });
+
+        it('should give the number of errors at sub-index 0', async function () {
+            expect(await client.sdo.upload({
+                ...args, subIndex: 0, dataType: DataType.UNSIGNED8,
+            })).to.equal(2);
+
+            expect(await client.sdo.upload({ ...args, subIndex: 1 }))
+                .to.equal(0x00072000);
+
+            // There is no third error.
+            const error = await client.sdo.upload({ ...args, subIndex: 3 })
+                .then(() => null, (e) => e);
+
+            expect(error).to.be.an.instanceof(SdoError);
+            expect(error.code).to.equal(SdoCode.NO_DATA);
+        });
+
+        it('should clear the errors on a write of 0', async function () {
+            const download = (subIndex, data) => client.sdo.download({
+                ...args, subIndex, data, dataType: DataType.UNSIGNED8,
+            }).then(() => null, (e) => e);
+
+            // Only the value 0 is permitted.
+            expect((await download(0, 1)).code).to.equal(SdoCode.BAD_VALUE);
+            expect(server.od.getErrorHistory()).to.have.lengthOf(2);
+
+            expect(await download(0, 0)).to.equal(null);
+            expect(server.od.getErrorHistory()).to.deep.equal([]);
+        });
+
+        it('should not accept a write to an error', async function () {
+            const error = await client.sdo.download({
+                ...args, subIndex: 1, data: 0,
+            }).then(() => null, (e) => e);
+
+            expect(error.code).to.equal(SdoCode.READ_ONLY);
+        });
+    });
+
     describe('Block recovery', function () {
         let a;
         let b;

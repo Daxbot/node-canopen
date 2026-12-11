@@ -719,6 +719,29 @@ describe('ObjectDictionary', function () {
             od.removeEmcyConsumer(0x8B);
             expect(od.getEmcyConsumers()).to.deep.equal([0x8C]);
         });
+
+        it('should use the node-ID as the sub-index of 0x1028', function () {
+            const od = new ObjectDictionary();
+
+            od.addEmcyConsumer(0x8C);
+            expect(od.getSubEntry(0x1028, 0x0C).value).to.equal(0x8C);
+
+            // A COB-ID that has no node-ID uses the first free sub-index.
+            od.addEmcyConsumer(0x123);
+            expect(od.getSubEntry(0x1028, 1).value).to.equal(0x123);
+
+            od.addEmcyConsumer(0x8D, { subIndex: 5 });
+            expect(od.getSubEntry(0x1028, 5).value).to.equal(0x8D);
+        });
+
+        it('should clear the error history (0x1003)', function () {
+            const od = new ObjectDictionary();
+            od.setErrorHistoryLength(2);
+            od.pushErrorHistory(0x1000);
+
+            od.clearErrorHistory();
+            expect(od.getErrorHistory()).to.deep.equal([]);
+        });
     });
 
     describe('SDO parameters', function () {
