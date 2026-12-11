@@ -72,8 +72,9 @@ an electronic data sheet (EDS) file as defined in CiA 306, or an XML device
 description (XDD) file as defined in CiA 311. To write a file, give the output
 of ObjectDictionary.toModel() to serializeEds() from
 [canopen-eds](https://www.npmjs.com/package/canopen-eds) or to serializeXdd()
-from [canopen-xdd](https://www.npmjs.com/package/canopen-xdd). Device
-configuration files (DCF) are not currently supported.
+from [canopen-xdd](https://www.npmjs.com/package/canopen-xdd). A device
+configuration file (DCF) loads in the same way: each object starts with its
+ParameterValue, and the node-ID comes from the DeviceComissioning section.
 
 To create or edit an EDS file, you can use the online editor here:
 [node-canopen-editor](https://daxbot.github.io/node-canopen-editor/)

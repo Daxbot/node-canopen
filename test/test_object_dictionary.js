@@ -213,6 +213,332 @@ describe('ObjectDictionary', function () {
         });
     });
 
+    describe('CiA 306 values', function () {
+        /**
+         * Make a model that has one more VAR entry at 0x2000.
+         *
+         * @param {object} entry - fields of the entry.
+         * @returns {object} the model.
+         */
+        function modelWith(entry) {
+            const model = new Eds().model;
+            model.objects[0x2000] = {
+                parameterName: 'Test entry',
+                objectType: ObjectType.VAR,
+                accessType: AccessType.READ_WRITE,
+                ...entry,
+            };
+            return model;
+        }
+
+        /**
+         * Make a TPDO mapping parameter with 8 sub-indexes.
+         *
+         * @param {string} count - default value of sub-index 0.
+         * @returns {object} the model entry.
+         */
+        function mappingWith(count) {
+            const subObjects = {
+                0: {
+                    parameterName: 'Number of mapped objects',
+                    objectType: ObjectType.VAR,
+                    dataType: DataType.UNSIGNED8,
+                    accessType: AccessType.READ_WRITE,
+                    defaultValue: count,
+                },
+            };
+            for (let i = 1; i <= 8; ++i) {
+                subObjects[i] = {
+                    parameterName: `Mapped object ${i}`,
+                    objectType: ObjectType.VAR,
+                    dataType: DataType.UNSIGNED32,
+                    accessType: AccessType.READ_WRITE,
+                    defaultValue: (i <= 2) ? '0x10010008' : '0',
+                };
+            }
+            return {
+                parameterName: 'TPDO mapping parameter',
+                objectType: ObjectType.RECORD,
+                subObjects,
+            };
+        }
+
+        it('should write a BOOLEAN default value as a number', function () {
+            const od = new ObjectDictionary(modelWith({
+                dataType: DataType.BOOLEAN,
+                defaultValue: 'true',
+            }));
+            expect(od.getValue(0x2000)).to.equal(true);
+            expect(od.toModel().objects[0x2000].defaultValue).to.equal('1');
+
+            od.addEntry(0x2001, {
+                parameterName: 'Flag',
+                dataType: DataType.BOOLEAN,
+                defaultValue: false,
+            });
+            expect(od.toModel().objects[0x2001].defaultValue).to.equal('0');
+        });
+
+        it('should read a BOOLEAN in each integer form', function () {
+            for (const [text, value] of [
+                ['0', false], ['1', true], ['0x1', true], ['0x0', false]]) {
+                const od = new ObjectDictionary(modelWith({
+                    dataType: DataType.BOOLEAN,
+                    defaultValue: text,
+                }));
+                expect(od.getValue(0x2000), text).to.equal(value);
+            }
+        });
+
+        it('should read an octal integer', function () {
+            const od = new ObjectDictionary(modelWith({
+                dataType: DataType.UNSIGNED8,
+                defaultValue: '012',
+                lowLimit: '010',
+                highLimit: '0x20',
+            }));
+
+            const entry = od.getEntry(0x2000);
+            expect(entry.value).to.equal(10);
+            expect(entry.lowLimit).to.equal(8);
+            expect(entry.highLimit).to.equal(32);
+            expect(od.toModel().objects[0x2000].defaultValue)
+                .to.equal('012');
+        });
+
+        it('should read a 64-bit integer without loss', function () {
+            const od = new ObjectDictionary(modelWith({
+                dataType: DataType.UNSIGNED64,
+                defaultValue: '0xFFFFFFFFFFFFFFFF',
+            }));
+            expect(od.getValue(0x2000)).to.equal(0xFFFFFFFFFFFFFFFFn);
+        });
+
+        it('should read an OCTET_STRING as hexadecimal bytes', function () {
+            const od = new ObjectDictionary(modelWith({
+                dataType: DataType.OCTET_STRING,
+                defaultValue: '0102030405',
+            }));
+
+            expect(od.getRaw(0x2000))
+                .to.deep.equal(Buffer.from([1, 2, 3, 4, 5]));
+
+            od.getEntry(0x2000).defaultValue = Buffer.from([0x0A, 0xFF]);
+            expect(od.toModel().objects[0x2000].defaultValue)
+                .to.equal('0aff');
+        });
+
+        it('should keep sub-index 0 of a PDO mapping from the model', function () {
+            const model = new Eds().model;
+            model.objects[0x1800] = {
+                parameterName: 'TPDO communication parameter',
+                objectType: ObjectType.RECORD,
+                subObjects: {
+                    0: {
+                        parameterName: 'Highest sub-index supported',
+                        objectType: ObjectType.VAR,
+                        dataType: DataType.UNSIGNED8,
+                        accessType: AccessType.READ_ONLY,
+                        defaultValue: '2',
+                    },
+                    1: {
+                        parameterName: 'COB-ID used by TPDO',
+                        objectType: ObjectType.VAR,
+                        dataType: DataType.UNSIGNED32,
+                        accessType: AccessType.READ_WRITE,
+                        defaultValue: '$NODEID+0x180',
+                    },
+                    2: {
+                        parameterName: 'Transmission type',
+                        objectType: ObjectType.VAR,
+                        dataType: DataType.UNSIGNED8,
+                        accessType: AccessType.READ_WRITE,
+                        defaultValue: '254',
+                    },
+                },
+            };
+            model.objects[0x1A00] = mappingWith('0x02');
+
+            const od = new ObjectDictionary(model);
+            od.nodeId = 0xA;
+
+            const mapping = od.getEntry(0x1A00);
+            expect(mapping.at(0).value).to.equal(2);
+            expect(mapping.at(0).parameterName)
+                .to.equal('Number of mapped objects');
+
+            const [pdo] = od.getTransmitPdos();
+            expect(pdo.cobId).to.equal(0x18A);
+            expect(pdo.dataObjects).to.have.length(2);
+
+            // The export keeps the free sub-indexes and the count.
+            const subs = od.toModel().objects[0x1A00].subObjects;
+            expect(Object.keys(subs)).to.have.length(9);
+            expect(subs[0].defaultValue).to.equal('0x02');
+            expect(subs[0].parameterName).to.equal('Number of mapped objects');
+
+            const loaded = new ObjectDictionary(
+                parseEds(serializeEds(od.toModel())));
+            expect(loaded.getEntry(0x1A00).subNumber).to.equal(9);
+        });
+
+        it('should export the sub-indexes after a count of 0', function () {
+            const od = new ObjectDictionary();
+            od.addTransmitPdo({
+                cobId: 0x180,
+                dataObjects: [od.getEntry(0x1001)],
+            }, { saveDefault: true });
+
+            // A master clears the mapping.
+            od.getEntry(0x1A00).at(0).value = 0;
+
+            const subs = od.toModel().objects[0x1A00].subObjects;
+            expect(subs[1]).to.not.equal(undefined);
+            expect(subs[0].defaultValue).to.equal('0');
+        });
+
+        it('should read and write the scale factor as Factor', function () {
+            const od = new ObjectDictionary(modelWith({
+                dataType: DataType.INTEGER16,
+                defaultValue: '25',
+                factor: '0.1',
+                unit: 'V',
+            }));
+
+            expect(od.getScale(0x2000)).to.equal(0.1);
+            expect(od.getValue(0x2000)).to.be.closeTo(2.5, 1e-9);
+
+            let entry = od.toModel().objects[0x2000];
+            expect(entry.factor).to.equal('0.1');
+            expect(entry.unit).to.equal('V');
+
+            od.setScale(0x2000, 0, 0.5);
+            od.setScale(0x1001, 0, 2);
+            entry = od.toModel().objects[0x2000];
+            expect(entry.factor).to.equal('0.5');
+            expect(od.toModel().objects[0x1001].factor).to.equal('2');
+        });
+
+        it('should start with the ParameterValue of a DCF', function () {
+            const model = modelWith({
+                dataType: DataType.UNSIGNED16,
+                defaultValue: '100',
+                parameterValue: '0x200',
+            });
+            model.objects[0x1A00] = mappingWith('0');
+            model.objects[0x1A00].subObjects[0].parameterValue = '1';
+
+            const od = new ObjectDictionary(model);
+            expect(od.getValue(0x2000)).to.equal(0x200);
+            expect(od.getEntry(0x1A00).at(0).value).to.equal(1);
+
+            // The default value stays. A reset restores the ParameterValue,
+            // because it is the configured value.
+            expect(od.toModel().objects[0x2000].defaultValue).to.equal('100');
+            od.setValue(0x2000, 0, 5);
+            od.reset();
+            expect(od.getValue(0x2000)).to.equal(0x200);
+        });
+
+        it('should write the current value as the ParameterValue of a DCF', function () {
+            const model = modelWith({
+                dataType: DataType.UNSIGNED16,
+                defaultValue: '100',
+                parameterValue: '0x200',
+            });
+            model.deviceComissioning = { nodeId: 0x0B, baudrate: 500 };
+
+            const od = new ObjectDictionary(model);
+            const entry = () => od.toModel().objects[0x2000];
+
+            // The text stays if the value did not change.
+            expect(entry().parameterValue).to.equal('0x200');
+
+            od.setValue(0x2000, 0, 99);
+            expect(entry().parameterValue).to.equal('99');
+
+            // An object that has its default value has no ParameterValue.
+            od.setValue(0x2000, 0, 100);
+            expect(entry().parameterValue).to.equal(undefined);
+
+            // The node-ID of the device goes to the file.
+            od.nodeId = 0x22;
+            expect(od.toModel().deviceComissioning.nodeId).to.equal(0x22);
+        });
+
+        it('should not write a ParameterValue to an EDS', function () {
+            const od = new ObjectDictionary(modelWith({
+                dataType: DataType.UNSIGNED16,
+                defaultValue: '100',
+            }));
+
+            od.setValue(0x2000, 0, 99);
+            expect(od.toModel().objects[0x2000].parameterValue)
+                .to.equal(undefined);
+        });
+
+        it('should take the node-ID from the DeviceComissioning section', function () {
+            const model = modelWith({
+                dataType: DataType.UNSIGNED32,
+                defaultValue: '$NODEID+0x180',
+            });
+            model.deviceComissioning = { nodeId: 0x0B, baudrate: 500 };
+
+            const od = new ObjectDictionary(model);
+            expect(od.nodeId).to.equal(0x0B);
+            expect(od.getValue(0x2000)).to.equal(0x18B);
+            expect(od.toModel().deviceComissioning)
+                .to.deep.equal({ nodeId: 0x0B, baudrate: 500 });
+        });
+
+        it('should write DummyUsage keys for a new dictionary', function () {
+            const model = new ObjectDictionary().toModel();
+            expect(Object.keys(model.dummyUsage)).to.have.length(7);
+            expect(model.dummyUsage.Dummy0001).to.equal(false);
+        });
+
+        it('should save a $NODEID COB-ID as the default value', function () {
+            const od = new ObjectDictionary();
+            od.nodeId = 0x0A;
+            od.addSdoServerParameter(0);
+            od.addTransmitPdo({
+                cobId: '$NODEID+0x180',
+                dataObjects: [od.getEntry(0x1001)],
+            });
+            od.addReceivePdo({
+                cobId: '$NODEID+0x200',
+                dataObjects: [od.getEntry(0x1001)],
+            });
+
+            expect(od.getSdoServerParameters()[0]).to.include({
+                cobIdRx: 0x60A,
+                cobIdTx: 0x58A,
+            });
+            expect(od.getTransmitPdos()[0].cobId).to.equal(0x18A);
+            expect(od.getReceivePdos()[0].cobId).to.equal(0x20A);
+
+            const objects = od.toModel().objects;
+            expect(objects[0x1200].subObjects[1].defaultValue)
+                .to.equal('$NODEID+0x600');
+            expect(objects[0x1200].subObjects[2].defaultValue)
+                .to.equal('$NODEID+0x580');
+            expect(objects[0x1800].subObjects[1].defaultValue)
+                .to.equal('$NODEID+0x180');
+            expect(objects[0x1400].subObjects[1].defaultValue)
+                .to.equal('$NODEID+0x200');
+
+            // The COB-IDs follow the node-ID.
+            od.nodeId = 0x0C;
+            expect(od.getTransmitPdos()[0].cobId).to.equal(0x18C);
+            expect(od.getSdoServerParameters()[0].cobIdRx).to.equal(0x60C);
+
+            expect(() => od.addTransmitPdo({
+                cobId: '$NODEID+0x180',
+                dataObjects: [],
+            })).to.throw(EdsError);
+        });
+    });
+
     describe('Entries', function () {
         it('should reject data that the object type does not permit', function () {
             const array = { parameterName: 'Entry', objectType: ObjectType.ARRAY };
@@ -736,6 +1062,39 @@ describe('ObjectDictionary', function () {
 
             od.setTimeCobId(0x101);
             expect(od.getTimeConsumerEnable()).to.equal(true);
+        });
+
+        it('should take a $NODEID COB-ID for EMCY (0x1014)', function () {
+            const od = new ObjectDictionary();
+            od.setEmcyCobId('$NODEID+0x80');
+            od.nodeId = 0x0A;
+
+            expect(od.getEmcyCobId()).to.equal(0x8A);
+            expect(od.getEmcyValid()).to.equal(true);
+            expect(od.toModel().objects[0x1014].defaultValue)
+                .to.equal('$NODEID+0x80');
+        });
+
+        it('should reject a COB-ID SYNC or TIME that is not an integer', function () {
+            const od = new ObjectDictionary();
+            for (const cobId of ['$NODEID+0x80', '0x80', 1.5, undefined]) {
+                expect(() => od.setSyncCobId(cobId)).to.throw(TypeError);
+                expect(() => od.setTimeCobId(cobId)).to.throw(TypeError);
+            }
+
+            expect(od.getEntry(0x1005)).to.equal(undefined);
+            expect(od.getEntry(0x1012)).to.equal(undefined);
+        });
+
+        it('should take a $NODEID COB-ID for an SDO client', function () {
+            const od = new ObjectDictionary();
+            od.addSdoClientParameter(5, '$NODEID+0x600', '$NODEID+0x580');
+            od.nodeId = 0x0A;
+
+            expect(od.getSdoClientParameters()[0]).to.include(
+                { nodeId: 5, cobIdTx: 0x60A, cobIdRx: 0x58A });
+            expect(od.toModel().objects[0x1280].subObjects[1].defaultValue)
+                .to.equal('$NODEID+0x600');
         });
 
         it('should keep the COB-ID and the flags of EMCY apart (0x1014)', function () {

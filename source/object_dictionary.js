@@ -99,7 +99,10 @@ const typeToRaw = require('./functions/type_to_raw');
  * The data to create an RPDO or a TPDO.
  *
  * @typedef {object} PdoData
- * @property {number} cobId - COB-ID used by the PDO.
+ * @property {number | string} cobId - COB-ID used by the PDO. A string with
+ * a $NODEID term, for example "$NODEID+0x180", follows the node-ID of the
+ * device, and an EDS file gets the formula. Such a COB-ID is always saved as
+ * the default value.
  * @property {number} [transmissionType] - transmission type (default 254).
  * @property {number} [inhibitTime] - minimum time between PDOs in
  * multiples of 100 μs (default 0).
@@ -165,6 +168,162 @@ function copyModel(value) {
 }
 
 /**
+ * The integer data types that a JavaScript number cannot hold. Their values
+ * are bigint.
+ *
+ * @type {Set<DataType>}
+ * @private
+ */
+const BIGINT_TYPES = new Set([
+    DataType.INTEGER56, DataType.INTEGER64,
+    DataType.UNSIGNED56, DataType.UNSIGNED64,
+]);
+
+/**
+ * The integer data types.
+ *
+ * @type {Set<DataType>}
+ * @private
+ */
+const INTEGER_TYPES = new Set([
+    DataType.INTEGER8, DataType.INTEGER16, DataType.INTEGER24,
+    DataType.INTEGER32, DataType.INTEGER40, DataType.INTEGER48,
+    DataType.UNSIGNED8, DataType.UNSIGNED16, DataType.UNSIGNED24,
+    DataType.UNSIGNED32, DataType.UNSIGNED40, DataType.UNSIGNED48,
+    ...BIGINT_TYPES,
+]);
+
+/**
+ * Parse an integer as CiA 306 writes it: decimal, hexadecimal with a 0x
+ * prefix, or octal with a leading 0. For example 10, 0xA and 012 are the
+ * same number. A sign can come first.
+ *
+ * @param {string} text - the integer text.
+ * @returns {bigint | null} the integer, or null if the text is not an
+ * integer.
+ * @see CiA306 "Entry value interpretation" (§4.3)
+ * @private
+ */
+function parseEdsInteger(text) {
+    const match = String(text).trim()
+        .match(/^([+-]?)\s*(0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)$/i);
+
+    if (!match)
+        return null;
+
+    let digits = match[2];
+    if (/^0[0-7]+$/.test(digits))
+        digits = '0o' + digits.slice(1);
+
+    const value = BigInt(digits);
+    return (match[1] === '-') ? -value : value;
+}
+
+/**
+ * Convert the text of a value in an EDS file to a value of the data type.
+ *
+ * - An integer can be decimal, hexadecimal or octal. A BOOLEAN is an
+ *   integer, 0 for false. The text "true" and "false" is also accepted.
+ * - An OCTET_STRING or a DOMAIN is a sequence of hexadecimal bytes with no
+ *   0x prefix, for example 01a1053c. Other text is kept as the characters.
+ * - A value with a $NODEID term is kept as text. See resolveDefault.
+ *
+ * A value that is not text is returned as it is.
+ *
+ * @param {*} text - the value from the model.
+ * @param {DataType} dataType - data type of the object.
+ * @returns {*} the value, or undefined for empty text.
+ * @see CiA306 "Entry value interpretation" (§4.3)
+ * @private
+ */
+function parseEdsValue(text, dataType) {
+    if (typeof text !== 'string')
+        return text;
+
+    const trimmed = text.trim();
+    if (trimmed === '')
+        return undefined;
+
+    if (/\$NODEID/i.test(trimmed))
+        return trimmed;
+
+    if (dataType === DataType.BOOLEAN) {
+        if (/^true$/i.test(trimmed))
+            return true;
+        if (/^false$/i.test(trimmed))
+            return false;
+
+        const value = parseEdsInteger(trimmed);
+        return (value === null) ? text : value !== 0n;
+    }
+
+    if (INTEGER_TYPES.has(dataType)) {
+        const value = parseEdsInteger(trimmed);
+        if (value === null)
+            return text;
+
+        return BIGINT_TYPES.has(dataType) ? value : Number(value);
+    }
+
+    if (dataType === DataType.REAL32 || dataType === DataType.REAL64) {
+        const value = Number(trimmed);
+        return Number.isNaN(value) ? text : value;
+    }
+
+    if (dataType === DataType.OCTET_STRING || dataType === DataType.DOMAIN) {
+        if (/^([0-9a-f]{2})*$/i.test(trimmed))
+            return Buffer.from(trimmed, 'hex');
+
+        return Buffer.from(text);
+    }
+
+    return text;
+}
+
+/**
+ * Convert a value of a data object to the text of an EDS file. This is the
+ * reverse of parseEdsValue.
+ *
+ * @param {*} value - the value.
+ * @param {DataType} dataType - data type of the object.
+ * @returns {string} the text.
+ * @see CiA306 "Entry value interpretation" (§4.3)
+ * @private
+ */
+function formatEdsValue(value, dataType) {
+    if (dataType === DataType.BOOLEAN) {
+        if (typeof value === 'string')
+            value = parseEdsValue(value, dataType);
+
+        if (typeof value !== 'string')
+            return value ? '1' : '0';
+    }
+
+    if (Buffer.isBuffer(value))
+        return value.toString('hex');
+
+    if (value instanceof Date)
+        return value.toISOString();
+
+    return String(value);
+}
+
+/**
+ * Return true if two values of a data object are equal.
+ *
+ * @param {*} a - first value.
+ * @param {*} b - second value.
+ * @returns {boolean} true if the values are equal.
+ * @private
+ */
+function sameValue(a, b) {
+    if (Buffer.isBuffer(a) && Buffer.isBuffer(b))
+        return a.equals(b);
+
+    return a === b;
+}
+
+/**
  * Replace the $NODEID term of a default value with the node id.
  *
  * A default value can be a sum of integers and one $NODEID term, for example
@@ -182,10 +341,13 @@ function resolveDefault(value, nodeId) {
 
     let sum = 0;
     for (const term of value.split('+')) {
-        if (/^\s*\$NODEID\s*$/i.test(term))
+        if (/^\s*\$NODEID\s*$/i.test(term)) {
             sum += nodeId || 0;
-        else
-            sum += Number(term);
+            continue;
+        }
+
+        const integer = parseEdsInteger(term);
+        sum += (integer === null) ? NaN : Number(integer);
     }
 
     if (Number.isNaN(sum))
@@ -220,12 +382,30 @@ function parseLimit(limit) {
     if (typeof limit !== 'string')
         return limit ?? undefined;
 
-    // Number does not accept a sign before a hexadecimal value.
-    const value = /^\s*[+-]\s*0x/i.test(limit)
-        ? parseInt(limit.replace(/\s/g, ''))
+    // An integer can be hexadecimal or octal (CiA 306). Any other text,
+    // for example the limit of a REAL, is read as a number.
+    const integer = parseEdsInteger(limit);
+    const value = (integer !== null)
+        ? Number(integer)
         : Number(limit.trim() || NaN);
 
     return Number.isNaN(value) ? undefined : value;
+}
+
+/**
+ * Convert the Factor text of a model entry to a scale factor.
+ *
+ * @param {string | number} [factor] - factor from the model.
+ * @returns {number | undefined} the scale factor, or undefined if there is
+ * none or it is not a number that is not 0.
+ * @private
+ */
+function parseFactor(factor) {
+    if (factor === undefined || factor === null || factor === '')
+        return undefined;
+
+    const value = Number(factor);
+    return (Number.isFinite(value) && value !== 0) ? value : undefined;
 }
 
 /**
@@ -234,6 +414,9 @@ function parseLimit(limit) {
  * The model has fields that DataObject does not accept for every object type,
  * for example pdoMapping on a DOMAIN. This function passes only the fields
  * that apply to the object type, and leaves out fields that are not set.
+ *
+ * The default value is converted from the text of the EDS file to a value of
+ * the data type (see parseEdsValue). The Factor key gives the scale factor.
  *
  * @param {object} entry - model entry.
  * @returns {DataObjectData} DataObject creation data.
@@ -252,15 +435,18 @@ function modelToEntry(entry) {
         case ObjectType.VAR:
             data.dataType = entry.dataType;
             data.accessType = entry.accessType;
-            data.defaultValue = entry.defaultValue;
+            data.defaultValue = parseEdsValue(
+                entry.defaultValue, entry.dataType);
             data.pdoMapping = entry.pdoMapping;
             data.lowLimit = parseLimit(entry.lowLimit);
             data.highLimit = parseLimit(entry.highLimit);
+            data.scaleFactor = parseFactor(entry.factor);
             break;
         case ObjectType.DOMAIN:
             data.dataType = entry.dataType;
             data.accessType = entry.accessType;
-            data.defaultValue = entry.defaultValue;
+            data.defaultValue = parseEdsValue(
+                entry.defaultValue, entry.dataType || DataType.DOMAIN);
             break;
         case ObjectType.DEFSTRUCT:
         case ObjectType.ARRAY:
@@ -269,7 +455,8 @@ function modelToEntry(entry) {
                 data.compactSubObj = entry.compactSubObj;
                 data.dataType = entry.dataType;
                 data.accessType = entry.accessType;
-                data.defaultValue = entry.defaultValue;
+                data.defaultValue = parseEdsValue(
+                    entry.defaultValue, entry.dataType);
                 data.pdoMapping = entry.pdoMapping;
             }
             break;
@@ -289,12 +476,16 @@ function modelToEntry(entry) {
  * The fields of the original model entry that DataObject does not use, for
  * example storageLocation, are kept.
  *
+ * For a DCF file, the ParameterValue is the current value of the object. An
+ * object that has its default value gets no ParameterValue.
+ *
  * @param {DataObject} obj - the DataObject to convert.
  * @param {object} [original] - the model entry that obj was loaded from.
+ * @param {boolean} [dcf] - true to write the ParameterValue of a DCF file.
  * @returns {object} model entry.
  * @private
  */
-function entryToModel(obj, original = {}) {
+function entryToModel(obj, original = {}, dcf = false) {
     const entry = copyModel(original);
     delete entry.subObjects;
 
@@ -307,8 +498,47 @@ function entryToModel(obj, original = {}) {
             entry[key] = obj[key];
     }
 
-    if (obj.defaultValue !== undefined)
-        entry.defaultValue = String(obj.defaultValue);
+    // Keep the text of the default value from the model if the value did
+    // not change, so that its form (0x0001) stays the same. A BOOLEAN, an
+    // OCTET_STRING and a DOMAIN are always written again, because an old
+    // file can have them in a form that CiA 306 does not permit ("true", or
+    // the characters of an octet string).
+    if (obj.defaultValue !== undefined) {
+        const rewrite = obj.dataType === DataType.BOOLEAN
+            || obj.dataType === DataType.OCTET_STRING
+            || obj.dataType === DataType.DOMAIN;
+
+        const originalValue = parseEdsValue(
+            original.defaultValue, obj.dataType);
+
+        if (rewrite || !sameValue(originalValue, obj.defaultValue)) {
+            entry.defaultValue = formatEdsValue(
+                obj.defaultValue, obj.dataType);
+        }
+    }
+
+    // CiA 306 has no key for the scale factor. canopen-eds keeps the
+    // python-canopen key Factor in the factor field.
+    if (obj.scaleFactor !== undefined
+        && obj.scaleFactor !== parseFactor(original.factor))
+        entry.factor = String(obj.scaleFactor);
+
+    if (dcf && obj.objectType === ObjectType.VAR && Buffer.isBuffer(obj.raw)) {
+        // Keep the text of the ParameterValue from the model if the value
+        // did not change.
+        const originalRaw = parameterRaw(obj,
+            parseEdsValue(original.parameterValue, obj.dataType));
+
+        if (!originalRaw || !originalRaw.equals(obj.raw)) {
+            if (obj.raw.equals(obj._defaultRaw())) {
+                delete entry.parameterValue;
+            }
+            else {
+                entry.parameterValue = formatEdsValue(
+                    rawToType(obj.raw, obj.dataType), obj.dataType);
+            }
+        }
+    }
 
     // Keep the text of a limit from the model, because parseLimit can lose
     // its form (0x80) or drop it ($NODEID+0x80).
@@ -318,6 +548,97 @@ function entryToModel(obj, original = {}) {
     }
 
     return entry;
+}
+
+/**
+ * Set the value that a setter gives to a data object.
+ *
+ * A string with a $NODEID term, for example "$NODEID+0x180", becomes the
+ * default value, also without saveDefault, and the value follows the
+ * node-ID. An EDS file then gets the formula.
+ *
+ * @param {DataObject} obj - the data object.
+ * @param {number | string} value - the value, or a $NODEID formula.
+ * @param {boolean} [saveDefault] - save the value as the default value.
+ * @private
+ */
+function setInitialValue(obj, value, saveDefault) {
+    if (typeof value === 'string' && /\$NODEID/i.test(value)) {
+        obj.defaultValue = value;
+        obj.raw = obj._defaultRaw();
+        return;
+    }
+
+    obj.value = value;
+    if (saveDefault)
+        obj.defaultValue = value;
+}
+
+/**
+ * Get the raw value of a ParameterValue of a DCF file.
+ *
+ * @param {DataObject} obj - the data object.
+ * @param {*} value - the ParameterValue, as parseEdsValue gives it.
+ * @returns {Buffer | undefined} the raw value, or undefined if there is no
+ * ParameterValue.
+ * @private
+ */
+function parameterRaw(obj, value) {
+    if (value === undefined || value === null)
+        return undefined;
+
+    const raw = typeToRaw(resolveDefault(value, obj._nodeId), obj.dataType);
+    return raw || Buffer.alloc(0);
+}
+
+/**
+ * Set the value of a data object from the ParameterValue of a DCF file.
+ * An entry that has no ParameterValue keeps its default value. The object
+ * keeps the ParameterValue, and a reset restores it.
+ *
+ * @param {DataObject} obj - the data object.
+ * @param {object} entry - its model entry.
+ * @see CiA306 "Parameter value in standard description" (§5.3.1)
+ * @private
+ */
+function applyParameterValue(obj, entry) {
+    if (obj.objectType !== ObjectType.VAR)
+        return;
+
+    const value = parseEdsValue(entry.parameterValue, obj.dataType);
+    if (value === undefined)
+        return;
+
+    obj.raw = parameterRaw(obj, value);
+    obj._parameterValue = value;
+}
+
+/**
+ * Load sub-index 0 of an ARRAY or a RECORD from its model entry.
+ *
+ * The value in the file is used, also if it is less than the highest
+ * sub-index. For a PDO mapping, for example, it is the number of mapped
+ * objects. If the file has no value, sub-index 0 keeps the highest
+ * sub-index. The name and the access type of the file are kept.
+ *
+ * @param {DataObject} sub0 - sub-index 0.
+ * @param {object} entry - its model entry.
+ * @private
+ */
+function loadSubIndex0(sub0, entry) {
+    if (entry.parameterName)
+        sub0.parameterName = entry.parameterName;
+
+    if (entry.accessType !== undefined)
+        sub0.accessType = entry.accessType;
+
+    const value = parseEdsValue(entry.defaultValue, DataType.UNSIGNED8);
+    if (typeof value === 'number') {
+        sub0.defaultValue = value;
+        sub0.value = value;
+    }
+
+    applyParameterValue(sub0, entry);
 }
 
 /**
@@ -896,9 +1217,13 @@ class DataObject extends EventEmitter {
             });
         }
 
-        // Update max sub-index
-        if (this._subObjects.get(0).value < subIndex)
-            this._subObjects.get(0)._raw.writeUInt8(subIndex);
+        // Update max sub-index, and its default value if it has one.
+        const sub0 = this._subObjects.get(0);
+        if (sub0.value < subIndex) {
+            sub0._raw.writeUInt8(subIndex);
+            if (sub0.defaultValue !== undefined)
+                sub0.defaultValue = subIndex;
+        }
 
         return entry;
     }
@@ -1147,23 +1472,29 @@ class ObjectDictionary extends EventEmitter {
      * @since 7.0.0
      */
     toModel() {
+        // A dictionary from a DCF file writes the current values.
+        const dcf = this.deviceComissioning !== undefined;
         const objects = {};
         for (const entry of this.values()) {
             const original = this._modelObjects[entry.index];
-            const out = entryToModel(entry, original);
+            const out = entryToModel(entry, original, dcf);
 
             if (entry.subNumber) {
-                const maxSubIndex = entry.at(0).value;
                 const originalSubs = (original && original.subObjects) || {};
 
+                // Write each sub-index that exists. For some objects, for
+                // example a PDO mapping, sub-index 0 is a count, and the
+                // sub-indexes after the count must not be lost.
                 out.subObjects = {};
-                for (let i = 0; i <= maxSubIndex; ++i) {
-                    const sub = entry.at(i);
-                    if (sub !== undefined)
-                        out.subObjects[i] = entryToModel(sub, originalSubs[i]);
+                for (const [subIndex, sub] of entry._subObjects) {
+                    out.subObjects[subIndex] =
+                        entryToModel(sub, originalSubs[subIndex], dcf);
                 }
 
-                out.subObjects[0].defaultValue = String(maxSubIndex);
+                // A sub-index 0 that has no default value gets its value.
+                const sub0 = entry.at(0);
+                if (sub0.defaultValue === undefined)
+                    out.subObjects[0].defaultValue = String(sub0.value);
             }
 
             objects[entry.index] = out;
@@ -1175,6 +1506,21 @@ class ObjectDictionary extends EventEmitter {
             dummyUsage: this.dummyUsage,
             comments: this.comments,
         });
+
+        // CiA 306 gives the keys Dummy0001 to Dummy0007. Some tools fail on
+        // an empty DummyUsage section, so write each key as not supported.
+        if (Object.keys(model.dummyUsage).length === 0) {
+            for (let i = 1; i <= 7; ++i)
+                model.dummyUsage[`Dummy000${i}`] = false;
+        }
+
+        if (this.deviceComissioning) {
+            model.deviceComissioning = copyModel(this.deviceComissioning);
+
+            // The device can have a new node-ID, for example from LSS.
+            if (this._nodeId)
+                model.deviceComissioning.nodeId = this._nodeId;
+        }
 
         model.deviceInfo.nrOfRXPDO = this.nrOfRXPDO;
         model.deviceInfo.nrOfTXPDO = this.nrOfTXPDO;
@@ -1221,13 +1567,26 @@ class ObjectDictionary extends EventEmitter {
          */
         this.comments = model.comments || [];
 
+        /**
+         * The DeviceComissioning section of a DCF file, or undefined for an
+         * EDS file. Its node-ID replaces $NODEID in the values.
+         *
+         * @type {Record<string, *> | undefined}
+         * @see CiA306 "Device Commissioning" (§5.3.3)
+         * @since 7.0.0
+         */
+        this.deviceComissioning = model.deviceComissioning;
+
         // Keep the model entries for the fields that DataObject does not use.
         this._modelObjects = model.objects || {};
 
         this._dataObjects = new Map();
         this._sortedKeys = null;
-        this._nodeId = 0;
         this._nameLookup = new Map();
+
+        const nodeId = this.deviceComissioning
+            && this.deviceComissioning.nodeId;
+        this._nodeId = (nodeId >= 1 && nodeId <= 0x7F) ? nodeId : 0;
 
         for (const [key, entry] of Object.entries(this._modelObjects)) {
             const index = Number(key);
@@ -1236,6 +1595,8 @@ class ObjectDictionary extends EventEmitter {
             let parent;
             try {
                 parent = this.addEntry(index, modelToEntry(entry));
+                if (!parent.subNumber)
+                    applyParameterValue(parent, entry);
             }
             catch (e) {
                 throw new EdsError(`${hex}: ${e.message}`);
@@ -1251,22 +1612,23 @@ class ObjectDictionary extends EventEmitter {
                     continue;
 
                 try {
-                    this.addSubEntry(index, subIndex, modelToEntry(sub));
+                    const obj = this.addSubEntry(
+                        index, subIndex, modelToEntry(sub));
+
+                    applyParameterValue(obj, sub);
                 }
                 catch (e) {
                     throw new EdsError(`${hex}sub${subIndex}: ${e.message}`);
                 }
             }
 
-            // Sub-index 0 holds the highest sub-index, which can be more
-            // than the highest sub-index that the model defines.
             if (subs[0] !== undefined) {
-                const maxSubIndex = parseInt(subs[0].defaultValue);
-                if (maxSubIndex > parent.at(0).value)
-                    parent.at(0).value = maxSubIndex;
-
-                if (subs[0].accessType !== undefined)
-                    parent.at(0).accessType = subs[0].accessType;
+                try {
+                    loadSubIndex0(parent.at(0), subs[0]);
+                }
+                catch (e) {
+                    throw new EdsError(`${hex}sub0: ${e.message}`);
+                }
             }
         }
     }
@@ -1327,6 +1689,9 @@ class ObjectDictionary extends EventEmitter {
      * value. Use the saveDefault option of the setters to give a default
      * value to an entry.
      *
+     * An entry that has a ParameterValue from a DCF file goes back to that
+     * value, because it is the configured value of the device.
+     *
      * @param {object} [options] - optional arguments.
      * @param {boolean} [options.communication] - reset only the
      * communication profile area [0x1000-0x1FFF].
@@ -1336,6 +1701,12 @@ class ObjectDictionary extends EventEmitter {
         const restore = (obj) => {
             if (obj.objectType !== ObjectType.VAR)
                 return;
+
+            const configured = parameterRaw(obj, obj._parameterValue);
+            if (configured) {
+                obj.raw = configured;
+                return;
+            }
 
             if (obj.defaultValue === undefined || obj.defaultValue === null)
                 return;
@@ -1988,9 +2359,14 @@ class ObjectDictionary extends EventEmitter {
      * @param {object} [options] - DataObject creation options.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
+     * @throws {TypeError} if the COB-ID is not an integer. The COB-ID does
+     * not depend on the node-ID, so a $NODEID string is not accepted.
      * @since 6.0.0
      */
     setSyncCobId(cobId, options = {}) {
+        if (!Number.isInteger(cobId))
+            throw new TypeError('COB-ID SYNC must be an integer');
+
         if (!cobId)
             throw new EdsError('COB-ID SYNC may not be 0');
 
@@ -2231,9 +2607,14 @@ class ObjectDictionary extends EventEmitter {
      * @param {object} [options] - DataObject creation options.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
+     * @throws {TypeError} if the COB-ID is not an integer. The COB-ID does
+     * not depend on the node-ID, so a $NODEID string is not accepted.
      * @since 6.0.0
      */
     setTimeCobId(cobId, options = {}) {
+        if (!Number.isInteger(cobId))
+            throw new TypeError('COB-ID TIME must be an integer');
+
         if (!cobId)
             throw new EdsError('COB-ID TIME may not be 0');
 
@@ -2359,7 +2740,13 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Set object 0x1014 - COB-ID EMCY.
      *
-     * @param {number} cobId - Emcy COB-ID.
+     * The COB-ID can be a string with a $NODEID term, for example
+     * "$NODEID+0x80" from the predefined connection set. The COB-ID then
+     * follows the node-ID of the device, and an EDS file gets the formula.
+     * Such a COB-ID is always saved as the default value, and it sets the
+     * object to valid.
+     *
+     * @param {number | string} cobId - Emcy COB-ID.
      * @param {object} [options] - DataObject creation options.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
@@ -2373,6 +2760,11 @@ class ObjectDictionary extends EventEmitter {
                 parameterName: 'COB-ID EMCY',
                 accessType: options.accessType || AccessType.READ_WRITE,
             });
+        }
+
+        if (typeof cobId === 'string') {
+            setInitialValue(obj1014, cobId);
+            return;
         }
 
         const raw = Buffer.from(obj1014.raw);
@@ -2923,12 +3315,19 @@ class ObjectDictionary extends EventEmitter {
      * Sub-index 3 (optional):
      * - bit 0..7 - Node-ID of the SDO client.
      *
+     * A COB-ID can be a string with a $NODEID term, for example
+     * "$NODEID+0x580". The COB-ID then follows the node-ID of the device,
+     * and an EDS file gets the formula. Such a COB-ID is always saved as
+     * the default value.
+     *
      * @param {number} nodeId - node-ID [0-127]. The value 0
      * means any client.
-     * @param {number} [cobIdTx] - COB-ID for outgoing messages (to
-     * client). The default is 0x580.
-     * @param {number} [cobIdRx] - COB-ID for incoming messages (from
-     * client). The default is 0x600.
+     * @param {number | string} [cobIdTx] - COB-ID for outgoing messages
+     * (to client). The default is "$NODEID+0x580", from the predefined
+     * connection set.
+     * @param {number | string} [cobIdRx] - COB-ID for incoming messages
+     * (from client). The default is "$NODEID+0x600", from the predefined
+     * connection set.
      * @param {object} [options] - DataObject creation options.
      * @param {number} [options.index] - DataObject index [0x1200-0x127F].
      * @param {string} [options.parameterName] - DataObject name.
@@ -2936,8 +3335,8 @@ class ObjectDictionary extends EventEmitter {
      * @param {boolean} [options.saveDefault] - save value as default.
      * @since 6.0.0
      */
-    addSdoServerParameter(
-        nodeId, cobIdTx = 0x580, cobIdRx = 0x600, options = {}) {
+    addSdoServerParameter(nodeId, cobIdTx = '$NODEID+0x580',
+        cobIdRx = '$NODEID+0x600', options = {}) {
 
         if (nodeId < 0 || nodeId > 0x7F)
             throw new RangeError('nodeId must be in range [0-127]');
@@ -2978,15 +3377,9 @@ class ObjectDictionary extends EventEmitter {
             accessType: options.accessType || AccessType.READ_WRITE,
         });
 
-        subObj1.value = cobIdRx;
-        subObj2.value = cobIdTx;
-        subObj3.value = nodeId;
-
-        if (options.saveDefault) {
-            subObj1.defaultValue = cobIdRx;
-            subObj2.defaultValue = cobIdTx;
-            subObj3.defaultValue = nodeId;
-        }
+        setInitialValue(subObj1, cobIdRx, options.saveDefault);
+        setInitialValue(subObj2, cobIdTx, options.saveDefault);
+        setInitialValue(subObj3, nodeId, options.saveDefault);
 
         /**
          * An SDO server parameter object was added.
@@ -3067,11 +3460,15 @@ class ObjectDictionary extends EventEmitter {
      * Sub-index 3:
      * - bit 0..7 - Node-ID of the SDO server.
      *
+     * A COB-ID can be a string with a $NODEID term. The COB-ID then follows
+     * the node-ID of this device, and an EDS file gets the formula. Such a
+     * COB-ID is always saved as the default value.
+     *
      * @param {number} nodeId - node-ID [1-127].
-     * @param {number} [cobIdTx] - COB-ID for outgoing messages (to
-     * server). The default is 0x600.
-     * @param {number} [cobIdRx] - COB-ID for incoming messages (from
-     * server). The default is 0x580.
+     * @param {number | string} [cobIdTx] - COB-ID for outgoing messages
+     * (to server). The default is 0x600.
+     * @param {number | string} [cobIdRx] - COB-ID for incoming messages
+     * (from server). The default is 0x580.
      * @param {object} [options] - DataObject creation options.
      * @param {number} [options.index] - DataObject index [0x1280-0x12FF].
      * @param {string} [options.parameterName] - DataObject name.
@@ -3121,15 +3518,9 @@ class ObjectDictionary extends EventEmitter {
             accessType: options.accessType || AccessType.READ_WRITE,
         });
 
-        subObj1.value = cobIdTx;
-        subObj2.value = cobIdRx;
-        subObj3.value = nodeId;
-
-        if (options.saveDefault) {
-            subObj1.defaultValue = cobIdTx;
-            subObj2.defaultValue = cobIdRx;
-            subObj3.defaultValue = nodeId;
-        }
+        setInitialValue(subObj1, cobIdTx, options.saveDefault);
+        setInitialValue(subObj2, cobIdRx, options.saveDefault);
+        setInitialValue(subObj3, nodeId, options.saveDefault);
 
         /**
          * An SDO client parameter object was added.
@@ -3238,14 +3629,15 @@ class ObjectDictionary extends EventEmitter {
      * @since 6.0.0
      */
     addReceivePdo(pdo, options = {}) {
+        const cobId = resolveDefault(pdo.cobId, this._nodeId);
         for (const [index, entry] of this.entries()) {
             if (index < 0x1400 || index > 0x15FF)
                 continue;
 
             const subObj = entry.at(1);
-            if (subObj && subObj.value === pdo.cobId) {
-                const cobId = '0x' + pdo.cobId.toString(16);
-                throw new EdsError(`RPDO ${cobId} already exists`);
+            if (subObj && subObj.value === cobId) {
+                const hex = '0x' + cobId.toString(16);
+                throw new EdsError(`RPDO ${hex} already exists`);
             }
         }
 
@@ -3288,9 +3680,7 @@ class ObjectDictionary extends EventEmitter {
             accessType: options.accessType || AccessType.READ_WRITE,
         });
 
-        commSub1.value = pdo.cobId;
-        if (options.saveDefault)
-            commSub1.defaultValue = commSub1.value;
+        setInitialValue(commSub1, pdo.cobId, options.saveDefault);
 
         const commSub2 = commObj.addSubObject(2, {
             parameterName: 'transmission type',
@@ -3475,14 +3865,15 @@ class ObjectDictionary extends EventEmitter {
      * @since 6.0.0
      */
     addTransmitPdo(pdo, options = {}) {
+        const cobId = resolveDefault(pdo.cobId, this._nodeId);
         for (const [index, entry] of this.entries()) {
             if (index < 0x1800 || index > 0x19FF)
                 continue;
 
             const subObj = entry.at(1);
-            if (subObj && subObj.value === pdo.cobId) {
-                const cobId = '0x' + pdo.cobId.toString(16);
-                throw new EdsError(`TPDO ${cobId} already exists`);
+            if (subObj && subObj.value === cobId) {
+                const hex = '0x' + cobId.toString(16);
+                throw new EdsError(`TPDO ${hex} already exists`);
             }
         }
 
@@ -3525,9 +3916,7 @@ class ObjectDictionary extends EventEmitter {
             accessType: options.accessType || AccessType.READ_WRITE,
         });
 
-        commSub1.value = pdo.cobId;
-        if (options.saveDefault)
-            commSub1.defaultValue = commSub1.value;
+        setInitialValue(commSub1, pdo.cobId, options.saveDefault);
 
         const commSub2 = commEntry.addSubObject(2, {
             parameterName: 'transmission type',

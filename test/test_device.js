@@ -51,6 +51,15 @@ describe('Device', function () {
             expect(device.od.getEmcyCobId()).to.equal(0x8A);
         });
 
+        it('should take the node-ID of a DCF file', function () {
+            const model = new Eds().model;
+            model.deviceComissioning = { nodeId: 0x0B };
+
+            const od = new ObjectDictionary(model);
+            expect(new Device({ od }).nodeId).to.equal(0x0B);
+            expect(new Device({ od, nodeId: 0x0C }).nodeId).to.equal(0x0C);
+        });
+
         it('should start LSS if the device info supports it', function () {
             const lssStarted = (args) => {
                 const device = createDevice({ nodeId: 0xA, ...args });

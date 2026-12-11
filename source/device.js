@@ -37,7 +37,9 @@ class Device extends EventEmitter {
      * @param {ObjectDictionary} [args.od] - the object dictionary. Use
      * {@link ObjectDictionary.fromFile} to read an EDS or XDD file. The
      * default is a new ObjectDictionary, which has the mandatory entries.
-     * @param {number} [args.nodeId] - node-ID [1-127].
+     * @param {number} [args.nodeId] - node-ID [1-127]. The default is the
+     * NodeID of the DeviceComissioning section, if the object dictionary
+     * comes from a DCF file that has one.
      * @param {function(CanFrame): void} [args.send] - function that sends
      * a CAN frame to the bus. If it throws, then the service that sent the
      * frame fails with that error.
@@ -103,12 +105,17 @@ class Device extends EventEmitter {
             obj.addListener('warning', (w) => this._emitWarning(w));
         }
 
-        if (args.nodeId !== undefined) {
-            if (!Number.isInteger(args.nodeId)
-                || args.nodeId < 1 || args.nodeId > 0x7F)
+        // A DCF file gives the node-ID in its DeviceComissioning section.
+        let initialId = args.nodeId;
+        if (initialId === undefined && this.od.deviceComissioning)
+            initialId = this.od.deviceComissioning.nodeId;
+
+        if (initialId !== undefined) {
+            if (!Number.isInteger(initialId)
+                || initialId < 1 || initialId > 0x7F)
                 throw new RangeError('nodeId must be in range [1-127]');
 
-            this.nodeId = args.nodeId;
+            this.nodeId = initialId;
         }
 
         if (args.loopback) {

@@ -33,7 +33,7 @@
     "can-bus"
   ],
   "dependencies": {
-    "canopen-eds": "^0.7.3",
+    "canopen-eds": "^0.8.0",
     "canopen-xdd": "^0.4.5"
   },
   "devDependencies": {

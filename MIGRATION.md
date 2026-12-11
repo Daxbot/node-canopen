@@ -83,9 +83,20 @@ objects. In version 6, the event for a new SDO server parameter had the name
     - A UNICODE_STRING value is encoded as UTF-16LE, not UTF-8. CiA 301
       defines a UNICODE_STRING as an array of UNSIGNED16.
 
+13. ObjectDictionary reads the values of an EDS file as CiA 306 gives them.
+`entry.defaultValue` is a value of the data type, not the text of the file.
+For example, `DefaultValue=0x10` gives the number 16, and
+`DefaultValue=0102` on an OCTET_STRING gives a Buffer of 2 bytes. An integer
+with a leading 0 is octal. A default value with $NODEID stays a string.
+
+14. The default COB-IDs of `od.addSdoServerParameter()` are
+`'$NODEID+0x580'` and `'$NODEID+0x600'`, from the predefined connection set.
+Version 6 used 0x580 and 0x600 with no node-ID. A COB-ID that you give as a
+number is still used as it is.
+
 ### Node-ID
 
-13. CiA 301 gives each device a node-ID. Version 7 uses the name `nodeId`
+15. CiA 301 gives each device a node-ID. Version 7 uses the name `nodeId`
 where version 6 used `id`, `deviceId` or `serverId`.
 
   Old code                                    | New code
@@ -100,7 +111,7 @@ where version 6 used `id`, `deviceId` or `serverId`.
 
 ### Device
 
-14. Give Device a `send` function to connect it to the CAN bus. A listener
+16. Give Device a `send` function to connect it to the CAN bus. A listener
 for the `message` event still works. If a device has no `send` function and
 no listener, it drops the frames. It then emits one `warning` event with the
 code `ERR_NO_TRANSPORT`.
@@ -112,11 +123,11 @@ code `ERR_NO_TRANSPORT`.
     });
     ```
 
-15. The SDO client module is `device.sdoClient`, not `device.sdo`. The
+17. The SDO client module is `device.sdoClient`, not `device.sdo`. The
 `device.protocol` object is not available. Use the module properties, for
 example `device.nmt`.
 
-16. The accessors take the index and the sub-index, which is the address of
+18. The accessors take the index and the sub-index, which is the address of
 data in CiA 301. Sub-index 0 selects an entry that has no sub-entries. The
 `Array` accessors are not available, and the accessors do not take a name.
 `device.od` has the same six accessors.
@@ -130,14 +141,14 @@ data in CiA 301. Sub-index 0 selects an entry that has no sub-entries. The
   `device.setScale(0x2000, 0.5)`         | `device.setScale(0x2000, 0, 0.5)`
   `device.getValue('Speed')`             | `device.od.findEntry('Speed')[0].value`
 
-17. The constructor does not start the layer setting services (LSS). Call
+19. The constructor does not start the layer setting services (LSS). Call
 `device.start()`. A device that has no node-ID then starts only LSS, and
 waits for an LSS master. This is the LSS init state of CiA 305. When the LSS
 master sets the node-ID, call `device.start()` again to start the other
 modules. If a device has no node-ID and LSS is not enabled, `device.start()`
 throws an error with the code `ERR_NO_NODE_ID`.
 
-18. The ObjectDictionary emits an `update` event when the value of an entry
+20. The ObjectDictionary emits an `update` event when the value of an entry
 or a sub-entry changes. You do not need a listener on each DataObject.
 An RPDO that changes a value also emits the `update` event of the DataObject
 and of the ObjectDictionary. In version 6, an RPDO emitted only the `pdo`
@@ -146,7 +157,7 @@ that TPDO when the RPDO changes the value.
 
 ### NMT
 
-19. The NMT node control services take a node-ID, or 0 for all nodes. This
+21. The NMT node control services take a node-ID, or 0 for all nodes. This
 is the argument that CiA 301 defines. A call with no argument throws a
 TypeError. To change only the state of the device itself, call
 `sendInternalCommand()`. A command for the node-ID of the device itself, or
@@ -160,7 +171,7 @@ for all nodes, changes the state of the device and also goes to the bus.
   `device.nmt.resetNode()`             | `device.nmt.sendInternalCommand(NmtCommand.RESET_NODE)`
   `device.nmt.resetCommunication()`    | `device.nmt.sendInternalCommand(NmtCommand.RESET_COMMUNICATION)`
 
-20. The `heartbeatEvent` event replaces the `heartbeat` event and the
+22. The `heartbeatEvent` event replaces the `heartbeat` event and the
 `timeout` event. It has the parameters of the heartbeat event service of
 CiA 301: `nodeId`, `state` and `reason`. It also has `nmtState`.
 
@@ -173,7 +184,7 @@ CiA 301: `nodeId`, `state` and `reason`. It also has `nmtState`.
     `reason: 'timeout'` and `state: 'resolved'`. The new `bootUp` event
     reports the boot-up message of each node on the bus.
 
-21. `nmt.getNodeState()` takes the node-ID, then the options. If no
+23. `nmt.getNodeState()` takes the node-ID, then the options. If no
 heartbeat arrives, the promise rejects with the code `ERR_NMT_TIMEOUT`. It
 does not resolve with `null`. If the node has no heartbeat consumer entry,
 the promise rejects with the code `ERR_NMT_NO_CONSUMER`.
@@ -185,23 +196,23 @@ the promise rejects with the code `ERR_NMT_NO_CONSUMER`.
 
 ### SDO
 
-22. `upload()` and `download()` select the SDO with `nodeId`, or with
+24. `upload()` and `download()` select the SDO with `nodeId`, or with
 `sdoNumber`. The SDO number is the argument of the SDO services in CiA 301.
 SDO number 1 uses the SDO client parameter object 0x1280. The results of
 `od.getSdoClientParameters()` and `od.getSdoServerParameters()` have
 `sdoNumber` and `index`.
 
-23. If the SDO has no SDO client parameter object, the promise rejects with
+25. If the SDO has no SDO client parameter object, the promise rejects with
 the code `ERR_SDO_NOT_MAPPED`. If an argument is missing, the promise
 rejects with a TypeError. Version 6 used a ReferenceError for both.
 
-24. A `timeout` of 0 means that the transfer has no time-out. In version 6,
+26. A `timeout` of 0 means that the transfer has no time-out. In version 6,
 0 selected the default of 30 ms. To stop a transfer, give an AbortSignal in
 `signal`. The SDO client then sends an abort to the SDO server.
 
 ### PDO
 
-25. `pdo.write()` takes the PDO number, which is the argument of the PDO
+27. `pdo.write()` takes the PDO number, which is the argument of the PDO
 write service in CiA 301. TPDO number 1 uses the parameter object 0x1800.
 To select a TPDO by its COB-ID, give an object. If the TPDO is not mapped,
 `pdo.write()` throws an error with the code `ERR_PDO_NOT_MAPPED`.
@@ -210,12 +221,12 @@ To select a TPDO by its COB-ID, give an object. If the TPDO is not mapped,
   ------------------------ | ---------------------------------------------
   `pdo.write(0x18A)`       | `pdo.write(1)` or `pdo.write({ cobId: 0x18A })`
 
-26. The PDO objects of `od.getTransmitPdos()`, `od.getReceivePdos()` and
+28. The PDO objects of `od.getTransmitPdos()`, `od.getReceivePdos()` and
 the `pdo` event have the PDO number in `pdoNumber`.
 
 ### EMCY, SYNC and TIME
 
-27. `emcy.write()` takes the emergency error code, then the options. The
+29. `emcy.write()` takes the emergency error code, then the options. The
 EmcyMessage constructor takes one object.
 
   Old code                                   | New code
@@ -224,16 +235,16 @@ EmcyMessage constructor takes one object.
   `emcy.write(code, info)`                   | `emcy.write(code, { info })`
   `new EmcyMessage(code, register, info)`    | `new EmcyMessage({ code, register, info })`
 
-28. If the object dictionary does not enable the producer, `write()` throws
+30. If the object dictionary does not enable the producer, `write()` throws
 an Error with a code, not an EdsError. The codes are `ERR_EMCY_DISABLED`,
 `ERR_SYNC_DISABLED` and `ERR_TIME_DISABLED`.
 
 ### LSS
 
-29. The documentation uses the terms LSS master and LSS slave of CiA 305,
+31. The documentation uses the terms LSS master and LSS slave of CiA 305,
 not LSS producer and LSS consumer.
 
-30. The time-out of a service is an option, not a positional argument. To
+32. The time-out of a service is an option, not a positional argument. To
 change the default of 20 ms for all services, call
 `lss.changeTimeout(ms)`.
 
@@ -244,20 +255,20 @@ change the default of 20 ms for all services, call
   `lss.switchModeSelective({ ...address, timeout: 50 })` | `lss.switchModeSelective(address, { timeout: 50 })`
   `lss.switchModeSelective(vendorId, productCode, revisionNumber, serialNumber)` | `lss.switchModeSelective({ vendorId, productCode, revisionNumber, serialNumber })`
 
-31. `lss.switchModeSelective()` resolves with no value, because the service
+33. `lss.switchModeSelective()` resolves with no value, because the service
 of CiA 305 has no result.
 
-32. LssError has a string in `code`. The values are `ERR_LSS_TIMEOUT`,
+34. LssError has a string in `code`. The values are `ERR_LSS_TIMEOUT`,
 `ERR_LSS_FAILURE`, `ERR_LSS_SCAN_FAILED` and `ERR_LSS_BUSY`. For a failure
 that the LSS slave reports, `errorCode` and `specificErrorCode` have the
 numbers from the response. In version 6, `code` and `info` had those
 numbers.
 
-33. The LSS master does one service at a time. If you start a second
+35. The LSS master does one service at a time. If you start a second
 service before the first one ends, the promise rejects with the code
 `ERR_LSS_BUSY`.
 
-34. `lss.fastscan()` waits the complete time-out for each message of the
+36. `lss.fastscan()` waits the complete time-out for each message of the
 scan, as CANopenNode does. In version 6, a scan continued at the first
 response. With more than one unconfigured LSS slave on the bus, a late
 response then made the scan fail. A complete scan sends approximately 130
@@ -266,14 +277,14 @@ To make a scan shorter, give the parts of the LSS address that you know.
 You can also give the `skip` option, and then call
 `lss.inquireLssAddress()`.
 
-35. `lss.fastscan()` resolves with `null` if no LSS slave has the values
+37. `lss.fastscan()` resolves with `null` if no LSS slave has the values
 that you give. Version 6 rejected the promise. If no LSS slave confirms a
 value that the scan found, the promise rejects with the code
 `ERR_LSS_SCAN_FAILED`.
 
 ### Removed functions
 
-36. Version 7 removes all functions, accessors and events that version 6
+38. Version 7 removes all functions, accessors and events that version 6
 marked as deprecated. Before you update, run your code on version 6 and
 remove each call that prints a DeprecationWarning. The table shows some
 examples:
@@ -292,12 +303,12 @@ examples:
 
 ### Package
 
-37. Version 7 requires Node.js 18 or later.
+39. Version 7 requires Node.js 18 or later.
 
-38. The library has no native addon. The CRC of the SDO block transfer is
+40. The library has no native addon. The CRC of the SDO block transfer is
 JavaScript, so the installation does not need a compiler.
 
-39. The package has an `exports` field. `require('canopen')` is the only
+41. The package has an `exports` field. `require('canopen')` is the only
 entry point. A path into the package, for example
 `require('canopen/source/device')`, does not work.
 
