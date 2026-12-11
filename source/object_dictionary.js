@@ -2712,8 +2712,8 @@ class ObjectDictionary extends EventEmitter {
      * - bit 0..10 - CAN base frame.
      * - bit 11..28 - CAN extended frame.
      * - bit 29 - Frame type.
-     * - bit 30 - RTR allowed.
-     * - bit 31 - RPDO valid.
+     * - bit 30 - Reserved.
+     * - bit 31 - 0 if the RPDO is valid, 1 if it is not.
      *
      * Sub-index 2 (mandatory):
      * - bit 0..7 - Transmission type.
@@ -2832,12 +2832,6 @@ class ObjectDictionary extends EventEmitter {
             accessType: options.accessType || AccessType.READ_WRITE,
         });
 
-        commObj.addSubObject(6, {
-            // Not used
-            parameterName: 'SYNC start value',
-            dataType: DataType.UNSIGNED8,
-            accessType: options.accessType || AccessType.READ_WRITE,
-        });
 
         const mapObj = this.addEntry(index + 0x200, {
             objectType: ObjectType.RECORD,
@@ -2952,8 +2946,8 @@ class ObjectDictionary extends EventEmitter {
      * - bit 0..10 - CAN base frame.
      * - bit 11..28 - CAN extended frame.
      * - bit 29 - Frame type.
-     * - bit 30 - RTR allowed.
-     * - bit 31 - TPDO valid.
+     * - bit 30 - 0 if RTR is allowed, 1 if it is not.
+     * - bit 31 - 0 if the TPDO is valid, 1 if it is not.
      *
      * Sub-index 2 (mandatory):
      * - bit 0..7 - Transmission type.
@@ -2967,7 +2961,7 @@ class ObjectDictionary extends EventEmitter {
      * Sub-index 6 (optional):
      * - bit 0..7 - SYNC start value.
      *
-     * Object 0x2000..0x21FF - TPDO mapping parameter
+     * Object 0x1A00..0x1BFF - TPDO mapping parameter
      * - bit 0..7 - Bit length.
      * - bit 8..15 - Sub-index.
      * - bit 16..31 - Index.
@@ -2975,9 +2969,11 @@ class ObjectDictionary extends EventEmitter {
      * @param {object} pdo - object data.
      * @param {number} pdo.cobId - COB-ID used by the TPDO.
      * @param {number} pdo.transmissionType - transmission type.
-     * @param {number} pdo.inhibitTime - minimum time between writes.
-     * @param {number} pdo.eventTime - how often to send timer based PDOs.
-     * @param {number} pdo.syncStart - initial counter value for sync PDOs.
+     * @param {number} pdo.inhibitTime - minimum time between writes in
+     * multiples of 100 μs.
+     * @param {number} pdo.eventTime - longest time between writes in ms.
+     * @param {number} pdo.syncStart - SYNC counter value that starts a
+     * synchronous TPDO.
      * @param {Array<DataObject>} pdo.dataObjects - objects to map.
      * @param {object} options - optional arguments.
      * @param {number} [options.index] - DataObject index [0x1800-0x19ff].
@@ -3223,7 +3219,10 @@ class ObjectDictionary extends EventEmitter {
      * Parse a pair of PDO communication/mapping parameters.
      *
      * @param {number} index - PDO communication parameter index.
-     * @returns {object | null} parsed PDO data, or null if the PDO is not valid.
+     * @returns {object | null} parsed PDO data, or null if the PDO is not
+     * valid. The mapping property has one { object, offset, size } item for
+     * each mapped object, with the offset and the size in bytes. The object
+     * is null for a gap, for example a dummy mapping.
      * @private
      */
     _parsePdo(index) {
@@ -3289,8 +3288,11 @@ class ObjectDictionary extends EventEmitter {
             eventTime,
             syncStart,
             dataObjects: [],
+            mapping: [],
             dataSize: 0,
         };
+
+        let bitOffset = 0;
 
         if (mapEntry.at(0) === undefined)
             throw new EdsError('missing PDO mapping count');
@@ -3323,14 +3325,24 @@ class ObjectDictionary extends EventEmitter {
             const dataIndex = mapEntry.at(i).raw.readUInt16LE(2);
 
             let obj = this.getEntry(dataIndex);
-            if (obj) {
-                if (dataSubIndex)
-                    obj = obj.at(dataSubIndex);
+            if (obj && obj.subNumber !== undefined)
+                obj = obj.at(dataSubIndex);
 
+            // A mapping with no object, for example a dummy mapping to a
+            // data type index, is a gap that keeps its place in the PDO.
+            pdo.mapping.push({
+                object: obj || null,
+                offset: Math.floor(bitOffset / 8),
+                size: Math.ceil(dataLength / 8),
+            });
+
+            if (obj)
                 pdo.dataObjects.push(obj);
-                pdo.dataSize += dataLength / 8;
-            }
+
+            bitOffset += dataLength;
         }
+
+        pdo.dataSize = Math.ceil(bitOffset / 8);
 
         return pdo;
     }

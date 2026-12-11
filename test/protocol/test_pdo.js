@@ -180,6 +180,54 @@ describe('Pdo', function () {
         });
     });
 
+    describe('Mapping', function () {
+        it('should keep the place of a dummy mapping', function () {
+            const od = consumer.od;
+            od.addReceivePdo({
+                cobId: 0x28A,
+                dataObjects: [od.getEntry(0x2000), od.getEntry(0x2001)],
+            }, { index: 0x1410 });
+
+            // Map 0x2000, then 16 bits of UNSIGNED16 (0x0006) as a gap,
+            // then 0x2001.
+            const map = od.getEntry(0x1610);
+            const word = map.at(2).value;
+            map.at(2).value = 0x00060010;
+            od.addSubEntry(0x1610, 3, {
+                parameterName: 'Mapped object 3',
+                dataType: DataType.UNSIGNED32,
+                defaultValue: word,
+            });
+
+            consumer.nmt.startNode();
+            consumer.receive({
+                id: 0x28A,
+                data: Buffer.from([0x11, 0xEE, 0xEE, 0x22, 0x33]),
+            });
+
+            expect(consumer.getValue(0x2000)).to.equal(0x11);
+            expect(consumer.getValue(0x2001)).to.equal(0x3322);
+        });
+
+        it('should not process an RPDO that is too short', function () {
+            consumer.nmt.startNode();
+
+            // The mapping has 7 bytes.
+            consumer.receive({ id: 0x18A, data: Buffer.from([1, 2, 3]) });
+            expect(consumer.getValue(0x2000)).to.equal(0);
+            expect(consumer.getValue(0x2001)).to.equal(0);
+
+            // Bytes after the mapping are ignored.
+            consumer.receive({ id: 0x18A, data: Buffer.alloc(8, 1) });
+            expect(consumer.getValue(0x2000)).to.equal(1);
+        });
+
+        it('should not give an RPDO a SYNC start value', function () {
+            expect(consumer.od.getEntry(0x1400).at(5)).to.exist;
+            expect(consumer.od.getEntry(0x1400).at(6)).to.equal(undefined);
+        });
+    });
+
     describe('Valid bit', function () {
         // Bit 31 of the COB-ID turns a PDO off. The PDOs are in the first
         // slots: the TPDO at 0x1800 and the RPDO at 0x1400.
@@ -330,6 +378,93 @@ describe('Pdo', function () {
             await received;
             expect(sent(0x18A)).to.equal(1);
             expect(consumer.getValue(0x2000)).to.equal(5);
+        });
+
+        it('should send on a change and on the event timer', async function () {
+            producer.od.addTransmitPdo({
+                cobId: 0x18A,
+                transmissionType: 254,
+                eventTime: 1000,
+                dataObjects: addDataObjects(producer),
+            });
+
+            producer.nmt.startNode();
+            producer.setValue(0x2000, 1);
+            await sleep(20);
+
+            // The change does not wait for the event timer.
+            expect(sent(0x18A)).to.equal(1);
+        });
+
+        it('should use an inhibit time in units of 100 μs', async function () {
+            producer.od.addTransmitPdo({
+                cobId: 0x18A,
+                transmissionType: 254,
+                inhibitTime: 500, // 50 ms
+                dataObjects: addDataObjects(producer),
+            });
+
+            producer.nmt.startNode();
+            producer.setValue(0x2000, 1);
+            await sleep(10);
+            expect(sent(0x18A)).to.equal(1);
+
+            // A change in the inhibit time waits for its end.
+            producer.setValue(0x2000, 2);
+            await sleep(10);
+            expect(sent(0x18A)).to.equal(1);
+
+            await sleep(60);
+            expect(sent(0x18A)).to.equal(2);
+
+            // 500 ms did not go by.
+            producer.setValue(0x2000, 3);
+            await sleep(80);
+            expect(sent(0x18A)).to.equal(3);
+        });
+
+        it('should send transmission type 255 on a change', async function () {
+            producer.od.addTransmitPdo({
+                cobId: 0x18A,
+                transmissionType: 255,
+                dataObjects: addDataObjects(producer),
+            });
+
+            producer.nmt.startNode();
+            producer.setValue(0x2000, 1);
+            await sleep(20);
+            expect(sent(0x18A)).to.equal(1);
+        });
+
+        it('should start on the SYNC start value', async function () {
+            producer.od.setSyncCobId(0x80);
+            producer.od.addTransmitPdo({
+                cobId: 0x18A,
+                transmissionType: 2,
+                syncStart: 3,
+                dataObjects: addDataObjects(producer),
+            });
+
+            producer.nmt.startNode();
+
+            const sync = (counter) => producer.receive({
+                id: 0x80,
+                data: Buffer.from([counter]),
+            });
+
+            // The SYNC with counter 3 is the first SYNC, so the second
+            // SYNC has counter 4.
+            for (let counter = 1; counter <= 3; ++counter)
+                sync(counter);
+
+            expect(sent(0x18A)).to.equal(0);
+
+            sync(4);
+            expect(sent(0x18A)).to.equal(1);
+
+            sync(5);
+            sync(6);
+            expect(sent(0x18A)).to.equal(2);
         });
 
         it('should send on SYNC only after a change', async function () {
