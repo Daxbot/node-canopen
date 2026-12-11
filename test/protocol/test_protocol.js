@@ -16,6 +16,11 @@ describe('Protocol', function () {
         expect(faults).to.deep.equal([
             { code: 0x8210, info: Buffer.from([1]) },
         ]);
+
+        const cleared = [];
+        protocol.addListener('faultCleared', (fault) => cleared.push(fault));
+        protocol.clearFault(0x8210, Buffer.from([1]));
+        expect(cleared).to.deep.equal(faults);
     });
 
     it('should require an ObjectDictionary', function () {

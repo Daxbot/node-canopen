@@ -241,6 +241,33 @@ describe('Pdo', function () {
             expect(em.info.readUInt16LE()).to.equal(0x18A);
         });
 
+        it('should report a short RPDO once, then clear it', async function () {
+            consumer.nmt.startNode();
+
+            const faults = [];
+            const cleared = [];
+            consumer.pdo.on('fault', (fault) => faults.push(fault));
+            consumer.pdo.on('faultCleared', (fault) => cleared.push(fault));
+
+            const short = { id: 0x18A, data: Buffer.from([1, 2, 3]) };
+            consumer.receive(short);
+            consumer.receive(short);
+            expect(faults).to.have.lengthOf(1);
+            expect(consumer.od.getErrorRegister()).to.equal(0x11);
+
+            // A good PDO ends the fault.
+            consumer.receive({ id: 0x18A, data: Buffer.alloc(7) });
+            expect(cleared).to.deep.equal(faults);
+            expect(consumer.od.getErrorRegister()).to.equal(0);
+
+            // The fault also ends when the PDO stops.
+            consumer.receive(short);
+            expect(consumer.od.getErrorRegister()).to.equal(0x11);
+            consumer.nmt.enterPreOperational();
+            expect(cleared).to.have.lengthOf(2);
+            expect(consumer.od.getErrorRegister()).to.equal(0);
+        });
+
         it('should not give an RPDO a SYNC start value', function () {
             expect(consumer.od.getEntry(0x1400).at(5)).to.exist;
             expect(consumer.od.getEntry(0x1400).at(6)).to.equal(undefined);

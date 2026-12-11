@@ -256,6 +256,78 @@ describe('Nmt', function () {
             expect(info).to.deep.equal(Buffer.from([nodeA.id]));
         });
 
+        it('should clear the fault when the heartbeat is back', async function () {
+            const fault = waitFor(master.nmt, 'fault');
+            nodeA.od.setHeartbeatProducerTime(0);
+            await fault;
+
+            const cleared = waitFor(master.nmt, 'faultCleared');
+            nodeA.od.setHeartbeatProducerTime(5);
+
+            const { code, info } = await cleared;
+            expect(code).to.equal(EmcyCode.HEARTBEAT);
+            expect(info).to.deep.equal(Buffer.from([nodeA.id]));
+        });
+
+        it('should set the error register during the fault', async function () {
+            master.od.setEmcyCobId(0x81);
+            nodeB.od.addEmcyConsumer(0x81);
+
+            // The application has an error of its own.
+            master.od.setErrorRegister({ generic: true, voltage: true });
+
+            let emergency = waitFor(nodeB.emcy, 'emergency');
+            nodeA.od.setHeartbeatProducerTime(0);
+
+            // Generic, voltage and communication
+            expect((await emergency).em.register).to.equal(0x15);
+            expect(master.od.getErrorRegister()).to.equal(0x15);
+
+            // The error reset shows the errors that stay.
+            emergency = waitFor(nodeB.emcy, 'emergency');
+            nodeA.od.setHeartbeatProducerTime(5);
+
+            const { em } = await emergency;
+            expect(em.code).to.equal(0x0000);
+            expect(em.register).to.equal(0x05);
+            expect(master.od.getErrorRegister()).to.equal(0x05);
+        });
+
+        it('should clear the error register with the last fault', async function () {
+            master.od.addHeartbeatConsumer(nodeB.id, 20);
+            nodeB.od.setHeartbeatProducerTime(5);
+            await waitFor(master.nmt, 'heartbeat');
+
+            let faults = Promise.all([
+                waitFor(master.nmt, 'fault'),
+                waitFor(master.nmt, 'fault', (f) => f.info[0] === nodeB.id),
+            ]);
+            nodeA.od.setHeartbeatProducerTime(0);
+            nodeB.od.setHeartbeatProducerTime(0);
+            await faults;
+            expect(master.od.getErrorRegister()).to.equal(0x11);
+
+            // One fault stays.
+            faults = waitFor(master.nmt, 'faultCleared');
+            nodeA.od.setHeartbeatProducerTime(5);
+            await faults;
+            expect(master.od.getErrorRegister()).to.equal(0x11);
+
+            faults = waitFor(master.nmt, 'faultCleared');
+            nodeB.od.setHeartbeatProducerTime(5);
+            await faults;
+            expect(master.od.getErrorRegister()).to.equal(0);
+        });
+
+        it('should clear the fault of a consumer that is removed', async function () {
+            const fault = waitFor(master.nmt, 'fault');
+            nodeA.od.setHeartbeatProducerTime(0);
+            await fault;
+
+            master.od.removeEntry(0x1016);
+            expect(master.od.getErrorRegister()).to.equal(0);
+        });
+
         it('should send an emergency object', async function () {
             master.od.setEmcyCobId(0x81);
             nodeB.od.addEmcyConsumer(0x81);

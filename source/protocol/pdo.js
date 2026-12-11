@@ -58,6 +58,7 @@ class Pdo extends Protocol {
         this.updateFlags = {};
         this.pendingWrites = {};
         this.activePdos = {};
+        this.lengthFaults = {};
     }
 
     /**
@@ -161,6 +162,7 @@ class Pdo extends Protocol {
      * @param {Buffer} message.data - CAN message data;
      * @fires Pdo#pdo
      * @fires Protocol#fault
+     * @fires Protocol#faultCleared
      * @override
      */
     receive({ id, data }) {
@@ -199,11 +201,19 @@ class Pdo extends Protocol {
         if(pdo) {
             // A PDO that is shorter than its mapping is not processed.
             if (data.length < pdo.dataSize) {
-                // The error info is the COB-ID of the PDO.
-                const info = Buffer.alloc(2);
-                info.writeUInt16LE(id);
-                this.reportFault(EmcyCode.PDO_LENGTH, info);
+                // Report the fault once, until a good PDO arrives.
+                if (!this.lengthFaults[id]) {
+                    this.lengthFaults[id] = true;
+                    this.reportFault(
+                        EmcyCode.PDO_LENGTH, this._lengthFaultInfo(id));
+                }
                 return;
+            }
+
+            if (this.lengthFaults[id]) {
+                delete this.lengthFaults[id];
+                this.clearFault(
+                    EmcyCode.PDO_LENGTH, this._lengthFaultInfo(id));
             }
 
             let updated = false;
@@ -370,6 +380,19 @@ class Pdo extends Protocol {
     }
 
     /**
+     * Get the error info of a PDO length fault.
+     *
+     * @param {number} cobId - COB-ID of the PDO.
+     * @returns {Buffer} the COB-ID as error info.
+     * @private
+     */
+    _lengthFaultInfo(cobId) {
+        const info = Buffer.alloc(2);
+        info.writeUInt16LE(cobId);
+        return info;
+    }
+
+    /**
      * Add an RPDO.
      *
      * @param {object} pdo - PDO data.
@@ -387,6 +410,13 @@ class Pdo extends Protocol {
      */
     _removeRpdo(pdo) {
         delete this.receiveMap[pdo.cobId];
+
+        // A PDO that is not in use has no fault.
+        if (this.lengthFaults[pdo.cobId]) {
+            delete this.lengthFaults[pdo.cobId];
+            this.clearFault(
+                EmcyCode.PDO_LENGTH, this._lengthFaultInfo(pdo.cobId));
+        }
     }
 
     /**
