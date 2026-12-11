@@ -1,6 +1,8 @@
-const { NmtState } = require('../../index');
 const {
-    expect, createBus, stopAll, waitFor, collect,
+    AccessType, DataType, EmcyCode, NmtState, ObjectType,
+} = require('../../index');
+const {
+    expect, connect, createBus, createDevice, stopAll, waitFor, collect,
 } = require('../helpers');
 
 describe('Nmt', function () {
@@ -21,6 +23,26 @@ describe('Nmt', function () {
         it('should enter PRE_OPERATIONAL on start', function () {
             expect(master.state).to.equal(NmtState.PRE_OPERATIONAL);
             expect(nodeA.state).to.equal(NmtState.PRE_OPERATIONAL);
+        });
+
+        it('should send the boot-up message on start', async function () {
+            const node = createDevice({ id: 0xC });
+            const log = connect(master, node);
+
+            node.start();
+            expect(log).to.have.lengthOf(1);
+            expect(log[0].id).to.equal(0x70C);
+            expect(log[0].data).to.deep.equal(Buffer.from([0]));
+
+            // A reset gives a new boot-up message.
+            log.length = 0;
+            node.nmt.resetCommunication();
+            await waitFor(node.nmt, 'changeState',
+                (state) => state === NmtState.PRE_OPERATIONAL);
+
+            expect(log).to.have.lengthOf(1);
+            expect(log[0].id).to.equal(0x70C);
+            expect(log[0].data).to.deep.equal(Buffer.from([0]));
         });
 
         it('should command one node', async function () {
@@ -103,6 +125,47 @@ describe('Nmt', function () {
             expect(await collect(master.nmt, 'heartbeat', 30)).to.be.empty;
         });
 
+        it('should use only the ids 0x701 to 0x77F', async function () {
+            // 0x7E4 is an LSS identifier, and 0x7E4 & 0x7F is 100.
+            master.od.addHeartbeatConsumer(100, 100);
+
+            const heartbeats = collect(master.nmt, 'heartbeat', 20);
+            master.receive({ id: 0x7E4, data: Buffer.alloc(8, 5) });
+            expect(await heartbeats).to.be.empty;
+        });
+
+        it('should ignore the reserved bit of the state', async function () {
+            master.od.addHeartbeatConsumer(0x20, 100);
+
+            const heartbeat = waitFor(master.nmt, 'heartbeat');
+            master.receive({ id: 0x720, data: Buffer.from([0x85]) });
+            expect((await heartbeat).state).to.equal(NmtState.OPERATIONAL);
+        });
+
+        it('should not use an entry with a heartbeat time of 0', function () {
+            master.od.addHeartbeatConsumer(nodeA.id, 0);
+            master.od.addHeartbeatConsumer(nodeB.id, 100);
+
+            expect(Object.keys(master.nmt.consumers))
+                .to.deep.equal([String(nodeB.id)]);
+        });
+
+        it('should report a boot-up message', async function () {
+            master.od.addHeartbeatConsumer(nodeA.id, 20);
+            nodeA.od.setHeartbeatProducerTime(5);
+            await waitFor(master.nmt, 'heartbeat');
+
+            const heartbeat = waitFor(master.nmt, 'heartbeat');
+            nodeA.nmt.resetCommunication();
+            expect((await heartbeat).state).to.equal(NmtState.INITIALIZING);
+        });
+
+        it('should make object 0x1017 an UNSIGNED16', function () {
+            nodeA.od.setHeartbeatProducerTime(5);
+            expect(nodeA.od.getEntry(0x1017).dataType)
+                .to.equal(DataType.UNSIGNED16);
+        });
+
         it('should time out when the heartbeat stops', async function () {
             master.od.addHeartbeatConsumer(nodeA.id, 50);
             nodeA.od.setHeartbeatProducerTime(5);
@@ -138,6 +201,59 @@ describe('Nmt', function () {
             const heartbeat = waitFor(master.nmt, 'heartbeat');
             nodeA.od.setHeartbeatProducerTime(5);
             expect((await heartbeat).deviceId).to.equal(nodeA.id);
+        });
+    });
+
+    describe('Heartbeat time-out', function () {
+        beforeEach(async function () {
+            master.od.addHeartbeatConsumer(nodeA.id, 20);
+            nodeA.od.setHeartbeatProducerTime(5);
+            await waitFor(master.nmt, 'heartbeat');
+        });
+
+        it('should leave OPERATIONAL by default', async function () {
+            master.nmt.startNode();
+            expect(master.state).to.equal(NmtState.OPERATIONAL);
+
+            nodeA.od.setHeartbeatProducerTime(0);
+            await waitFor(master.nmt, 'timeout');
+            expect(master.state).to.equal(NmtState.PRE_OPERATIONAL);
+        });
+
+        it('should obey the error behavior object (0x1029)', async function () {
+            master.od.addEntry(0x1029, {
+                parameterName: 'Error behavior',
+                objectType: ObjectType.ARRAY,
+            });
+            const behavior = master.od.addSubEntry(0x1029, 1, {
+                parameterName: 'Communication error',
+                dataType: DataType.UNSIGNED8,
+                accessType: AccessType.READ_WRITE,
+            });
+
+            // 1: no change of the NMT state
+            behavior.value = 1;
+            master.nmt.startNode();
+            nodeA.od.setHeartbeatProducerTime(0);
+            await waitFor(master.nmt, 'timeout');
+            expect(master.state).to.equal(NmtState.OPERATIONAL);
+
+            // 2: change to NMT state stopped
+            behavior.value = 2;
+            nodeA.od.setHeartbeatProducerTime(5);
+            await waitFor(master.nmt, 'heartbeat');
+            nodeA.od.setHeartbeatProducerTime(0);
+            await waitFor(master.nmt, 'timeout');
+            expect(master.state).to.equal(NmtState.STOPPED);
+        });
+
+        it('should send an emergency object', async function () {
+            master.od.setEmcyCobId(0x81);
+            nodeB.od.addEmcyConsumer(0x81);
+
+            const emergency = waitFor(nodeB.emcy, 'emergency');
+            nodeA.od.setHeartbeatProducerTime(0);
+            expect((await emergency).em.code).to.equal(EmcyCode.HEARTBEAT);
         });
     });
 

@@ -7,7 +7,7 @@
 const EventEmitter = require('events');
 const { EdsError } = require('canopen-eds');
 
-const { Emcy } = require('./protocol/emcy');
+const { Emcy, EmcyCode } = require('./protocol/emcy');
 const { Lss } = require('./protocol/lss');
 const { Nmt, NmtState } = require('./protocol/nmt');
 const { Pdo } = require('./protocol/pdo');
@@ -34,6 +34,7 @@ class Device extends EventEmitter {
         super();
         this._stateListener = null;
         this._resetListener = null;
+        this._timeoutListener = null;
 
         if (args.eds !== undefined)
             throw new TypeError('args.eds was renamed to args.od in version 7');
@@ -223,6 +224,11 @@ class Device extends EventEmitter {
             this.nmt.addListener('changeState', this._stateListener);
         }
 
+        if (!this._timeoutListener) {
+            this._timeoutListener = () => this._heartbeatTimeout();
+            this.nmt.addListener('timeout', this._timeoutListener);
+        }
+
         this.nmt.start();
     }
 
@@ -238,6 +244,9 @@ class Device extends EventEmitter {
 
             this.nmt.removeListener('changeState', this._stateListener);
             this._stateListener = null;
+
+            this.nmt.removeListener('timeout', this._timeoutListener);
+            this._timeoutListener = null;
         }
         catch (e) { /* ignore */ }
 
@@ -608,6 +617,47 @@ class Device extends EventEmitter {
             // Re-start Nmt and transition to PRE_OPERATIONAL
             this.start();
         });
+    }
+
+    /**
+     * Called on Nmt#timeout
+     *
+     * A heartbeat time-out is a communication error. The device sends an
+     * emergency object, if it can, and changes its NMT state as object
+     * 0x1029 (Error behavior) tells it to. If the object does not exist, then
+     * a device in NMT state operational enters NMT state pre-operational.
+     *
+     * @listens Nmt#timeout
+     * @see CiA301 "Object 1029h: Error behavior object" (§7.5.2.32)
+     * @private
+     */
+    _heartbeatTimeout() {
+        try {
+            if (this.emcy.started)
+                this.emcy.write({ code: EmcyCode.HEARTBEAT });
+        }
+        catch (e) {
+            // The device does not produce emergency objects.
+            if (!(e instanceof EdsError))
+                throw e;
+        }
+
+        let behavior = 0;
+        const obj1029 = this.od.getEntry(0x1029);
+        if (obj1029 && obj1029.subNumber && obj1029.at(1))
+            behavior = obj1029.at(1).value;
+
+        switch (behavior) {
+            case 0:
+                if (this.state === NmtState.OPERATIONAL)
+                    this.nmt.setState(NmtState.PRE_OPERATIONAL);
+                break;
+            case 2:
+                if (this.state === NmtState.OPERATIONAL
+                    || this.state === NmtState.PRE_OPERATIONAL)
+                    this.nmt.setState(NmtState.STOPPED);
+                break;
+        }
     }
 
     /**

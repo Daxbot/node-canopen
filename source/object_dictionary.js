@@ -2153,7 +2153,7 @@ class ObjectDictionary extends EventEmitter {
         let obj1017 = this.getEntry(0x1017);
         if (!obj1017) {
             obj1017 = this.addEntry(0x1017, {
-                dataType: DataType.UNSIGNED32,
+                dataType: DataType.UNSIGNED16,
                 parameterName: 'Producer heartbeat time',
                 accessType: options.accessType || AccessType.READ_WRITE,
             });
