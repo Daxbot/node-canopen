@@ -2600,6 +2600,92 @@ class ObjectDictionary extends EventEmitter {
     }
 
     /**
+     * Get object 0x100C - Guard time.
+     *
+     * @returns {number | undefined} guard time in ms, or undefined if the
+     * object does not exist.
+     * @since 7.0.0
+     */
+    getGuardTime() {
+        const obj100C = this.getEntry(0x100C);
+        if (obj100C)
+            return obj100C.value;
+
+        return undefined;
+    }
+
+    /**
+     * Set object 0x100C - Guard time.
+     *
+     * The guard time multiplied by the life time factor (0x100D) gives the
+     * life time for life guarding. A value of zero disables life guarding.
+     *
+     * @param {number} guardTime - guard time in ms.
+     * @param {object} [options] - DataObject creation options.
+     * @param {AccessType} [options.accessType] - DataObject access type.
+     * @param {boolean} [options.saveDefault] - save value as default.
+     * @see CiA301 "Object 100Ch: Guard time" (§7.5.2.11)
+     * @since 7.0.0
+     */
+    setGuardTime(guardTime, options = {}) {
+        let obj100C = this.getEntry(0x100C);
+        if (!obj100C) {
+            obj100C = this.addEntry(0x100C, {
+                dataType: DataType.UNSIGNED16,
+                parameterName: 'Guard time',
+                accessType: options.accessType || AccessType.READ_WRITE,
+            });
+        }
+
+        obj100C.value = guardTime;
+        if (options.saveDefault)
+            obj100C.defaultValue = guardTime;
+    }
+
+    /**
+     * Get object 0x100D - Life time factor.
+     *
+     * @returns {number | undefined} life time factor, or undefined if the
+     * object does not exist.
+     * @since 7.0.0
+     */
+    getLifeTimeFactor() {
+        const obj100D = this.getEntry(0x100D);
+        if (obj100D)
+            return obj100D.value;
+
+        return undefined;
+    }
+
+    /**
+     * Set object 0x100D - Life time factor.
+     *
+     * The guard time (0x100C) multiplied by the life time factor gives the
+     * life time for life guarding. A value of zero disables life guarding.
+     *
+     * @param {number} lifeTimeFactor - life time factor.
+     * @param {object} [options] - DataObject creation options.
+     * @param {AccessType} [options.accessType] - DataObject access type.
+     * @param {boolean} [options.saveDefault] - save value as default.
+     * @see CiA301 "Object 100Dh: Life time factor" (§7.5.2.12)
+     * @since 7.0.0
+     */
+    setLifeTimeFactor(lifeTimeFactor, options = {}) {
+        let obj100D = this.getEntry(0x100D);
+        if (!obj100D) {
+            obj100D = this.addEntry(0x100D, {
+                dataType: DataType.UNSIGNED8,
+                parameterName: 'Life time factor',
+                accessType: options.accessType || AccessType.READ_WRITE,
+            });
+        }
+
+        obj100D.value = lifeTimeFactor;
+        if (options.saveDefault)
+            obj100D.defaultValue = lifeTimeFactor;
+    }
+
+    /**
      * Get object 0x1012 - COB-ID TIME.
      *
      * @returns {number | undefined} Time COB-ID, or undefined if the object does not exist.

@@ -116,6 +116,8 @@ by its LSS address, which is the content of the identity object (0x1018).
 An LSS slave that has no node-ID starts only LSS when you call
 [Device.start()][1]. Call [Lss.fastscan()][13] on the LSS master to find an
 LSS slave that has no node-ID, then call [Lss.configureNodeId()][14].
+When the LSS master switches the LSS slave back to the waiting state, the
+device starts NMT with the new node-ID and sends the boot-up message.
 
  OD Entry | Description             | Supported
  -------- | ----------------------- | ------------------------
@@ -146,10 +148,19 @@ The node control services, for example `Nmt.startNode(nodeId)`, command the
 node with that node-ID. The node-ID 0 commands all nodes. To change only the
 state of the device itself, call `Nmt.sendInternalCommand()`.
 
+The device also supports node guarding, which some old devices use instead of
+the heartbeat. The device answers each node guarding request (a remote frame
+on 0x700 + node-ID) while 'Producer heartbeat time' is 0. If 'Guard time' and 'Life time factor' are not 0, the
+Nmt module emits [event:lifeGuardingEvent][15] when the requests stop. To
+guard a remote node, call [Nmt.startNodeGuarding()][16]. The Nmt module then
+emits [event:nodeGuardingEvent][17]. Node guarding needs remote frames, so
+the send function and the receive() calls must keep the `rtr` property of a
+CAN frame.
+
  OD Entry | Description             | Supported
  -------- | ----------------------- | ------------------------
-  0x100C  | Guard time              | :x:
-  0x100D  | Life time factor        | :x:
+  0x100C  | Guard time              | :heavy_check_mark:
+  0x100D  | Life time factor        | :heavy_check_mark:
   0x1016  | Consumer heartbeat time | :heavy_check_mark:
   0x1017  | Producer heartbeat time | :heavy_check_mark:
 
@@ -158,6 +169,9 @@ Supported Features:
  - Heartbeat
    - Generation :heavy_check_mark:
    - Monitoring :heavy_check_mark:
+ - Node guarding
+   - Slave, with life guarding :heavy_check_mark:
+   - Master :heavy_check_mark:
  - Command processing
     - State changes :heavy_check_mark:
     - Reset node :heavy_check_mark:
@@ -165,6 +179,9 @@ Supported Features:
 
 [4]: https://daxbot.github.io/node-canopen/Nmt.html#event:changeState
 [5]: https://daxbot.github.io/node-canopen/Nmt.html#event:heartbeatEvent
+[15]: https://daxbot.github.io/node-canopen/Nmt.html#event:lifeGuardingEvent
+[16]: https://daxbot.github.io/node-canopen/Nmt.html#startNodeGuarding
+[17]: https://daxbot.github.io/node-canopen/Nmt.html#event:nodeGuardingEvent
 
 ### Process Data Object - PDO
 The CANopen process data object protocol is used for broadcasting data changes

@@ -6,7 +6,7 @@
 
 const EventEmitter = require('events');
 const { Emcy, EmcyCode, EmcyType } = require('./protocol/emcy');
-const { Lss } = require('./protocol/lss');
+const { Lss, LssMode } = require('./protocol/lss');
 const { Nmt, NmtState } = require('./protocol/nmt');
 const { Pdo } = require('./protocol/pdo');
 const { SdoClient } = require('./protocol/sdo_client');
@@ -142,6 +142,26 @@ class Device extends EventEmitter {
                     this._pendingId = { nodeId };
                 else
                     this.nodeId = nodeId;
+            });
+
+            this.lss.addListener('changeMode', (mode) => {
+                // A device in the LSS init state that has a node-ID now
+                // goes to the NMT state initialization when the LSS master
+                // switches it to the waiting state (CiA305).
+                if (mode !== LssMode.OPERATION || this.nmt.started)
+                    return;
+
+                setImmediate(() => {
+                    if (!this.nodeId || this.nmt.started || !this.lss.started)
+                        return;
+
+                    try {
+                        this.start();
+                    }
+                    catch (e) {
+                        this._emitError(e, this.constructor.name);
+                    }
+                });
             });
         }
     }
@@ -279,8 +299,9 @@ class Device extends EventEmitter {
      * @param {object} message - CAN frame.
      * @param {number} message.id - CAN message identifier.
      * @param {Buffer} message.data - CAN message data.
-     * @param {boolean} [message.rtr] - true for a remote frame. Only the
-     * PDO module uses remote frames: a remote frame can request a TPDO.
+     * @param {boolean} [message.rtr] - true for a remote frame. The PDO
+     * module (a request for a TPDO) and the NMT module (node guarding) use
+     * remote frames.
      * @param {boolean} [message.ext] - true for an extended frame. The
      * device ignores extended frames.
      * @fires Device#error
@@ -290,20 +311,15 @@ class Device extends EventEmitter {
         if (message.ext)
             return;
 
-        if (message.rtr) {
-            try {
-                this.pdo.receive(message);
-            }
-            catch (e) {
-                this._emitError(e, this.pdo.constructor.name);
-            }
-
-            return;
-        }
-
-        // Reserve COB-ID 0x0 for NMT
-        const modules = (message.id === 0x0)
-            ? [this.nmt] : Object.values(this._protocol);
+        // Only the PDO module (a request for a TPDO) and the NMT module
+        // (node guarding) use remote frames. Reserve COB-ID 0x0 for NMT.
+        let modules;
+        if (message.rtr)
+            modules = [this.pdo, this.nmt];
+        else if (message.id === 0x0)
+            modules = [this.nmt];
+        else
+            modules = Object.values(this._protocol);
 
         // An exception in one module does not stop the other modules.
         for (const obj of modules) {
@@ -361,6 +377,8 @@ class Device extends EventEmitter {
      * The device sends the boot-up message and enters NMT state
      * pre-operational. A device that has no node-ID starts only the layer
      * setting services, so that an LSS master can configure the node-ID.
+     * The device then starts NMT when the LSS master switches it back to
+     * the waiting state.
      *
      * @throws {Error} with the code ERR_NO_NODE_ID if the device has no
      * node-ID and LSS is not enabled.

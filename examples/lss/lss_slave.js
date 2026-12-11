@@ -33,12 +33,16 @@ async function main(device) {
 
             console.log('Changed mode to OPERATION');
 
-            // If the LSS master set the node-ID, start the device again.
-            // The device then sends the boot-up message and starts the
-            // other modules.
-            if (device.nodeId) {
-                device.start();
-                console.log('Started with node-ID', device.nodeId);
+            // A device that was in the LSS init state and now has a
+            // node-ID starts NMT by itself. It sends the boot-up message
+            // and starts the other modules. A device that already runs
+            // uses a new node-ID after the NMT reset communication.
+            if (device.nodeId && !device.nmt.started) {
+                device.nmt.once('changeState', () => {
+                    console.log('Started with node-ID', device.nodeId);
+                    resolve();
+                });
+                return;
             }
 
             resolve();

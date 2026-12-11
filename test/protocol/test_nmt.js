@@ -338,6 +338,256 @@ describe('Nmt', function () {
         });
     });
 
+    describe('Node guarding slave', function () {
+        /**
+         * Send a node guarding request (RTR) from the master.
+         *
+         * @param {number} nodeId - node-ID of the slave.
+         */
+        function guard(nodeId) {
+            master.nmt.send(0x700 + nodeId, Buffer.alloc(1), { rtr: true });
+        }
+
+        /**
+         * Get the node guarding responses in a bus log.
+         *
+         * @param {Array<object>} log - messages that nodeA sent.
+         * @returns {Array<number>} the first byte of each response.
+         */
+        function responses(log) {
+            return log.filter((m) => m.id === 0x70A).map((m) => m.data[0]);
+        }
+
+        it('should answer with the state and a toggle bit', async function () {
+            const log = record(nodeA, 'message');
+
+            guard(nodeA.nodeId);
+            await settle();
+            guard(nodeA.nodeId);
+            await settle();
+
+            nodeA.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+            guard(nodeA.nodeId);
+            await settle();
+
+            expect(responses(log)).to.deep.equal([0x7F, 0xFF, 0x05]);
+            expect(log.every((m) => m.data.length === 1)).to.equal(true);
+        });
+
+        it('should answer only the request for its node-ID', async function () {
+            const log = record(nodeA, 'message');
+
+            guard(nodeB.nodeId);
+            await settle();
+
+            // A data frame is not a request.
+            master.nmt.send(0x70A, Buffer.from([0]));
+            await settle();
+
+            expect(responses(log)).to.deep.equal([]);
+        });
+
+        it('should not answer while it produces the heartbeat', async function () {
+            nodeA.od.setHeartbeatProducerTime(1000);
+            const log = record(nodeA, 'message');
+
+            guard(nodeA.nodeId);
+            await settle();
+            expect(responses(log)).to.deep.equal([]);
+
+            // Node guarding starts again with the toggle bit 0.
+            nodeA.od.setHeartbeatProducerTime(0);
+            guard(nodeA.nodeId);
+            await settle();
+            expect(responses(log)).to.deep.equal([0x7F]);
+        });
+
+        it('should reset the toggle bit with reset communication', async function () {
+            const log = record(nodeA, 'message');
+
+            guard(nodeA.nodeId);
+            await settle();
+
+            nodeA.nmt.sendInternalCommand(NmtCommand.RESET_COMMUNICATION);
+            await waitFor(nodeA.nmt, 'changeState',
+                (state) => state === NmtState.PRE_OPERATIONAL);
+
+            guard(nodeA.nodeId);
+            await settle();
+
+            // The boot-up message is 0x00.
+            expect(responses(log)).to.deep.equal([0x7F, 0x00, 0x7F]);
+        });
+
+        it('should report a life guarding error', async function () {
+            nodeA.od.setGuardTime(10);
+            nodeA.od.setLifeTimeFactor(2);
+            nodeA.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+
+            // Life guarding starts with the first request.
+            expect(await collect(nodeA.nmt, 'lifeGuardingEvent', 40))
+                .to.deep.equal([]);
+
+            const faults = record(nodeA, 'fault');
+            guard(nodeA.nodeId);
+
+            const start = Date.now();
+            expect(await waitFor(nodeA.nmt, 'lifeGuardingEvent'))
+                .to.deep.equal({ state: 'occurred' });
+            expect(Date.now() - start).to.be.at.least(15);
+
+            expect(faults).to.deep.equal(
+                [{ code: EmcyCode.HEARTBEAT, info: undefined }]);
+            expect(nodeA.state).to.equal(NmtState.PRE_OPERATIONAL);
+
+            // The next request resolves the error.
+            const cleared = record(nodeA.nmt, 'faultCleared');
+            guard(nodeA.nodeId);
+            expect(await waitFor(nodeA.nmt, 'lifeGuardingEvent'))
+                .to.deep.equal({ state: 'resolved' });
+            expect(cleared).to.have.lengthOf(1);
+        });
+
+        it('should not guard the master if the life time is 0', async function () {
+            nodeA.od.setGuardTime(10);
+            nodeA.od.setLifeTimeFactor(0);
+
+            guard(nodeA.nodeId);
+            expect(await collect(nodeA.nmt, 'lifeGuardingEvent', 40))
+                .to.deep.equal([]);
+        });
+    });
+
+    describe('Node guarding master', function () {
+        /**
+         * Wait for a node guarding event.
+         *
+         * @param {object} nmt - Nmt module.
+         * @param {string} reason - 'timeout' or 'stateChange'.
+         * @param {string} [state] - 'occurred' or 'resolved'.
+         * @returns {Promise<object>} the event.
+         */
+        function guardEvent(nmt, reason, state = 'occurred') {
+            return waitFor(nmt, 'nodeGuardingEvent',
+                (e) => e.reason === reason && e.state === state);
+        }
+
+        it('should report the state of a guarded node', async function () {
+            const changed = guardEvent(master.nmt, 'stateChange');
+            master.nmt.startNodeGuarding(nodeA.nodeId, 10, 3);
+
+            expect(await changed).to.deep.equal({
+                nodeId: nodeA.nodeId,
+                state: 'occurred',
+                reason: 'stateChange',
+                nmtState: NmtState.PRE_OPERATIONAL,
+            });
+
+            const operational = guardEvent(master.nmt, 'stateChange');
+            master.nmt.startNode(nodeA.nodeId);
+            expect((await operational).nmtState)
+                .to.equal(NmtState.OPERATIONAL);
+
+            expect(await master.nmt.getNodeState(nodeA.nodeId))
+                .to.equal(NmtState.OPERATIONAL);
+        });
+
+        it('should send a remote frame each guard time', async function () {
+            const log = record(master, 'message');
+            master.nmt.startNodeGuarding(nodeA.nodeId, 10);
+
+            await collect(master.nmt, 'nodeGuardingEvent', 55);
+            const requests = log.filter((m) => m.rtr);
+
+            expect(requests.length).to.be.within(4, 7);
+            for (const m of requests) {
+                expect(m.id).to.equal(0x70A);
+                expect(m.data).to.have.lengthOf(1);
+            }
+        });
+
+        it('should time out when the node does not answer', async function () {
+            const faults = record(master.nmt, 'fault');
+            master.nmt.startNodeGuarding(nodeA.nodeId, 10, 2);
+            await guardEvent(master.nmt, 'stateChange');
+
+            nodeA.stop();
+            const timeout = await guardEvent(master.nmt, 'timeout');
+            expect(timeout.nmtState).to.equal(null);
+            expect(faults).to.deep.equal([{
+                code: EmcyCode.HEARTBEAT,
+                info: Buffer.from([nodeA.nodeId]),
+            }]);
+
+            const cleared = record(master.nmt, 'faultCleared');
+            nodeA.start();
+            const resolved = await guardEvent(
+                master.nmt, 'timeout', 'resolved');
+            expect(resolved.nmtState).to.equal(NmtState.PRE_OPERATIONAL);
+            expect(cleared).to.have.lengthOf(1);
+        });
+
+        it('should time out if the node never answers', async function () {
+            master.nmt.startNodeGuarding(0x40, 10);
+            const timeout = await guardEvent(master.nmt, 'timeout');
+            expect(timeout.nodeId).to.equal(0x40);
+        });
+
+        it('should ignore a response with the same toggle bit', async function () {
+            const device = createDevice({ nodeId: 0x1 });
+            device.start();
+            device.nmt.startNodeGuarding(0x40, 1000);
+
+            const events = record(device.nmt, 'nodeGuardingEvent');
+            const respond = (value) => device.receive(
+                { id: 0x740, data: Buffer.from([value]) });
+
+            respond(0x7F);
+            respond(0x05);  // Same toggle bit: ignored
+            respond(0x85);
+            respond(0x04);
+
+            expect(events.map((e) => e.nmtState)).to.deep.equal(
+                [NmtState.PRE_OPERATIONAL, NmtState.OPERATIONAL,
+                    NmtState.STOPPED]);
+        });
+
+        it('should stop guarding', async function () {
+            master.nmt.startNodeGuarding(0x40, 10);
+            await guardEvent(master.nmt, 'timeout');
+
+            const cleared = record(master.nmt, 'faultCleared');
+            const log = record(master, 'message');
+            master.nmt.stopNodeGuarding(0x40);
+
+            expect(cleared).to.have.lengthOf(1);
+            await collect(master.nmt, 'nodeGuardingEvent', 30);
+            expect(log.filter((m) => m.rtr)).to.deep.equal([]);
+            await expect(master.nmt.getNodeState(0x40))
+                .to.be.rejected.and.eventually.include(
+                    { code: 'ERR_NMT_NO_CONSUMER' });
+        });
+
+        it('should guard again after a restart', async function () {
+            master.nmt.startNodeGuarding(nodeA.nodeId, 10);
+            await guardEvent(master.nmt, 'stateChange');
+
+            master.nmt.sendInternalCommand(NmtCommand.RESET_COMMUNICATION);
+            const changed = await guardEvent(master.nmt, 'stateChange');
+            expect(changed.nmtState).to.equal(NmtState.PRE_OPERATIONAL);
+        });
+
+        it('should check the arguments', function () {
+            const args = [[0, 10], [128, 10], [1, 0], [1, 0x10000],
+                [1, 10, 0], [1, 10, 256], [1, 10.5]];
+
+            for (const [nodeId, guardTime, factor] of args) {
+                expect(() => master.nmt.startNodeGuarding(
+                    nodeId, guardTime, factor)).to.throw(TypeError);
+            }
+        });
+    });
+
     describe('getNodeState', function () {
         it('should return the state of this device', async function () {
             expect(await master.nmt.getNodeState())

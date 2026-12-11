@@ -14,10 +14,12 @@ const { ObjectDictionary } = require('../object_dictionary');
  *
  * @typedef {object} CanFrame
  * @property {number} id - CAN message identifier.
- * @property {Buffer} data - CAN message data. In a remote frame, only the
- * length of the data is used.
- * @property {boolean} [rtr] - true for a remote frame (RTR). Only the PDO
- * module sends and receives remote frames.
+ * @property {Buffer} data - CAN message data. In a remote frame, the
+ * length of the data gives the data length code (DLC), and the bytes have
+ * no meaning.
+ * @property {boolean} [rtr] - true for a remote frame (RTR). The PDO module
+ * (a request for a TPDO) and the NMT module (node guarding) use remote
+ * frames.
  */
 
 /**
@@ -110,11 +112,18 @@ class Protocol extends EventEmitter {
      *
      * @param {number} id - CAN message identifier.
      * @param {Buffer} [data] - CAN message data. The default is no data.
+     * @param {object} [options] - optional arguments.
+     * @param {boolean} [options.rtr] - send a remote frame. The length of
+     * data gives the data length code.
      * @fires Protocol#message
      */
-    send(id, data) {
+    send(id, data, options = {}) {
         if(data === undefined)
             data = Buffer.alloc(0);
+
+        const message = { id, data };
+        if (options.rtr)
+            message.rtr = true;
 
         /**
          * A CAN message is ready to send.
@@ -123,7 +132,7 @@ class Protocol extends EventEmitter {
          * @type {CanFrame}
          * @since 6.0.0
          */
-        this.emit('message', { id, data });
+        this.emit('message', message);
     }
 
     /**

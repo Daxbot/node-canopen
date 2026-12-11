@@ -227,6 +227,43 @@ describe('Lss', function () {
             expect(nodeA.nodeId).to.equal(0x31);
         });
 
+        it('should start NMT when it leaves the LSS init state', async function () {
+            const log = record(nodeA, 'message');
+
+            await selectNodeA();
+            await master.lss.configureNodeId(0x30);
+            expect(nodeA.nmt.started).to.equal(false);
+
+            // The switch to the waiting state starts NMT (CiA305).
+            const started = waitFor(nodeA.nmt, 'changeState',
+                (state) => state === NmtState.PRE_OPERATIONAL);
+            master.lss.switchModeGlobal(LssMode.OPERATION);
+            await started;
+
+            expect(nodeA.nodeId).to.equal(0x30);
+            expect(nodeA.lss.started).to.equal(true);
+            expect(log.some((m) => m.id === 0x730 && m.data[0] === 0))
+                .to.equal(true);
+
+            // A device that has no node-ID stays in the LSS init state.
+            expect(nodeB.nmt.started).to.equal(false);
+        });
+
+        it('should stay in the LSS init state without a node-ID', async function () {
+            await selectNodeA();
+            await master.lss.configureNodeId(0x30);
+            await master.lss.configureNodeId(255);
+
+            master.lss.switchModeGlobal(LssMode.OPERATION);
+            await settle();
+            await new Promise((resolve) => {
+                setImmediate(resolve);
+            });
+
+            expect(nodeA.nmt.started).to.equal(false);
+            expect(nodeA.state).to.equal(NmtState.INITIALIZING);
+        });
+
         it('should stay available after a reset', async function () {
             // A reset restores the default values.
             nodeA.od.setIdentity(identityA, { saveDefault: true });
