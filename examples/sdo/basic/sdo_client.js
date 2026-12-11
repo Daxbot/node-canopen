@@ -14,9 +14,10 @@ const { Device, DataType } = require('../../../index.js');
  * @param {number} nodeId - node-ID of the SDO server.
  */
 async function main(device, nodeId) {
-    // Add the SDO client parameters.
-    const cobIdTx = 0x600 | device.nodeId; // client to server
-    const cobIdRx = 0x580 | device.nodeId; // server to client
+    // Add the SDO client parameters. These are the COB-IDs of the default
+    // SDO of the server, which contain the node-ID of the server.
+    const cobIdTx = 0x600 | nodeId; // client to server
+    const cobIdRx = 0x580 | nodeId; // server to client
     device.od.addSdoClientParameter(nodeId, cobIdTx, cobIdRx);
     device.start();
 

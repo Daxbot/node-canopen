@@ -15,14 +15,14 @@ async function main(name, size) {
     console.log('Generating', size, 'bytes of random data');
     const data = Buffer.alloc(size);
     for (let i = 0; i < data.length; ++i)
-        data[i] = Math.floor(Math.random() * 0xff);
+        data[i] = Math.floor(Math.random() * 256);
 
     return fs.writeFile(name, data);
 }
 
 if (require.main === module) {
     const name = process.argv[2] || 'output.txt';
-    const size = process.argv[3] || (40*1024);
+    const size = Number(process.argv[3]) || (40*1024);
 
     main(name, size);
 }

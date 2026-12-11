@@ -2,7 +2,7 @@
 
 const { Device, LssMode } = require('../../index.js');
 
-/* eslint no-console: "off", "no-constant-condition": "off" */
+/* eslint no-console: "off" */
 
 /**
  * LSS fastscan example.

@@ -2,7 +2,7 @@
 
 const { Device, LssMode } = require('../../index.js');
 
-/* eslint no-console: "off", "no-constant-condition": "off" */
+/* eslint no-console: "off" */
 
 /**
  * LSS slave example.
@@ -26,11 +26,22 @@ async function main(device) {
         });
 
         device.lss.addListener('changeMode', (mode) => {
-            console.log('Changed mode to',
-                (mode) ? 'CONFIGURATION' : 'OPERATION');
+            if (mode === LssMode.CONFIGURATION) {
+                console.log('Changed mode to CONFIGURATION');
+                return;
+            }
 
-            if (mode === LssMode.OPERATION)
-                resolve();
+            console.log('Changed mode to OPERATION');
+
+            // If the LSS master set the node-ID, start the device again.
+            // The device then sends the boot-up message and starts the
+            // other modules.
+            if (device.nodeId) {
+                device.start();
+                console.log('Started with node-ID', device.nodeId);
+            }
+
+            resolve();
         });
 
         device.lss.addListener('changeNodeId', (nodeId) => {

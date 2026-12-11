@@ -30,14 +30,16 @@ async function main(device) {
         // Send the PDO
         let count = 0;
         const timer = setInterval(() => {
-            device.setValue(0x2000, 0, ++count);
-
             if (count >= 3) {
-                // Cleanup
+                // Cleanup. The device sends the TPDO after the task that
+                // changed the value, so do not stop in that same task.
                 clearInterval(timer);
                 device.stop();
                 resolve();
+                return;
             }
+
+            device.setValue(0x2000, 0, ++count);
         }, 100);
     });
 }

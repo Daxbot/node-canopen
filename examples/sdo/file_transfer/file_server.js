@@ -16,9 +16,10 @@ const fs = require('fs/promises');
  */
 async function main(device, clientId) {
     return new Promise(() => {
-        // Add the SDO server parameters.
-        const cobIdTx = 0x580 | clientId; // client to server
-        const cobIdRx = 0x600 | clientId; // server to client
+        // Add the SDO server parameters. The COB-IDs of the default SDO
+        // contain the node-ID of the server.
+        const cobIdTx = 0x580 | device.nodeId; // server to client
+        const cobIdRx = 0x600 | device.nodeId; // client to server
         device.od.addSdoServerParameter(clientId, cobIdTx, cobIdRx);
         device.start();
 
@@ -42,30 +43,57 @@ async function main(device, clientId) {
             accessType: AccessType.READ_WRITE,
         });
 
-        obj2000.addListener('update', (data) => {
-            // If the file exists and is readable
-            fs.access(data.value, fs.constants.R_OK).then(() => {
-                // Then read the file
-                console.log('Reading', data.value);
-                return fs.readFile(data.value).catch(
-                    (e) => console.error('Error reading file', e));
-            })
-            .then((file) => {
-                // Then store the buffer and length
-                console.log('Read', file.length, 'bytes');
-                obj2001.value = file.length;
-                obj2002.raw = file;
+        // Do the file operations one at a time, in the order of the
+        // requests.
+        let queue = Promise.resolve();
 
-            })
-            .catch(() => { /* ignore */ });
+        // True while the server itself sets the file data.
+        let loading = false;
+
+        const setData = (file) => {
+            loading = true;
+            obj2002.raw = file;
+            obj2001.value = file.length;
+            loading = false;
+        };
+
+        obj2000.addListener('update', (data) => {
+            const path = data.value;
+            queue = queue.then(async () => {
+                if (!path) {
+                    // An empty path closes the file.
+                    setData(Buffer.alloc(0));
+                    return;
+                }
+
+                try {
+                    // If the file exists, then make it available.
+                    const file = await fs.readFile(path);
+                    console.log('Read', file.length, 'bytes from', path);
+                    setData(file);
+                }
+                catch {
+                    // The file does not exist. The client can write it.
+                    setData(Buffer.alloc(0));
+                }
+            });
         });
 
         obj2002.addListener('update', (data) => {
-            if(obj2000.value) {
-                console.log('Writing', data.raw.length, 'bytes to', obj2000.value);
-                fs.writeFile(obj2000.value, data.raw)
-                    .catch((e) => console.error('Error writing file', e));
-            }
+            const path = obj2000.value;
+            if (loading || !path)
+                return;
+
+            const file = data.raw;
+            queue = queue.then(async () => {
+                try {
+                    console.log('Writing', file.length, 'bytes to', path);
+                    await fs.writeFile(path, file);
+                }
+                catch (e) {
+                    console.error('Error writing file', e);
+                }
+            });
         });
     });
 }

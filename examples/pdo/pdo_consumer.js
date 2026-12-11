@@ -20,7 +20,7 @@ async function main(device) {
         });
 
         device.od.addReceivePdo({
-            cobId: 0x180,               // Send with ID 0x180
+            cobId: 0x180,               // Receive ID 0x180
             dataObjects: [obj2000],     // Map 0x2000
         });
 
