@@ -3,11 +3,12 @@ const os = require('os');
 const path = require('path');
 const { Eds, serializeEds } = require('canopen-eds');
 const {
-    Device, DataType, EdsError, EmcyType, NmtState, ObjectDictionary,
+    Device, DataType, EdsError, EmcyCode, EmcyType, NmtState,
+    ObjectDictionary,
     ObjectType,
 } = require('../index');
 const {
-    expect, connect, createBus, createDevice, stopAll, waitFor,
+    expect, connect, createBus, createDevice, stopAll, waitFor, sleep,
 } = require('./helpers');
 
 describe('Device', function () {
@@ -185,6 +186,107 @@ describe('Device', function () {
                 expect(device.od.listenerCount(name), name).to.equal(0);
 
             expect(obj1017.listenerCount('update')).to.equal(0);
+        });
+    });
+
+    describe('Faults', function () {
+        let device;
+        let consumer;
+        let emergencies;
+
+        beforeEach(function () {
+            [device, consumer] = createBus(0xA, 0xB);
+            device.od.setEmcyCobId(0x8A);
+            consumer.od.addEmcyConsumer(0x8A);
+
+            emergencies = [];
+            consumer.emcy.on('emergency', ({ em }) => emergencies.push(em));
+
+            device.start();
+            consumer.start();
+        });
+
+        it('should send a fault of the application once', async function () {
+            const info = Buffer.from([7]);
+            const faults = [];
+            device.on('fault', (fault) => faults.push(fault));
+
+            device.raiseFault(0xFF01, { info });
+            device.raiseFault(0xFF01, { info });
+            await sleep(10);
+
+            expect(faults).to.deep.equal([{ code: 0xFF01, info }]);
+            expect(emergencies).to.have.lengthOf(1);
+            expect(emergencies[0].code).to.equal(0xFF01);
+            expect(emergencies[0].register).to.equal(0x01);
+            expect(emergencies[0].info[0]).to.equal(7);
+        });
+
+        it('should set the error register flags it is given', async function () {
+            device.raiseFault(0xFF01, { register: { manufacturer: true } });
+            device.raiseFault(0x3100);
+
+            // Generic, voltage and manufacturer
+            expect(device.od.getErrorRegister()).to.equal(0x85);
+
+            const cleared = [];
+            device.on('faultCleared', (fault) => cleared.push(fault));
+
+            device.clearFault(0xFF01);
+            expect(device.od.getErrorRegister()).to.equal(0x05);
+
+            device.clearFault(0x3100);
+            expect(device.od.getErrorRegister()).to.equal(0);
+            expect(cleared.map((fault) => fault.code))
+                .to.deep.equal([0xFF01, 0x3100]);
+
+            // A fault that is not active has no error reset.
+            device.clearFault(0x3100);
+            await sleep(10);
+
+            expect(emergencies.map((em) => em.code))
+                .to.deep.equal([0xFF01, 0x3100, 0x0000, 0x0000]);
+            expect(emergencies[2].register).to.equal(0x05);
+        });
+
+        it('should emit the faults of the modules', async function () {
+            device.od.addHeartbeatConsumer(consumer.id, 20);
+            consumer.od.setHeartbeatProducerTime(5);
+
+            // The boot-up message does not start the monitoring.
+            await waitFor(device.nmt, 'heartbeat',
+                ({ state }) => state === NmtState.PRE_OPERATIONAL);
+
+            const fault = waitFor(device, 'fault');
+            consumer.od.setHeartbeatProducerTime(0);
+            expect((await fault).code).to.equal(EmcyCode.HEARTBEAT);
+
+            const cleared = waitFor(device, 'faultCleared');
+            consumer.od.setHeartbeatProducerTime(5);
+            expect((await cleared).code).to.equal(EmcyCode.HEARTBEAT);
+        });
+
+        it('should keep a fault of the application over a reset', async function () {
+            device.raiseFault(0xFF01, { register: { manufacturer: true } });
+
+            device.nmt.resetNode();
+            await waitFor(device.nmt, 'changeState',
+                (state) => state === NmtState.PRE_OPERATIONAL);
+
+            expect(device.od.getErrorRegister()).to.equal(0x81);
+
+            device.clearFault(0xFF01);
+            expect(device.od.getErrorRegister()).to.equal(0);
+        });
+
+        it('should reject arguments that are not valid', function () {
+            expect(() => device.raiseFault(0)).to.throw(RangeError);
+            expect(() => device.raiseFault(0x10000)).to.throw(RangeError);
+            expect(() => device.raiseFault(0xFF01, { info: 'text' }))
+                .to.throw(TypeError);
+            expect(() => device.raiseFault(0xFF01, { info: Buffer.alloc(6) }))
+                .to.throw(TypeError);
+            expect(device.od.getErrorRegister()).to.equal(0);
         });
     });
 
