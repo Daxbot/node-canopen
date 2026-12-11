@@ -553,6 +553,12 @@ describe('ObjectDictionary', function () {
             }
         });
 
+        it('should make the heartbeat producer time an UNSIGNED16', function () {
+            const od = new ObjectDictionary();
+            od.setHeartbeatProducerTime(5);
+            expect(od.getEntry(0x1017).dataType).to.equal(DataType.UNSIGNED16);
+        });
+
         it('should set single flags of the error register (0x1001)', function () {
             const od = new ObjectDictionary();
 
@@ -927,6 +933,18 @@ describe('ObjectDictionary', function () {
                     [['add', 0x18B], ['remove', 0x18B]]);
             });
         }
+
+        it('should give the SYNC start value only to a transmit PDO', function () {
+            const od = new ObjectDictionary();
+            const args = { cobId: 0x18A, dataObjects: [od.getEntry(0x1001)] };
+            od.addReceivePdo(args);
+            od.addTransmitPdo(args);
+
+            // Sub-index 5 is the event timer.
+            expect(od.getSubEntry(0x1400, 5)).to.exist;
+            expect(od.getSubEntry(0x1400, 6)).to.equal(null);
+            expect(od.getSubEntry(0x1800, 6)).to.exist;
+        });
 
         it('should keep the timing of a transmit PDO', function () {
             const od = new ObjectDictionary();

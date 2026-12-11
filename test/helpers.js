@@ -11,6 +11,9 @@ const expect = chai.expect;
 
 const created = [];
 
+// The number of messages that are on a bus and not yet received.
+let pending = 0;
+
 /**
  * Connect devices together to simulate a CAN bus.
  *
@@ -25,7 +28,9 @@ function connect(...devices) {
     for (const sender of devices) {
         sender.addListener('message', (m) => {
             log.push(m);
+            pending += 1;
             setImmediate(() => {
+                pending -= 1;
                 for (const receiver of devices) {
                     if (receiver !== sender)
                         receiver.receive(m);
@@ -93,6 +98,41 @@ function waitFor(emitter, eventName, filter) {
 }
 
 /**
+ * Wait until every bus that connect() made is idle. Use this when a test
+ * must know that no more messages will come.
+ *
+ * A device that waits on a timer is not seen. This includes a heartbeat, an
+ * inhibit time and an SDO block transfer. Wait for an event in those cases.
+ *
+ * @returns {Promise} resolves when no message is on a bus.
+ */
+function settle() {
+    return new Promise((resolve) => {
+        const check = () => {
+            if (pending > 0)
+                setImmediate(check);
+            else
+                resolve();
+        };
+
+        setImmediate(check);
+    });
+}
+
+/**
+ * Record the events of an emitter in a list.
+ *
+ * @param {object} emitter - event source.
+ * @param {string} eventName - name of the event.
+ * @returns {Array} the first argument of each event so far.
+ */
+function record(emitter, eventName) {
+    const events = [];
+    emitter.addListener(eventName, (arg) => events.push(arg));
+    return events;
+}
+
+/**
  * Collect the events that occur during a period of time.
  *
  * @param {object} emitter - event source.
@@ -130,6 +170,8 @@ module.exports = exports = {
     createDevice,
     stopAll,
     waitFor,
+    settle,
+    record,
     collect,
     sleep,
 };

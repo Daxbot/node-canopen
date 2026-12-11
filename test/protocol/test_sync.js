@@ -1,6 +1,6 @@
 const { EdsError } = require('../../index');
 const {
-    expect, createBus, stopAll, waitFor, collect, sleep,
+    expect, createBus, stopAll, waitFor, settle, record, collect,
 } = require('../helpers');
 
 describe('Sync', function () {
@@ -68,10 +68,11 @@ describe('Sync', function () {
     it('should ignore SYNC on a different COB-ID', async function () {
         consumer.od.setSyncCobId(0x81);
 
-        const syncs = collect(consumer.sync, 'sync', 20);
+        const syncs = record(consumer.sync, 'sync');
         producer.sync.write();
+        await settle();
 
-        expect(await syncs).to.be.empty;
+        expect(syncs).to.be.empty;
     });
 
     it('should stop when the object dictionary disables it', async function () {
@@ -88,7 +89,7 @@ describe('Sync', function () {
             stop();
 
             // Let a SYNC that is on the bus arrive.
-            await sleep(5);
+            await settle();
             expect(await collect(consumer.sync, 'sync', 30)).to.be.empty;
         }
     });

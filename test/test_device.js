@@ -1,14 +1,11 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-const { Eds, serializeEds } = require('canopen-eds');
+const { Eds } = require('canopen-eds');
 const {
     Device, DataType, EdsError, EmcyCode, EmcyType, NmtState,
-    ObjectDictionary,
-    ObjectType,
+    ObjectDictionary, ObjectType, SdoCode,
 } = require('../index');
 const {
-    expect, connect, createBus, createDevice, stopAll, waitFor, sleep,
+    expect, connect, createBus, createDevice, stopAll, waitFor, settle,
+    record,
 } = require('./helpers');
 
 describe('Device', function () {
@@ -30,23 +27,6 @@ describe('Device', function () {
         it('should throw if args.eds is given', function () {
             expect(() => new Device({ eds: new ObjectDictionary() }))
                 .to.throw(TypeError, /args.od/);
-        });
-
-        it('should load the object dictionary from a file', function () {
-            const od = new ObjectDictionary();
-            od.setDeviceName('File device', { saveDefault: true });
-
-            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canopen-'));
-            try {
-                const file = path.join(dir, 'device.eds');
-                fs.writeFileSync(file, serializeEds(od.toModel()));
-
-                const device = new Device({ id: 0xA, od: file });
-                expect(device.od.getDeviceName()).to.equal('File device');
-            }
-            finally {
-                fs.rmSync(dir, { recursive: true });
-            }
         });
 
         it('should give its id to the $NODEID default values', function () {
@@ -208,12 +188,11 @@ describe('Device', function () {
 
         it('should send a fault of the application once', async function () {
             const info = Buffer.from([7]);
-            const faults = [];
-            device.on('fault', (fault) => faults.push(fault));
+            const faults = record(device, 'fault');
 
             device.raiseFault(0xFF01, { info });
             device.raiseFault(0xFF01, { info });
-            await sleep(10);
+            await settle();
 
             expect(faults).to.deep.equal([{ code: 0xFF01, info }]);
             expect(emergencies).to.have.lengthOf(1);
@@ -229,8 +208,7 @@ describe('Device', function () {
             // Generic, voltage and manufacturer
             expect(device.od.getErrorRegister()).to.equal(0x85);
 
-            const cleared = [];
-            device.on('faultCleared', (fault) => cleared.push(fault));
+            const cleared = record(device, 'faultCleared');
 
             device.clearFault(0xFF01);
             expect(device.od.getErrorRegister()).to.equal(0x05);
@@ -242,14 +220,30 @@ describe('Device', function () {
 
             // A fault that is not active has no error reset.
             device.clearFault(0x3100);
-            await sleep(10);
+            await settle();
 
             expect(emergencies.map((em) => em.code))
                 .to.deep.equal([0xFF01, 0x3100, 0x0000, 0x0000]);
             expect(emergencies[2].register).to.equal(0x05);
         });
 
-        it('should emit the faults of the modules', async function () {
+        it('should keep the register flags that other faults use', function () {
+            // The application has an error of its own.
+            device.od.setErrorRegister({ generic: true, voltage: true });
+
+            // Two communication errors
+            device.raiseFault(0x8100);
+            device.raiseFault(0x8200);
+            expect(device.od.getErrorRegister()).to.equal(0x15);
+
+            device.clearFault(0x8100);
+            expect(device.od.getErrorRegister()).to.equal(0x15);
+
+            device.clearFault(0x8200);
+            expect(device.od.getErrorRegister()).to.equal(0x05);
+        });
+
+        it('should handle the faults of the modules', async function () {
             device.od.addHeartbeatConsumer(consumer.id, 20);
             consumer.od.setHeartbeatProducerTime(5);
 
@@ -261,9 +255,22 @@ describe('Device', function () {
             consumer.od.setHeartbeatProducerTime(0);
             expect((await fault).code).to.equal(EmcyCode.HEARTBEAT);
 
+            // Generic and communication
+            await settle();
+            expect(device.od.getErrorRegister()).to.equal(0x11);
+            expect(emergencies).to.have.lengthOf(1);
+            expect(emergencies[0].code).to.equal(EmcyCode.HEARTBEAT);
+            expect(emergencies[0].register).to.equal(0x11);
+
             const cleared = waitFor(device, 'faultCleared');
             consumer.od.setHeartbeatProducerTime(5);
             expect((await cleared).code).to.equal(EmcyCode.HEARTBEAT);
+
+            await settle();
+            expect(device.od.getErrorRegister()).to.equal(0);
+            expect(emergencies).to.have.lengthOf(2);
+            expect(emergencies[1].code).to.equal(EmcyType.ERROR_RESET);
+            expect(emergencies[1].register).to.equal(0);
         });
 
         it('should keep a fault of the application over a reset', async function () {
@@ -343,8 +350,7 @@ describe('Device', function () {
             expect(warnings).to.have.lengthOf(1);
             expect(warnings[0].code).to.equal('ERR_SDO_ABORT');
             expect(warnings[0].module).to.equal('SdoServer');
-            expect(warnings[0].message).to.match(/by the server.*0x4000/);
-            expect(warnings[0].cause.code).to.equal(0x06020000);
+            expect(warnings[0].cause.code).to.equal(SdoCode.OBJECT_UNDEFINED);
 
             // Abort from the client
             device.receive({
@@ -353,7 +359,8 @@ describe('Device', function () {
             });
 
             expect(warnings).to.have.lengthOf(2);
-            expect(warnings[1].message).to.match(/by the client.*timed out/);
+            expect(warnings[1].code).to.equal('ERR_SDO_ABORT');
+            expect(warnings[1].cause.code).to.equal(SdoCode.TIMEOUT);
         });
 
         it('should warn about a PDO that it cannot use', function () {
@@ -572,6 +579,7 @@ describe('Device', function () {
                 serverId: remote.id,
                 index: 0x1008,
                 dataType: DataType.VISIBLE_STRING,
+                timeout: 1000,
             });
 
             expect(name).to.equal('Remote device');

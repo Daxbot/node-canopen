@@ -1,6 +1,6 @@
 const { EdsError, EmcyCode, EmcyMessage, EmcyType } = require('../../index');
 const {
-    expect, createBus, stopAll, waitFor, collect,
+    expect, createBus, stopAll, waitFor, settle, record,
 } = require('../helpers');
 
 describe('Emcy', function () {
@@ -62,10 +62,11 @@ describe('Emcy', function () {
     it('should ignore a producer that is not in 0x1028', async function () {
         producer.od.setEmcyCobId(0x8C);
 
-        const received = collect(consumer.emcy, 'emergency', 20);
+        const received = record(consumer.emcy, 'emergency');
         producer.emcy.write(EmcyType.GENERIC_ERROR);
+        await settle();
 
-        expect(await received).to.be.empty;
+        expect(received).to.be.empty;
     });
 
     it('should not write if production is not configured', function () {
