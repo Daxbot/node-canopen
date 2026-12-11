@@ -594,7 +594,12 @@ function parameterRaw(obj, value) {
         return undefined;
 
     const raw = typeToRaw(resolveDefault(value, obj._nodeId), obj.dataType);
-    return raw || Buffer.alloc(0);
+    if (raw)
+        return raw;
+
+    // A type that has no conversion, for example DOMAIN, has its data in
+    // a Buffer.
+    return Buffer.isBuffer(value) ? value : Buffer.alloc(0);
 }
 
 /**
@@ -1706,7 +1711,10 @@ class ObjectDictionary extends EventEmitter {
      * value to an entry.
      *
      * An entry that has a ParameterValue from a DCF file goes back to that
-     * value, because it is the configured value of the device.
+     * value, because it is the configured value of the device. A parameter
+     * that an SDO client stored with object 0x1010 goes back to the stored
+     * value. After an SDO client restores the default parameters with
+     * object 0x1011, a parameter goes back to its default value.
      *
      * @param {object} [options] - optional arguments.
      * @param {boolean} [options.communication] - reset only the
@@ -1745,6 +1753,86 @@ class ObjectDictionary extends EventEmitter {
             for (const sub of entry._subObjects.values())
                 restore(sub);
         }
+    }
+
+    /**
+     * Call a function for each parameter of a group of object 0x1010 or
+     * object 0x1011. A parameter is a VAR object or a sub-object that an
+     * SDO client can write. A group that is manufacturer-specific (sub-index
+     * 4 and higher) has no parameters here, because the application knows
+     * the group.
+     *
+     * @param {number} subIndex - sub-index of object 0x1010 or 0x1011:
+     * 1 for all parameters, 2 for the communication parameters (0x1000 to
+     * 0x1FFF), or 3 for the application parameters (0x6000 to 0x9FFF).
+     * @param {function(DataObject): void} callback - function to call.
+     * @see CiA301 "Object 1010h: Store parameters" (§7.5.2.13)
+     * @private
+     */
+    _eachParameter(subIndex, callback) {
+        const range = {
+            1: [0, 0xFFFF],
+            2: [0x1000, 0x1FFF],
+            3: [0x6000, 0x9FFF],
+        }[subIndex];
+
+        if (range === undefined)
+            return;
+
+        const visit = (obj) => {
+            if (obj.objectType === ObjectType.VAR
+                && obj.accessType !== AccessType.READ_ONLY
+                && obj.accessType !== AccessType.CONSTANT
+                && Buffer.isBuffer(obj.raw))
+                callback(obj);
+        };
+
+        for (const entry of this.values()) {
+            if (entry.index < range[0] || entry.index > range[1])
+                continue;
+
+            if (!entry.subNumber) {
+                visit(entry);
+                continue;
+            }
+
+            for (const sub of entry._subObjects.values())
+                visit(sub);
+        }
+    }
+
+    /**
+     * Make the current value of each parameter in a group its configured
+     * value. A reset then goes back to that value. The SDO server calls
+     * this function after the application stored the parameters.
+     *
+     * @param {number} subIndex - sub-index of object 0x1010.
+     * @see CiA301 "Object 1010h: Store parameters" (§7.5.2.13)
+     * @private
+     */
+    _storeParameters(subIndex) {
+        this._eachParameter(subIndex, (obj) => {
+            // As in a DCF file, a parameter that has its default value
+            // gets no configured value.
+            obj._parameterValue = obj.raw.equals(obj._defaultRaw())
+                ? undefined : rawToType(obj.raw, obj.dataType);
+        });
+    }
+
+    /**
+     * Remove the configured value of each parameter in a group. A reset
+     * then goes back to the default value. The current values do not
+     * change until the reset. The SDO server calls this function after the
+     * application restored the default parameters.
+     *
+     * @param {number} subIndex - sub-index of object 0x1011.
+     * @see CiA301 "Object 1011h: Restore default parameters" (§7.5.2.14)
+     * @private
+     */
+    _restoreDefaultParameters(subIndex) {
+        this._eachParameter(subIndex, (obj) => {
+            obj._parameterValue = undefined;
+        });
     }
 
     /**

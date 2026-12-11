@@ -139,6 +139,46 @@ describe('Examples', function () {
         }
     });
 
+    it('should run storage', async function () {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canopen-'));
+        const filePath = path.join(dir, 'device.dcf');
+
+        // Make a new device from the file for each run, as a program
+        // does when it starts.
+        const run = (restore) => {
+            const device = new Device({
+                nodeId: 0xA,
+                od: examples.storageDevice.createDictionary(
+                    filePath, 0xA, deviceB.nodeId),
+            });
+
+            const toDevice = (m) => setImmediate(() => device.receive(m));
+            device.addListener('message',
+                (m) => setImmediate(() => deviceB.receive(m)));
+            deviceB.addListener('message', toDevice);
+
+            return Promise.all([
+                examples.storageDevice(device, filePath),
+                examples.storageClient(deviceB, device.nodeId, restore),
+            ]).then(() => {
+                deviceB.removeListener('message', toDevice);
+                return device;
+            });
+        };
+
+        try {
+            await run(false);
+            const second = await run(false);
+            chai.expect(second.getValue(0x2000)).to.equal(2);
+
+            await run(true);
+            chai.expect(fs.existsSync(filePath)).to.equal(false);
+        }
+        finally {
+            fs.rmSync(dir, { recursive: true });
+        }
+    });
+
     it('should run sync', function () {
         return Promise.all([
             examples.syncConsumer(deviceA),

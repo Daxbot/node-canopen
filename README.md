@@ -63,8 +63,8 @@ device.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
   0x1008  | Manufacturer device name      | :heavy_check_mark:
   0x1009  | Manufacturer hardware version | :heavy_check_mark:
   0x100A  | Manufacturer software version | :heavy_check_mark:
-  0x1010  | Store parameters              | :x:
-  0x1011  | Restore default parameters    | :x:
+  0x1010  | Store parameters              | :heavy_check_mark:
+  0x1011  | Restore default parameters    | :heavy_check_mark:
 
 ## ObjectDictionary
 The ObjectDictionary class holds the entries of a CANopen device. It can load
@@ -212,6 +212,14 @@ module will emit [event:pdo][7] when a mapped RPDO is consumed.
 The CANopen service data object protocol provides direct access to a device's
 object dictionary. Call the [SdoClient.upload()][8] or [SdoClient.download()][9]
 methods to initiate a transfer.
+
+An SDO client stores the parameters of a device with a download of the
+signature "save" to object 0x1010. A download of the signature "load" to
+object 0x1011 restores the default values. The application owns the
+storage, so the SDO server reports the commands as the events
+`storeParameters` and `restoreDefaultParameters`. If an event has no
+listener, the SDO server rejects the download. The `examples/storage`
+folder has a device that stores its parameters in a DCF file.
 
  OD Entry        | Description          | Supported
  --------------- | -------------------- | --------------------

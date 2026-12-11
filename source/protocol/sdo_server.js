@@ -382,7 +382,103 @@ class SdoServer extends Protocol {
             return true;
         }
 
+        if ((client.index === 0x1010 || client.index === 0x1011)
+            && client.subIndex !== 0)
+            return this._writeStorage(client, raw);
+
         entry.raw = Buffer.from(raw);
+        return true;
+    }
+
+    /**
+     * Do a download to object 0x1010 (store parameters) or object 0x1011
+     * (restore default parameters). The application owns the storage, so
+     * the SDO server reports the command as an event. The object keeps its
+     * value, which tells a client what the device can do.
+     *
+     * @param {SdoTransfer} client - SDO context.
+     * @param {Buffer} raw - downloaded data.
+     * @returns {boolean} true if the application did the command.
+     * @fires SdoServer#storeParameters
+     * @fires SdoServer#restoreDefaultParameters
+     * @fires Protocol#message
+     * @fires Protocol#warning
+     * @see CiA301 "Object 1010h: Store parameters" (§7.5.2.13)
+     * @see CiA301 "Object 1011h: Restore default parameters" (§7.5.2.14)
+     * @private
+     */
+    _writeStorage(client, raw) {
+        const store = client.index === 0x1010;
+        const eventName = store ? 'storeParameters' : 'restoreDefaultParameters';
+
+        // With no listener, the device cannot do the command.
+        if (this.listenerCount(eventName) === 0) {
+            this._abortTransfer(client, SdoCode.READ_ONLY);
+            return false;
+        }
+
+        if (!raw.equals(Buffer.from(store ? 'save' : 'load'))) {
+            this._abortTransfer(client, SdoCode.DATA_TRANSFER);
+            return false;
+        }
+
+        const subIndex = client.subIndex;
+        try {
+            if (store) {
+                /**
+                 * An SDO client wrote the signature "save" to object
+                 * 0x1010. The application stores the parameters of the
+                 * group in memory that keeps its content without power.
+                 * The SDO server sends the response when the listener
+                 * returns. A listener that throws makes the download
+                 * fail. If the event has no listener, the SDO server
+                 * rejects the download.
+                 *
+                 * @event SdoServer#storeParameters
+                 * @type {object}
+                 * @property {number} subIndex - group of parameters: 1
+                 * for all parameters, 2 for the communication parameters
+                 * (0x1000 to 0x1FFF), 3 for the application parameters
+                 * (0x6000 to 0x9FFF). The groups 4 and higher are
+                 * manufacturer-specific.
+                 * @see CiA301 "Object 1010h: Store parameters" (§7.5.2.13)
+                 * @since 7.0.0
+                 */
+                this.emit('storeParameters', { subIndex });
+                this.od._storeParameters(subIndex);
+            }
+            else {
+                /**
+                 * An SDO client wrote the signature "load" to object
+                 * 0x1011. The application removes the stored parameters
+                 * of the group. The default values become valid after
+                 * the next reset or power cycle. The SDO server sends
+                 * the response when the listener returns. A listener
+                 * that throws makes the download fail. If the event has
+                 * no listener, the SDO server rejects the download.
+                 *
+                 * @event SdoServer#restoreDefaultParameters
+                 * @type {object}
+                 * @property {number} subIndex - group of parameters: 1
+                 * for all parameters, 2 for the communication parameters
+                 * (0x1000 to 0x1FFF), 3 for the application parameters
+                 * (0x6000 to 0x9FFF). The groups 4 and higher are
+                 * manufacturer-specific.
+                 * @see CiA301 "Object 1011h: Restore default parameters"
+                 * (§7.5.2.14)
+                 * @since 7.0.0
+                 */
+                this.emit('restoreDefaultParameters', { subIndex });
+                this.od._restoreDefaultParameters(subIndex);
+            }
+        }
+        catch (e) {
+            this._abortTransfer(client, SdoCode.HARDWARE_ERROR);
+            this.reportWarning('ERR_SDO_STORAGE',
+                `the ${eventName} listener failed`, e);
+            return false;
+        }
+
         return true;
     }
 

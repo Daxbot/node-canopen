@@ -17,6 +17,8 @@ const sdoServer = require('./sdo/basic/sdo_server');
 const fileRead = require('./sdo/file_transfer/file_read');
 const fileServer = require('./sdo/file_transfer/file_server');
 const fileWrite = require('./sdo/file_transfer/file_write');
+const storageClient = require('./storage/storage_client');
+const storageDevice = require('./storage/storage_device');
 const syncConsumer = require('./sync/sync_consumer');
 const syncProducer = require('./sync/sync_producer');
 const timeConsumer = require('./time/time_consumer');
@@ -42,6 +44,8 @@ module.exports = {
     fileRead,
     fileServer,
     fileWrite,
+    storageClient,
+    storageDevice,
     syncConsumer,
     syncProducer,
     timeConsumer,

@@ -1,5 +1,5 @@
 const {
-    AccessType, DataType, NmtCommand, ObjectType, SdoCode, SdoError,
+    AccessType, DataType, NmtCommand, NmtState, ObjectType, SdoCode, SdoError,
 } = require('../../index');
 const {
     expect, createBus, createDevice, stopAll, waitFor, waitForCount,
@@ -465,6 +465,105 @@ describe('Sdo', function () {
             }).then(() => null, (e) => e);
 
             expect(error.code).to.equal(SdoCode.READ_ONLY);
+        });
+    });
+
+    describe('Store and restore (0x1010, 0x1011)', function () {
+        beforeEach(function () {
+            const commands = [
+                [0x1010, 'Store parameters'],
+                [0x1011, 'Restore default parameters'],
+            ];
+
+            for (const [index, parameterName] of commands) {
+                server.od.addEntry(index, {
+                    parameterName,
+                    objectType: ObjectType.ARRAY,
+                });
+
+                server.od.addSubEntry(index, 1, {
+                    parameterName: 'All parameters',
+                    dataType: DataType.UNSIGNED32,
+                    accessType: AccessType.READ_WRITE,
+                    defaultValue: 1,
+                });
+            }
+
+            server.od.addEntry(0x2001, {
+                parameterName: 'Parameter',
+                dataType: DataType.UNSIGNED8,
+                accessType: AccessType.READ_WRITE,
+                defaultValue: 1,
+            });
+        });
+
+        /**
+         * Download a signature to sub-index 1 of a command object.
+         *
+         * @param {number} index - 0x1010 or 0x1011.
+         * @param {string} signature - the four characters to write.
+         * @returns {Promise<Error | null>} the error, or null if there is
+         * none.
+         */
+        function command(index, signature) {
+            return sdoDownload(client, {
+                nodeId: server.nodeId,
+                index,
+                subIndex: 1,
+                data: Buffer.from(signature),
+            }).then(() => null, (e) => e);
+        }
+
+        /**
+         * Do the NMT service reset node on the server.
+         *
+         * @returns {Promise} resolves when the server runs again.
+         */
+        function resetNode() {
+            const running = waitFor(server.nmt, 'changeState',
+                (state) => state === NmtState.PRE_OPERATIONAL);
+
+            server.nmt.sendInternalCommand(NmtCommand.RESET_NODE);
+            return running;
+        }
+
+        it('should store only on the signature', async function () {
+            const stored = record(server.sdoServer, 'storeParameters');
+
+            expect(await command(0x1010, 'save')).to.equal(null);
+            expect(stored.map((e) => e.subIndex)).to.deep.equal([1]);
+
+            const error = await command(0x1010, 'evas');
+            expect(error).to.be.an.instanceof(SdoError);
+            expect(error.code).to.equal(SdoCode.DATA_TRANSFER);
+            expect(stored).to.have.lengthOf(1);
+        });
+
+        it('should report a store that failed', async function () {
+            server.sdoServer.addListener('storeParameters', () => {
+                throw new Error('disk full');
+            });
+
+            const error = await command(0x1010, 'save');
+            expect(error).to.be.an.instanceof(SdoError);
+            expect(error.code).to.equal(SdoCode.HARDWARE_ERROR);
+        });
+
+        it('should use the stored values after a reset', async function () {
+            server.sdoServer.addListener('storeParameters', () => {});
+            server.sdoServer.addListener('restoreDefaultParameters', () => {});
+
+            server.setValue(0x2001, 0, 5);
+            expect(await command(0x1010, 'save')).to.equal(null);
+            server.setValue(0x2001, 0, 6);
+            await resetNode();
+            expect(server.getValue(0x2001)).to.equal(5);
+
+            // The default values become valid at the reset.
+            expect(await command(0x1011, 'load')).to.equal(null);
+            expect(server.getValue(0x2001)).to.equal(5);
+            await resetNode();
+            expect(server.getValue(0x2001)).to.equal(1);
         });
     });
 
