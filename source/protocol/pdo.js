@@ -50,6 +50,7 @@ class Pdo extends Protocol {
         this.receiveMap = {};
         this.transmitMap = {};
         this.eventTimers = {};
+        this.inhibitTimers = {};
         this.events = [];
         this.syncTpdo = {};
         this.syncCobId = null;
@@ -70,11 +71,10 @@ class Pdo extends Protocol {
             throw new EdsError(`TPDO 0x${cobId.toString(16)} not mapped.`);
 
         const data = Buffer.alloc(pdo.dataSize);
-        let dataOffset = 0;
-
-        for (const obj of pdo.dataObjects) {
-            obj.raw.copy(data, dataOffset);
-            dataOffset += obj.raw.length;
+        for (const { object, offset, size } of pdo.mapping) {
+            // A mapping without an object is a gap.
+            if (object)
+                object.raw.copy(data, offset, 0, size);
         }
 
         this.send(cobId, data);
@@ -163,24 +163,30 @@ class Pdo extends Protocol {
      */
     receive({ id, data }) {
         if ((id & 0x7FF) === this.syncCobId) {
-            const counter = data[1];
+            // The counter is optional. It is the first byte of the data.
+            const counter = (data.length > 0) ? data[0] : null;
             for (const pdo of Object.values(this.syncTpdo)) {
-                if (pdo.started) {
-                    if (pdo.transmissionType === 0) {
-                        // Acyclic - send only if data changed
-                        if (this.updateFlags[pdo.cobId]) {
-                            this.updateFlags[pdo.cobId] = false;
-                            this.write(pdo.cobId);
-                        }
-                    }
-                    else if (++pdo.counter >= pdo.transmissionType) {
-                        // Cyclic - send every 'n' sync objects
+                if (!pdo.started) {
+                    // The SYNC with a counter equal to the SYNC start
+                    // value is the first SYNC. If SYNC has no counter,
+                    // then the SYNC start value is ignored.
+                    if (counter !== null && counter !== pdo.syncStart)
+                        continue;
+
+                    pdo.started = true;
+                    pdo.counter = 0;
+                }
+
+                if (pdo.transmissionType === 0) {
+                    // Acyclic - send only if data changed
+                    if (this.updateFlags[pdo.cobId]) {
+                        this.updateFlags[pdo.cobId] = false;
                         this.write(pdo.cobId);
-                        pdo.counter = 0;
                     }
                 }
-                else if (counter >= pdo.syncStart) {
-                    pdo.started = true;
+                else if (++pdo.counter >= pdo.transmissionType) {
+                    // Cyclic - send every 'n' sync objects
+                    this.write(pdo.cobId);
                     pdo.counter = 0;
                 }
             }
@@ -189,19 +195,20 @@ class Pdo extends Protocol {
 
         const pdo = this.receiveMap[id];
         if(pdo) {
-            let dataOffset = 0;
+            // A PDO that is shorter than its mapping is not processed.
+            if (data.length < pdo.dataSize)
+                return;
 
             let updated = false;
-            for (const obj of pdo.dataObjects) {
-                const size = obj.size;
-                if (data.length < dataOffset + size)
+            for (const { object, offset, size } of pdo.mapping) {
+                // A mapping without an object is a gap.
+                if (!object)
                     continue;
 
-                const lastValue = obj.value;
-                data.copy(obj.raw, 0, dataOffset, dataOffset + size);
-                dataOffset += obj.raw.length;
+                const lastValue = object.value;
+                data.copy(object.raw, 0, offset, offset + size);
 
-                if (!updated && lastValue !== obj.value)
+                if (!updated && lastValue !== object.value)
                     updated = true;
             }
 
@@ -406,50 +413,59 @@ class Pdo extends Protocol {
                 }
             }
         }
-        else if (pdo.transmissionType === 0xFE) {
-            if (pdo.eventTime > 0) {
-                // Send on a timer
-                const timer = setInterval(
-                    () => this.write(pdo.cobId), pdo.eventTime);
+        else if (pdo.transmissionType >= 0xFE) {
+            // Event-driven (0xFE manufacturer specific, 0xFF device
+            // profile specific). An event is a change of a mapped value,
+            // or the end of the event timer.
+            const cobId = pdo.cobId;
+            const inhibitTime = pdo.inhibitTime / 10; // 100 μs
+            let inhibited = false;
+            let waiting = false;
 
-                this.eventTimers[pdo.cobId] = timer;
-            }
-            else if (pdo.inhibitTime > 0) {
-                // Send on update, but no faster than the inhibit time
-                this.updateFlags[pdo.cobId] = false;
-                this.eventTimers[pdo.cobId] = setInterval(() => {
-                    if(this.updateFlags[pdo.cobId]) {
-                        this.updateFlags[pdo.cobId] = false;
-                        this.write(pdo.cobId);
-                    }
-                }, pdo.inhibitTime);
+            const send = () => {
+                this.write(cobId);
 
-                for (const obj of pdo.dataObjects) {
-                    const key = pdo.cobId.toString(16) + ':' + obj.key;
-                    const callback = () => {
-                        this.updateFlags[pdo.cobId] = true;
-                    };
+                // The event timer starts again with each PDO.
+                if (this.eventTimers[cobId])
+                    this.eventTimers[cobId].refresh();
 
-                    this.addUpdateCallback(obj, callback, key);
+                if (inhibitTime > 0) {
+                    // Do not send again before the inhibit time ends.
+                    inhibited = true;
+                    this.inhibitTimers[cobId] = setTimeout(() => {
+                        delete this.inhibitTimers[cobId];
+                        inhibited = false;
+                        if (waiting) {
+                            waiting = false;
+                            send();
+                        }
+                    }, inhibitTime);
                 }
-            }
-            else {
-                // Send on value change. Wait until the current task ends,
-                // so that changes made together go out in one message.
-                for (const obj of pdo.dataObjects) {
-                    const key = pdo.cobId.toString(16) + ':' + obj.key;
-                    const callback = () => {
-                        if (this.pendingWrites[pdo.cobId])
-                            return;
+            };
 
-                        this.pendingWrites[pdo.cobId] = setImmediate(() => {
-                            delete this.pendingWrites[pdo.cobId];
-                            this.write(pdo.cobId);
-                        });
-                    };
-
-                    this.addUpdateCallback(obj, callback, key);
+            const request = () => {
+                if (inhibited) {
+                    waiting = true;
+                    return;
                 }
+
+                if (this.pendingWrites[cobId])
+                    return;
+
+                // Wait until the current task ends, so that changes made
+                // together go out in one message.
+                this.pendingWrites[cobId] = setImmediate(() => {
+                    delete this.pendingWrites[cobId];
+                    send();
+                });
+            };
+
+            if (pdo.eventTime > 0)
+                this.eventTimers[cobId] = setInterval(request, pdo.eventTime);
+
+            for (const obj of pdo.dataObjects) {
+                const key = cobId.toString(16) + ':' + obj.key;
+                this.addUpdateCallback(obj, request, key);
             }
         }
     }
@@ -472,29 +488,19 @@ class Pdo extends Protocol {
                 }
             }
         }
-        else if (pdo.transmissionType === 0xFE) {
-            if (pdo.eventTime > 0) {
-                clearInterval(this.eventTimers[pdo.cobId]);
-                delete this.eventTimers[pdo.cobId];
-            }
-            else if (pdo.inhibitTime > 0) {
-                clearInterval(this.eventTimers[pdo.cobId]);
-                delete this.eventTimers[pdo.cobId];
-                delete this.updateFlags[pdo.cobId];
+        else if (pdo.transmissionType >= 0xFE) {
+            clearInterval(this.eventTimers[pdo.cobId]);
+            delete this.eventTimers[pdo.cobId];
 
-                for (const obj of pdo.dataObjects) {
-                    const key = pdo.cobId.toString(16) + ':' + obj.key;
-                    this.removeUpdateCallback(obj, key);
-                }
-            }
-            else {
-                clearImmediate(this.pendingWrites[pdo.cobId]);
-                delete this.pendingWrites[pdo.cobId];
+            clearTimeout(this.inhibitTimers[pdo.cobId]);
+            delete this.inhibitTimers[pdo.cobId];
 
-                for (const obj of pdo.dataObjects) {
-                    const key = pdo.cobId.toString(16) + ':' + obj.key;
-                    this.removeUpdateCallback(obj, key);
-                }
+            clearImmediate(this.pendingWrites[pdo.cobId]);
+            delete this.pendingWrites[pdo.cobId];
+
+            for (const obj of pdo.dataObjects) {
+                const key = pdo.cobId.toString(16) + ':' + obj.key;
+                this.removeUpdateCallback(obj, key);
             }
         }
 
@@ -516,7 +522,8 @@ class Pdo extends Protocol {
          * @type {object}
          * @property {number} cobId - object identifier.
          * @property {number} transmissionType - transmission type.
-         * @property {number} inhibitTime - minimum time between updates.
+         * @property {number} inhibitTime - minimum time between updates
+         * in multiples of 100 μs.
          * @property {Array<DataObject>} dataObjects - mapped objects.
          */
         this.emit('pdo', pdo);
