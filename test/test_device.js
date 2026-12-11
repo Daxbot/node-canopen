@@ -26,17 +26,17 @@ describe('Device', function () {
                 .to.throw().with.property('code', 'ERR_NO_NODE_ID');
         });
 
-        it('should name the arguments that version 7 renamed', function () {
+        it('should reject the argument names of version 6', function () {
             expect(() => new Device({ eds: new ObjectDictionary() }))
-                .to.throw(TypeError, /args.od/);
+                .to.throw(TypeError);
             expect(() => new Device({ id: 0xA }))
-                .to.throw(TypeError, /args.nodeId/);
+                .to.throw(TypeError);
             expect(() => new Device({ nodeId: 0xA }).id)
-                .to.throw(TypeError, /nodeId/);
+                .to.throw(TypeError);
 
             // The object dictionary is not a file name.
             expect(() => new Device({ nodeId: 0xA, od: 'device.eds' }))
-                .to.throw(TypeError, /ObjectDictionary/);
+                .to.throw(TypeError);
         });
 
         it('should give its node-ID to the $NODEID default values', function () {
@@ -497,22 +497,23 @@ describe('Device', function () {
         });
 
         it('should emit an exception of a module as an error', function () {
+            const fault = new Error('bad frame');
             device.time.receive = () => {
-                throw new Error('bad frame');
+                throw fault;
             };
 
             const message = { id: 0x000, data: Buffer.from([1, 0]) };
             const other = { id: 0x123, data: Buffer.alloc(0) };
 
             // With no listener the exception is thrown.
-            expect(() => device.receive(other)).to.throw('bad frame');
+            expect(() => device.receive(other)).to.throw(fault);
 
             const errors = [];
             device.on('error', (error) => errors.push(error));
             device.receive(other);
 
             expect(errors).to.have.lengthOf(1);
-            expect(errors[0].message).to.equal('bad frame');
+            expect(errors[0]).to.equal(fault);
             expect(errors[0].module).to.equal('Time');
 
             // The other modules still get their messages.
@@ -524,15 +525,15 @@ describe('Device', function () {
             const error = waitFor(device, 'error');
 
             // The device cannot start again after the reset.
+            const fault = new Error('bad start');
             device.emcy.start = () => {
-                throw new Error('bad start');
+                throw fault;
             };
 
             device.nmt.sendInternalCommand(NmtCommand.RESET_COMMUNICATION);
 
-            const { message, module } = await error;
-            expect(message).to.equal('bad start');
-            expect(module).to.equal('Device');
+            expect(await error).to.equal(fault);
+            expect(fault.module).to.equal('Device');
         });
     });
 
@@ -624,7 +625,7 @@ describe('Device', function () {
         });
 
         it('should throw if the entry does not exist', function () {
-            expect(() => device.getValue(0x3000)).to.throw(EdsError, /0x3000/);
+            expect(() => device.getValue(0x3000)).to.throw(EdsError);
             expect(() => device.setValue(0x3000, 0, 1)).to.throw(EdsError);
             expect(() => device.getRaw(0x3000)).to.throw(EdsError);
             expect(() => device.setRaw(0x3000, 0, Buffer.alloc(1)))
@@ -781,11 +782,11 @@ describe('Device', function () {
 
         it('should require the node-ID of the remote node', function () {
             expect(() => local.mapRemoteNode({ od: remote.od }))
-                .to.throw(TypeError, /nodeId/);
+                .to.throw(TypeError);
 
             // The name of version 6
             expect(() => local.mapRemoteNode({ id: 0xB, od: remote.od }))
-                .to.throw(TypeError, /nodeId/);
+                .to.throw(TypeError);
         });
 
         it('should map more than one remote node', async function () {

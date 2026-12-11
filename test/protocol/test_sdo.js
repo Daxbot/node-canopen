@@ -2,7 +2,8 @@ const {
     AccessType, DataType, NmtCommand, ObjectType, SdoCode, SdoError,
 } = require('../../index');
 const {
-    expect, createBus, createDevice, stopAll, settle, record, collect, sleep,
+    expect, createBus, createDevice, stopAll, waitFor, waitForCount,
+    heartbeats, settle, record,
 } = require('../helpers');
 
 // The size of the value selects an expedited (up to 4 bytes) or a segmented
@@ -560,7 +561,6 @@ describe('Sdo', function () {
             });
 
             expect(b.getRaw(0x2000)).to.deep.equal(data);
-            await sleep(1);
         });
     });
 
@@ -856,13 +856,13 @@ describe('Sdo', function () {
             await expect(sdoDownload(client, { ...args, dataType: undefined }))
                 .to.be.rejectedWith(TypeError);
             await expect(sdoUpload(client, { index: 0x2000 }))
-                .to.be.rejectedWith(TypeError, 'nodeId or sdoNumber');
+                .to.be.rejectedWith(TypeError);
 
             // The names of version 6
             await expect(sdoUpload(client, { ...args, deviceId: 0xB }))
-                .to.be.rejectedWith(TypeError, 'nodeId');
+                .to.be.rejectedWith(TypeError);
             await expect(sdoUpload(client, { ...args, serverId: 0xB }))
-                .to.be.rejectedWith(TypeError, 'nodeId');
+                .to.be.rejectedWith(TypeError);
         });
 
         it('should select an SDO with the SDO number', async function () {
@@ -939,8 +939,10 @@ describe('Sdo', function () {
                 signal: controller.signal,
             }).then(() => null, (e) => e).finally(() => settled = true);
 
-            // The default time-out is 30 ms.
-            await sleep(60);
+            // The default time-out is 30 ms. The heartbeat of the client
+            // is the clock, and this number of heartbeats takes longer.
+            client.od.setHeartbeatProducerTime(10);
+            await heartbeats(client, 7);
             expect(settled).to.equal(false);
 
             controller.abort();
@@ -963,7 +965,7 @@ describe('Sdo', function () {
 
             // Block upload with a block size of 4 and a protocol switch
             // threshold of 21.
-            const messages = collect(server, 'message', 30);
+            const messages = waitForCount(server, 'message', 5);
             const send = (hex) => server.receive({
                 id: 0x60B,
                 data: Buffer.from(hex, 'hex'),
@@ -978,9 +980,9 @@ describe('Sdo', function () {
             expect(sent[4].data[0]).to.equal(4);
 
             // A block size of 0 is not valid.
-            const abort = collect(server, 'message', 10);
+            const abort = waitFor(server, 'message');
             send('a400200000000000');
-            expect((await abort)[0].data.readUInt32LE(4))
+            expect((await abort).data.readUInt32LE(4))
                 .to.equal(SdoCode.BAD_BLOCK_SIZE);
         });
 

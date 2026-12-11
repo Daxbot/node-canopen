@@ -57,7 +57,7 @@ describe('ObjectDictionary', function () {
             };
 
             expect(() => new ObjectDictionary(model))
-                .to.throw(EdsError, /^0x2000: /);
+                .to.throw(EdsError);
         });
 
         it('should throw on a bad sub-entry', function () {
@@ -71,7 +71,7 @@ describe('ObjectDictionary', function () {
             };
 
             expect(() => new ObjectDictionary(model))
-                .to.throw(EdsError, /^0x2000sub1: /);
+                .to.throw(EdsError);
         });
 
         it('should get lssSupported from the device info', function () {

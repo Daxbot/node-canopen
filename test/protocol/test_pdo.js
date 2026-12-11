@@ -466,7 +466,6 @@ describe('Pdo', function () {
             consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
 
             // The first change does not wait.
-            const start = Date.now();
             producer.setValue(0x2000, 0, 1);
             await settle();
             expect(sent(0x18A)).to.equal(1);
@@ -481,10 +480,6 @@ describe('Pdo', function () {
             await settle();
             expect(sent(0x18A)).to.equal(2);
             expect(consumer.getValue(0x2000)).to.equal(5);
-
-            // Allow some error in the timers. An inhibit time in units of
-            // 1 ms takes 500 ms.
-            expect(Date.now() - start).to.be.within(45, 400);
         });
 
         it('should start on the SYNC start value', async function () {

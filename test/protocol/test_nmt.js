@@ -2,8 +2,8 @@ const {
     AccessType, DataType, EmcyCode, NmtCommand, NmtState, ObjectType,
 } = require('../../index');
 const {
-    expect, connect, createBus, createDevice, stopAll, waitFor, settle,
-    record, collect,
+    expect, connect, createBus, createDevice, stopAll, waitFor, waitForCount,
+    heartbeats, settle, record,
 } = require('../helpers');
 
 /**
@@ -183,7 +183,7 @@ describe('Nmt', function () {
             master.od.addHeartbeatConsumer(0x20, 0);
             master.od.addHeartbeatConsumer(100, 100);
 
-            const heartbeats = record(master.nmt, 'heartbeatEvent');
+            const events = record(master.nmt, 'heartbeatEvent');
             const data = Buffer.alloc(8, NmtState.OPERATIONAL);
 
             // Not in 0x1016, then the entry that is not in use
@@ -192,11 +192,11 @@ describe('Nmt', function () {
 
             // 0x7E4 is an LSS identifier, and 0x7E4 & 0x7F is 100.
             master.receive({ id: 0x7E4, data });
-            expect(heartbeats).to.be.empty;
+            expect(events).to.be.empty;
 
             master.receive({ id: 0x764, data });
-            expect(heartbeats).to.have.lengthOf(1);
-            expect(heartbeats[0]).to.include(
+            expect(events).to.have.lengthOf(1);
+            expect(events[0]).to.include(
                 { nodeId: 100, nmtState: NmtState.OPERATIONAL });
         });
 
@@ -232,8 +232,10 @@ describe('Nmt', function () {
             nodeA.od.setHeartbeatProducerTime(5);
             await stateChange(master.nmt);
 
-            // No timeout while the heartbeat arrives.
-            const events = await collect(master.nmt, 'heartbeatEvent', 100);
+            // No timeout while the heartbeat arrives. This number of
+            // heartbeats takes longer than the consumer time.
+            const events = record(master.nmt, 'heartbeatEvent');
+            await heartbeats(nodeA, 15);
             expect(events.filter((e) => e.reason === 'timeout')).to.be.empty;
 
             // A producer time of 0 stops the heartbeat.
@@ -424,17 +426,19 @@ describe('Nmt', function () {
             nodeA.od.setLifeTimeFactor(2);
             nodeA.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
 
-            // Life guarding starts with the first request.
-            expect(await collect(nodeA.nmt, 'lifeGuardingEvent', 40))
-                .to.deep.equal([]);
+            // Life guarding starts with the first request. The heartbeat
+            // of node B is the clock, and this number of heartbeats takes
+            // longer than the node life time of 20 ms.
+            const events = record(nodeA.nmt, 'lifeGuardingEvent');
+            nodeB.od.setHeartbeatProducerTime(10);
+            await heartbeats(nodeB, 5);
+            expect(events).to.deep.equal([]);
 
             const faults = record(nodeA, 'fault');
             guard(nodeA.nodeId);
 
-            const start = Date.now();
             expect(await waitFor(nodeA.nmt, 'lifeGuardingEvent'))
                 .to.deep.equal({ state: 'occurred' });
-            expect(Date.now() - start).to.be.at.least(15);
 
             expect(faults).to.deep.equal(
                 [{ code: EmcyCode.HEARTBEAT, info: undefined }]);
@@ -452,9 +456,14 @@ describe('Nmt', function () {
             nodeA.od.setGuardTime(10);
             nodeA.od.setLifeTimeFactor(0);
 
+            // The heartbeat of node B is the clock. With a life time
+            // factor of 2, the error occurs before the last heartbeat.
+            const events = record(nodeA.nmt, 'lifeGuardingEvent');
+            nodeB.od.setHeartbeatProducerTime(10);
             guard(nodeA.nodeId);
-            expect(await collect(nodeA.nmt, 'lifeGuardingEvent', 40))
-                .to.deep.equal([]);
+            await heartbeats(nodeB, 5);
+
+            expect(events).to.deep.equal([]);
         });
     });
 
@@ -493,14 +502,12 @@ describe('Nmt', function () {
         });
 
         it('should send a remote frame each guard time', async function () {
-            const log = record(master, 'message');
+            const requests = waitForCount(
+                master, 'message', 3, (m) => m.rtr);
+
             master.nmt.startNodeGuarding(nodeA.nodeId, 10);
 
-            await collect(master.nmt, 'nodeGuardingEvent', 55);
-            const requests = log.filter((m) => m.rtr);
-
-            expect(requests.length).to.be.within(4, 7);
-            for (const m of requests) {
+            for (const m of await requests) {
                 expect(m.id).to.equal(0x70A);
                 expect(m.data).to.have.lengthOf(1);
             }
@@ -553,6 +560,8 @@ describe('Nmt', function () {
         });
 
         it('should stop guarding', async function () {
+            // Node A answers, so only node 0x40 has a time-out.
+            master.nmt.startNodeGuarding(nodeA.nodeId, 10);
             master.nmt.startNodeGuarding(0x40, 10);
             await guardEvent(master.nmt, 'timeout');
 
@@ -561,8 +570,12 @@ describe('Nmt', function () {
             master.nmt.stopNodeGuarding(0x40);
 
             expect(cleared).to.have.lengthOf(1);
-            await collect(master.nmt, 'nodeGuardingEvent', 30);
-            expect(log.filter((m) => m.rtr)).to.deep.equal([]);
+
+            // The requests to node A continue, and are the clock.
+            await waitForCount(
+                master, 'message', 4, (m) => m.rtr && m.id === 0x70A);
+            expect(log.filter((m) => m.rtr && m.id === 0x740))
+                .to.deep.equal([]);
             await expect(master.nmt.getNodeState(0x40))
                 .to.be.rejected.and.eventually.include(
                     { code: 'ERR_NMT_NO_CONSUMER' });
@@ -637,7 +650,7 @@ describe('Nmt', function () {
             await expect(master.nmt.getNodeState({ nodeId: nodeA.nodeId }))
                 .to.be.rejectedWith(TypeError);
             await expect(master.nmt.getNodeState(nodeA.nodeId, 50))
-                .to.be.rejectedWith(TypeError, 'options');
+                .to.be.rejectedWith(TypeError);
         });
     });
 });

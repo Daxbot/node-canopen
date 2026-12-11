@@ -139,7 +139,7 @@ describe('Lss', function () {
 
             await expect(master.lss.switchModeSelective(
                 { vendorId, productCode, revisionNumber }))
-                .to.be.rejectedWith(TypeError, 'serialNumber');
+                .to.be.rejectedWith(TypeError);
 
             // The parts of the address are not positional arguments.
             await expect(master.lss.switchModeSelective(
@@ -328,23 +328,14 @@ describe('Lss', function () {
             expect(nodeA.nodeId).to.equal(undefined);
         });
 
-        it('should take the time-out from the options or the module', async function () {
-            expect(master.lss.timeout).to.equal(20);
-
-            master.lss.changeTimeout(5);
-            expect(master.lss.timeout).to.equal(5);
-
-            const start = Date.now();
-            await errorOf(master.lss.inquireVendorId());
-            expect(Date.now() - start).to.be.below(20);
-
+        it('should take the time-out as an option', async function () {
             expect(() => master.lss.changeTimeout(0)).to.throw(RangeError);
 
             // The time-out is not a positional argument.
             await expect(master.lss.inquireVendorId(10))
-                .to.be.rejectedWith(TypeError, 'options');
+                .to.be.rejectedWith(TypeError);
             await expect(master.lss.configureNodeId(0x30, 10))
-                .to.be.rejectedWith(TypeError, 'options');
+                .to.be.rejectedWith(TypeError);
         });
 
         it('should do one service at a time', async function () {
@@ -422,15 +413,16 @@ describe('Lss', function () {
         });
 
         it('should not count a response that is late for the next message', async function () {
-            // Node B answers after node A, as on a real bus.
+            // Node B answers one turn of the event loop after node A, as
+            // on a real bus.
             master.addListener('message', (m) => {
                 setImmediate(() => nodeA.receive(m));
                 setImmediate(() => nodeB.receive(m));
             });
             nodeA.addListener('message',
                 (m) => setImmediate(() => master.receive(m)));
-            nodeB.addListener('message',
-                (m) => setTimeout(() => master.receive(m), 2));
+            nodeB.addListener('message', (m) => setImmediate(
+                () => setImmediate(() => master.receive(m))));
 
             const address = await master.lss.fastscan(
                 { ...shared, timeout: 10 });

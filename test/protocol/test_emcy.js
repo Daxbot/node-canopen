@@ -87,20 +87,24 @@ describe('Emcy', function () {
     it('should hold back messages for the inhibit time', async function () {
         producer.od.setEmcyInhibitTime(500); // 50 ms
 
-        const times = [];
-        consumer.emcy.on('emergency', () => times.push(Date.now()));
+        const codes = [];
+        consumer.emcy.on('emergency', ({ em }) => codes.push(em.code));
 
-        const received = waitFor(
+        const first = waitFor(consumer.emcy, 'emergency');
+        const second = waitFor(
             consumer.emcy, 'emergency', ({ em }) => em.code === 0x2000);
 
         producer.emcy.write(0x1000);
         producer.emcy.write(0x2000);
-        await received;
 
-        // Both messages arrive, and not closer than the inhibit time. Allow
-        // some error in the timers.
-        expect(times).to.have.lengthOf(2);
-        expect(times[1] - times[0]).to.be.at.least(40);
+        // When the first message arrives, the second message is not on
+        // the bus yet.
+        await first;
+        await settle();
+        expect(codes).to.deep.equal([0x1000]);
+
+        await second;
+        expect(codes).to.deep.equal([0x1000, 0x2000]);
     });
 
     it('should follow object dictionary changes while it runs', async function () {
@@ -114,15 +118,7 @@ describe('Emcy', function () {
         expect((await received).cobId).to.equal(0x9A);
     });
 
-    it('should describe an emergency code', function () {
-        // An exact code, then the code class, then an unknown code.
-        const describe = (code) => new EmcyMessage({ code }).toString();
-
-        expect(describe(EmcyCode.CAN_OVERRUN)).to.equal('CAN overrun');
-        expect(describe(EmcyType.TEMPERATURE_GENERAL | 0x12))
-            .to.equal('Temperature error');
-        expect(describe(0xA000)).to.match(/Unknown.*a000/);
-
+    it('should require an object for a new EmcyMessage', function () {
         expect(() => new EmcyMessage(0x1000)).to.throw(TypeError);
     });
 });

@@ -133,34 +133,39 @@ function record(emitter, eventName) {
 }
 
 /**
- * Collect the events that occur during a period of time.
+ * Wait until an event occurs a number of times.
  *
  * @param {object} emitter - event source.
  * @param {string} eventName - name of the event.
- * @param {number} ms - how long to listen.
+ * @param {number} count - number of events to wait for.
+ * @param {Function} [filter] - ignore events that do not pass.
  * @returns {Promise<Array>} the first argument of each event.
  */
-async function collect(emitter, eventName, ms) {
+function waitForCount(emitter, eventName, count, filter) {
     const events = [];
-    const listener = (arg) => events.push(arg);
+    return waitFor(emitter, eventName, (...args) => {
+        if (filter && !filter(...args))
+            return false;
 
-    emitter.addListener(eventName, listener);
-    await sleep(ms);
-    emitter.removeListener(eventName, listener);
-
-    return events;
+        events.push(args[0]);
+        return events.length >= count;
+    }).then(() => events);
 }
 
 /**
- * Wait for some time.
+ * Wait until a device sends a number of heartbeat messages.
  *
- * @param {number} ms - time in milliseconds.
- * @returns {Promise} resolves after the time.
+ * Use the heartbeat as a clock when a test must show that a timer of the
+ * library did not fire. A fixed delay can be too short on a busy machine,
+ * but the heartbeat is late by the same amount as the timer.
+ *
+ * @param {Device} device - device that produces the heartbeat.
+ * @param {number} count - number of heartbeat messages to wait for.
+ * @returns {Promise<Array>} the heartbeat messages.
  */
-function sleep(ms) {
-    return new Promise((resolve) => {
-        setTimeout(resolve, ms);
-    });
+function heartbeats(device, count) {
+    return waitForCount(device, 'message', count,
+        (m) => m.id === 0x700 + device.nodeId && !m.rtr);
 }
 
 module.exports = {
@@ -170,8 +175,8 @@ module.exports = {
     createDevice,
     stopAll,
     waitFor,
+    waitForCount,
+    heartbeats,
     settle,
     record,
-    collect,
-    sleep,
 };

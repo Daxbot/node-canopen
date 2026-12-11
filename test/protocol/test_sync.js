@@ -1,5 +1,5 @@
 const {
-    expect, createBus, stopAll, waitFor, settle, record, collect,
+    expect, createBus, stopAll, waitForCount, heartbeats, settle, record,
 } = require('../helpers');
 
 describe('Sync', function () {
@@ -25,11 +25,7 @@ describe('Sync', function () {
      * @returns {Promise<Array>} the counter values.
      */
     function nextSyncs(count) {
-        const counters = [];
-        return waitFor(consumer.sync, 'sync', (counter) => {
-            counters.push(counter);
-            return counters.length === count;
-        }).then(() => counters);
+        return waitForCount(consumer.sync, 'sync', count);
     }
 
     it('should produce SYNC on the cycle period', async function () {
@@ -82,6 +78,9 @@ describe('Sync', function () {
             () => producer.od.removeEntry(0x1006),
         ];
 
+        // The heartbeat of the producer is the clock.
+        producer.od.setHeartbeatProducerTime(5);
+
         for (const stop of stops) {
             producer.od.setSyncGenerationEnable(true);
             producer.od.setSyncCyclePeriod(2000);
@@ -91,7 +90,11 @@ describe('Sync', function () {
 
             // Let a SYNC that is on the bus arrive.
             await settle();
-            expect(await collect(consumer.sync, 'sync', 30)).to.be.empty;
+
+            // This number of heartbeats takes longer than 5 SYNC periods.
+            const syncs = record(consumer.sync, 'sync');
+            await heartbeats(producer, 4);
+            expect(syncs).to.be.empty;
         }
     });
 });
