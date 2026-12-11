@@ -16,6 +16,16 @@ Pre-built documentation for the latest release is available
 
 Examples for each protocol are also available in the `examples` folder.
 
+## TypeScript
+
+The package includes TypeScript declarations. The TypeScript compiler makes
+them from the JSDoc comments in the source when npm packs the package, so they
+always agree with the code. The repository does not contain them.
+
+To make the declarations in a clone of the repository, run `npm run types`.
+The compiler writes them to the `types` folder. To make the declarations and
+compile a test file against them, run `npm run test:types`.
+
 ## Device
 The Device class represents a CANopen device and provides context for the
 protocol objects as well as access methods for the manufacturer data fields.

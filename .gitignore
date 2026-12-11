@@ -4,3 +4,4 @@ examples/*.eds
 examples/**/*.txt
 docs
 .vscode
+/types

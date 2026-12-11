@@ -1,0 +1,16 @@
+{
+    "compilerOptions": {
+        "allowJs": true,
+        "checkJs": false,
+        "declaration": true,
+        "emitDeclarationOnly": true,
+        "maxNodeModuleJsDepth": 1,
+        "module": "commonjs",
+        "target": "es2022",
+        "outDir": "types",
+        "rootDir": ".",
+        "skipLibCheck": true,
+        "types": ["node"]
+    },
+    "files": ["index.js"]
+}
