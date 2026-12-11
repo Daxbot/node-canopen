@@ -119,6 +119,12 @@ LSS slave that has no node-ID, then call [Lss.configureNodeId()][14].
 When the LSS master switches the LSS slave back to the waiting state, the
 device starts NMT with the new node-ID and sends the boot-up message.
 
+The application owns the CAN channel and the storage. So the LSS slave
+reports the bit timing and the store configuration services as the events
+`changeBitTiming`, `activateBitTiming` and `storeConfiguration`. If an
+event has no listener, the LSS slave answers that it does not support the
+service.
+
  OD Entry | Description             | Supported
  -------- | ----------------------- | ------------------------
   0x1018  | Identity object         | :heavy_check_mark:
@@ -128,8 +134,8 @@ Supported Features:
  - LSS slave :heavy_check_mark:
    - Switch mode global and selective :heavy_check_mark:
    - Configure node-ID :heavy_check_mark:
-   - Configure bit timing :x:
-   - Store configuration :x:
+   - Configure and activate bit timing :heavy_check_mark:
+   - Store configuration :heavy_check_mark:
    - Inquire LSS address and node-ID :heavy_check_mark:
    - LSS identify remote slave :heavy_check_mark:
    - LSS identify non-configured remote slave :heavy_check_mark:

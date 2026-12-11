@@ -297,6 +297,43 @@ describe('Lss', function () {
             expect(nodeA.nodeId).to.equal(0x30);
         });
 
+        it('should configure and activate a bit rate', async function () {
+            const configured = record(nodeA.lss, 'changeBitTiming');
+            const activated = waitFor(nodeA.lss, 'activateBitTiming');
+
+            await selectNodeA();
+            await master.lss.configureBitTiming(0, 3);
+            expect(configured.map((e) => e.bitRate)).to.deep.equal([250]);
+
+            master.lss.activateBitTiming(100);
+            const { switchDelay, bitRate } = await activated;
+            expect(switchDelay).to.equal(100);
+            expect(bitRate).to.equal(250);
+        });
+
+        it('should store the pending configuration', async function () {
+            const stored = record(nodeA.lss, 'storeConfiguration');
+
+            await selectNodeA();
+            await master.lss.configureNodeId(0x30);
+            nodeA.start();
+
+            // A device that runs keeps the node-ID 0x30 until a reset, so
+            // the node-ID 0x31 is pending.
+            await master.lss.configureNodeId(0x31);
+            await master.lss.storeConfiguration();
+            expect(stored.map((e) => e.nodeId)).to.deep.equal([0x31]);
+
+            // A listener that throws is a failure of the storage.
+            nodeA.lss.prependListener('storeConfiguration', () => {
+                throw new Error('disk full');
+            });
+
+            const error = await errorOf(master.lss.storeConfiguration());
+            expect(error).to.be.an.instanceof(LssError);
+            expect(error.errorCode).to.equal(2);
+        });
+
         it('should report services that the node does not support', async function () {
             await selectNodeA();
 

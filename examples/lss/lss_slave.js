@@ -8,7 +8,7 @@ const { Device, LssMode } = require('../../index.js');
  * LSS slave example.
  *
  * This example shows how to create an LSS slave. An LSS master can give a
- * node-ID to the device.
+ * node-ID and a bit rate to the device, and tell it to store them.
  *
  * @param {Device} device - Device object.
  */
@@ -50,6 +50,32 @@ async function main(device) {
 
         device.lss.addListener('changeNodeId', (nodeId) => {
             console.log('Changed node-ID to', nodeId);
+        });
+
+        // The application owns the CAN channel and the storage, so it
+        // does the work of the next three services. If an event has no
+        // listener, the LSS slave answers that it does not support the
+        // service. A listener that throws makes the service fail.
+        device.lss.addListener('changeBitTiming', ({ bitRate }) => {
+            // Throw an error here if the CAN channel cannot use the bit
+            // rate.
+            console.log(`Pending bit rate: ${bitRate} kbit/s`);
+        });
+
+        device.lss.addListener('activateBitTiming', (event) => {
+            // Stop transmission and wait for the switch delay. Change the
+            // bit rate of the CAN channel. Wait for the switch delay
+            // again, then start transmission.
+            console.log(`Activate ${event.bitRate} kbit/s with a switch`
+                + ` delay of ${event.switchDelay} ms`);
+        });
+
+        device.lss.addListener('storeConfiguration', ({ nodeId, bitRate }) => {
+            // Write the values to a file with fs.writeFileSync(). When
+            // the program starts, read the file and give the node-ID to
+            // the Device. The listener is synchronous, because the LSS
+            // slave sends the response when the listener returns.
+            console.log('Store node-ID', nodeId, 'and bit rate', bitRate);
         });
 
         // A device that has no node-ID starts only the layer setting

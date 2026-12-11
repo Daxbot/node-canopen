@@ -128,6 +128,19 @@ const LSS_ADDRESS_PARTS = [
 ];
 
 /**
+ * The standard CiA bit timing table (table selector 0). The position is
+ * the table index, and the value is the bit rate in kbit/s. Index 5 is
+ * reserved. Index 9 is automatic bit rate detection, which has the bit
+ * rate 0, as in CANopenNode.
+ *
+ * @see CiA DSP 305 v1.1.1 "Configure Bit Timing Parameters" (§4.2.2)
+ * @private
+ */
+const LSS_BIT_TIMING_TABLE = [
+    1000, 800, 500, 250, 125, undefined, 50, 20, 10, 0,
+];
+
+/**
  * The parts of LSS_Address_sel, in the order of the LSS identify remote
  * slave protocol (cs 70 to 75).
  *
@@ -257,12 +270,9 @@ class Lss extends Protocol {
         this._busy = false;
         this._identified = false;
 
-        /**
-         * The node-ID of this node, or null or undefined if it has none.
-         *
-         * @type {number | null | undefined}
-         */
-        this.nodeId = null;
+        this._nodeId = null;
+        this._pendingNodeId = undefined;
+        this._pendingBitRate = undefined;
         this.select = [];
         this.scanState = 0;
         this._addressSel = {};
@@ -272,6 +282,23 @@ class Lss extends Protocol {
             revisionNumber: null,
             serialNumber: null,
         };
+    }
+
+    /**
+     * The node-ID of this node, or null or undefined if it has none.
+     *
+     * @type {number | null | undefined}
+     */
+    get nodeId() {
+        return this._nodeId;
+    }
+
+    set nodeId(value) {
+        this._nodeId = value;
+
+        // The node-ID that the LSS master configured is now in use, or
+        // the application replaced it.
+        this._pendingNodeId = undefined;
     }
 
     /**
@@ -1029,6 +1056,9 @@ class Lss extends Protocol {
      * @param {CanFrame} message - CAN frame.
      * @fires Lss#changeMode
      * @fires Lss#changeNodeId
+     * @fires Lss#changeBitTiming
+     * @fires Lss#activateBitTiming
+     * @fires Lss#storeConfiguration
      * @fires Protocol#warning
      * @see CiA DSP 305 v1.1.1 "LSS Identify Slave Protocol" (§5.6.2)
      * @see CiA DSP 305 v1.1.1 "LSS Identify Non-Configured Slave Protocol"
@@ -1213,6 +1243,7 @@ class Lss extends Protocol {
                          * @since 7.0.0
                          */
                         this.emit('changeNodeId', data[1]);
+                        this._pendingNodeId = data[1];
                         this._sendLssResponse(cs, 0);
                     }
                     catch (e) {
@@ -1223,14 +1254,127 @@ class Lss extends Protocol {
                     }
                     return;
 
-                case LssCommand.CONFIGURE_BIT_TIMING:
-                    // Error: Bit timing not supported
-                    this._sendLssResponse(cs, 1);
+                case LssCommand.CONFIGURE_BIT_TIMING: {
+                    const tableSelector = data[1];
+                    const tableIndex = data[2];
+
+                    // Only the standard CiA table is supported.
+                    const bitRate = (tableSelector === 0)
+                        ? LSS_BIT_TIMING_TABLE[tableIndex] : undefined;
+
+                    if (bitRate === undefined
+                        || this.listenerCount('changeBitTiming') === 0) {
+                        // Error: Bit timing not supported
+                        this._sendLssResponse(cs, 1);
+                        return;
+                    }
+
+                    try {
+                        /**
+                         * The LSS master configured a new bit rate. The
+                         * bit rate is pending until the LSS master
+                         * activates it. A listener that throws rejects
+                         * the bit rate. If the event has no listener,
+                         * the LSS slave does not support the service.
+                         *
+                         * @event Lss#changeBitTiming
+                         * @type {object}
+                         * @property {number} tableSelector - bit timing
+                         * table. The value 0 is the standard CiA table.
+                         * @property {number} tableIndex - entry in the
+                         * table.
+                         * @property {number} bitRate - bit rate in
+                         * kbit/s. The value 0 is automatic bit rate
+                         * detection.
+                         * @since 7.0.0
+                         */
+                        this.emit('changeBitTiming',
+                            { tableSelector, tableIndex, bitRate });
+                        this._pendingBitRate = bitRate;
+                        this._sendLssResponse(cs, 0);
+                    }
+                    catch (e) {
+                        // Error: Bit timing not supported
+                        this._sendLssResponse(cs, 1);
+                        this.reportWarning('ERR_LSS_BIT_TIMING',
+                            `bit rate ${bitRate} kbit/s was not accepted`, e);
+                    }
+                    return;
+                }
+
+                case LssCommand.ACTIVATE_BIT_TIMING:
+                    // The service has no response.
+                    if (this._pendingBitRate === undefined)
+                        return;
+
+                    try {
+                        /**
+                         * The LSS master activated the pending bit rate.
+                         * The application stops transmission, waits for
+                         * switchDelay, changes the bit rate, waits for
+                         * switchDelay again and then starts transmission.
+                         *
+                         * @event Lss#activateBitTiming
+                         * @type {object}
+                         * @property {number} switchDelay - length of
+                         * each of the two delays in ms.
+                         * @property {number} bitRate - bit rate in
+                         * kbit/s. The value 0 is automatic bit rate
+                         * detection.
+                         * @see CiA DSP 305 v1.1.1 "Activate Bit Timing
+                         * Parameters" (§4.2.3)
+                         * @since 7.0.0
+                         */
+                        this.emit('activateBitTiming', {
+                            switchDelay: data.readUInt16LE(1),
+                            bitRate: this._pendingBitRate,
+                        });
+                    }
+                    catch (e) {
+                        this.reportWarning('ERR_LSS_BIT_TIMING',
+                            'the bit rate was not activated', e);
+                    }
                     return;
 
                 case LssCommand.STORE_CONFIGURATION:
-                    // Error: Store configuration not supported
-                    this._sendLssResponse(cs, 1);
+                    if (this.listenerCount('storeConfiguration') === 0) {
+                        // Error: Store configuration not supported
+                        this._sendLssResponse(cs, 1);
+                        return;
+                    }
+
+                    try {
+                        /**
+                         * The LSS master asked the LSS slave to store the
+                         * configuration in memory that keeps its content
+                         * without power. A listener that throws makes
+                         * the service fail. If the event has no
+                         * listener, the LSS slave does not support the
+                         * service.
+                         *
+                         * @event Lss#storeConfiguration
+                         * @type {object}
+                         * @property {number} nodeId - pending node-ID.
+                         * The value 255 means that the node has no
+                         * node-ID.
+                         * @property {number | undefined} bitRate -
+                         * pending bit rate in kbit/s, or undefined if
+                         * the LSS master configured none.
+                         * @since 7.0.0
+                         */
+                        this.emit('storeConfiguration', {
+                            nodeId: (this._pendingNodeId !== undefined)
+                                ? this._pendingNodeId : (this.nodeId || 0xFF),
+                            bitRate: this._pendingBitRate,
+                        });
+                        this._sendLssResponse(cs, 0);
+                    }
+                    catch (e) {
+                        // Error: Storage media access error
+                        this._sendLssResponse(cs, 2);
+                        this.reportWarning('ERR_LSS_STORE',
+                            'the configuration was not stored', e);
+                    }
                     return;
 
                 case LssCommand.INQUIRE_VENDOR_ID:
