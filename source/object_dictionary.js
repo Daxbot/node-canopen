@@ -2450,16 +2450,17 @@ class ObjectDictionary extends EventEmitter {
      * - bit 11..28 - CAN extended frame.
      * - bit 29 - Frame type (base or extended).
      * - bit 30 - Dynamically allocated.
-     * - bit 31 - SDO exists / is valid.
+     * - bit 31 - 0 if the SDO exists and is valid, 1 if it does not.
      *
      * Sub-index 3 (optional):
      * - bit 0..7 - Node-ID of the SDO client.
      *
-     * @param {number} deviceId - device identifier [1-127].
+     * @param {number} deviceId - device identifier [0-127]. The value 0
+     * means any client.
      * @param {number} cobIdTx - COB-ID for outgoing messages (to client).
      * @param {number} cobIdRx - COB-ID for incoming messages (from client).
      * @param {object} [options] - DataObject creation options.
-     * @param {string} [options.index] - DataObject index [0x1200-0x127F].
+     * @param {number} [options.index] - DataObject index [0x1200-0x127F].
      * @param {string} [options.parameterName] - DataObject name.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
@@ -2523,7 +2524,14 @@ class ObjectDictionary extends EventEmitter {
          * @event ObjectDictionary#newSdoClient
          * @type {object}
          */
-        this.emit('newSdoClient', { deviceId, cobIdRx, cobIdTx });
+        const parsed = this._parseSdoParameter(obj);
+        if (parsed) {
+            this.emit('newSdoClient', {
+                cobIdRx: parsed[0],
+                cobIdTx: parsed[1],
+                deviceId: parsed[2],
+            });
+        }
     }
 
     /**
@@ -2596,7 +2604,7 @@ class ObjectDictionary extends EventEmitter {
      * - bit 11..28 - CAN extended frame.
      * - bit 29 - Frame type (base or extended).
      * - bit 30 - Dynamically allocated.
-     * - bit 31 - SDO exists / is valid.
+     * - bit 31 - 0 if the SDO exists and is valid, 1 if it does not.
      *
      * Sub-index 3:
      * - bit 0..7 - Node-ID of the SDO server.
@@ -2605,7 +2613,7 @@ class ObjectDictionary extends EventEmitter {
      * @param {number} cobIdTx - COB-ID for outgoing messages (to server).
      * @param {number} cobIdRx - COB-ID for incoming messages (from server).
      * @param {object} [options] - DataObject creation options.
-     * @param {string} [options.index] - DataObject index [0x1200-0x127F].
+     * @param {number} [options.index] - DataObject index [0x1280-0x12FF].
      * @param {string} [options.parameterName] - DataObject name.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
@@ -2669,7 +2677,14 @@ class ObjectDictionary extends EventEmitter {
          * @event ObjectDictionary#newSdoServer
          * @type {object}
          */
-        this.emit('newSdoServer', { deviceId, cobIdRx, cobIdTx });
+        const parsed = this._parseSdoParameter(obj);
+        if (parsed) {
+            this.emit('newSdoServer', {
+                cobIdTx: parsed[0],
+                cobIdRx: parsed[1],
+                deviceId: parsed[2],
+            });
+        }
     }
 
     /**
@@ -3367,7 +3382,8 @@ class ObjectDictionary extends EventEmitter {
      * Parse an SDO client/server parameter object.
      *
      * @param {DataObject} entry - entry to parse.
-     * @returns {null | Array<number>} parsed data.
+     * @returns {null | Array<number>} parsed data, or null if the SDO is not
+     * valid.
      * @since 6.0.0
      * @private
      */
@@ -3385,16 +3401,22 @@ class ObjectDictionary extends EventEmitter {
         if (!subObj2)
             return null;
 
+        // Bit 31 is set when the SDO does not exist. A COB-ID of 0 is NMT,
+        // so it also means that the SDO is not in use.
         const cobIdRx = subObj1.value;
-        if (!cobIdRx || ((cobIdRx >> 29) & 0x1) === 0x1)
+        const cobIdTx = subObj2.value;
+        if (!cobIdRx || !cobIdTx)
+            return null;
+
+        if (((cobIdRx >>> 31) & 0x1) === 0x1
+            || ((cobIdTx >>> 31) & 0x1) === 0x1)
+            return null;
+
+        if (((cobIdRx >> 29) & 0x1) === 0x1
+            || ((cobIdTx >> 29) & 0x1) === 0x1)
             throw new EdsError('CAN extended frames are not supported');
 
         result[0] = cobIdRx & 0x7FF;
-
-        const cobIdTx = subObj2.value;
-        if (!cobIdTx || ((cobIdTx >> 29) & 0x1) === 0x1)
-            throw new EdsError('CAN extended frames are not supported');
-
         result[1] = cobIdTx & 0x7FF;
 
         const subObj3 = entry.at(3);

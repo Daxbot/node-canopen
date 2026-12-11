@@ -5,7 +5,7 @@
  */
 
 const Protocol = require('./protocol');
-const { AccessType } = require('canopen-eds');
+const { AccessType, dataTypeSize } = require('canopen-eds');
 const { ObjectDictionary } = require('../object_dictionary');
 const { SdoCode, SdoTransfer, ClientCommand, ServerCommand } = require('./sdo');
 const calculateCrc = require('../functions/crc');
@@ -128,39 +128,13 @@ class SdoServer extends Protocol {
         if (client === undefined)
             return;
 
+        // An SDO message always has 8 bytes.
+        if (data.length !== 8)
+            return;
+
         if (client.blockTransfer) {
-            // Block transfer in progress
-            if ((data[0] & 0x7f) === client.blockSequence + 1) {
-                client.data = Buffer.concat([client.data, data.slice(1)]);
-                client.blockSequence++;
-                if (data[0] & 0x80) {
-                    client.blockFinished = true;
-                    client.blockTransfer = false;
-                }
-            }
-
-            if (client.blockSequence > 127) {
-                this._abortTransfer(client, SdoCode.BAD_BLOCK_SEQUENCE);
-                return;
-            }
-
-            client.refresh();
-
-            // Awknowledge block
-            if (client.blockFinished
-                || client.blockSequence === this.blockSize) {
-
-                const header = (ServerCommand.BLOCK_DOWNLOAD << 5)
-                    | (2 << 0); // Block download response
-
-                const sendBuffer = Buffer.alloc(8);
-                sendBuffer.writeUInt8(header);
-                sendBuffer.writeInt8(client.blockSequence, 1);
-                sendBuffer.writeUInt8(this.blockSize, 2);
-                client.blockSequence = 0; // Reset sequence
-                this.send(client.cobId, sendBuffer);
-            }
-
+            // Block download, sub-block in progress
+            this._blockDownloadSegment(client, data);
             return;
         }
 
@@ -201,7 +175,10 @@ class SdoServer extends Protocol {
                 }
                 break;
             case ClientCommand.BLOCK_DOWNLOAD:
-                this._blockDownload(client, data);
+                if (data[0] & 0x1)
+                    this._blockDownloadEnd(client, data);
+                else
+                    this._blockDownloadInitiate(client, data);
                 break;
             default:
                 this._abortTransfer(client, SdoCode.BAD_COMMAND);
@@ -239,72 +216,180 @@ class SdoServer extends Protocol {
     }
 
     /**
+     * Find the entry that a transfer addresses. If there is no such entry,
+     * then abort the transfer.
+     *
+     * @param {SdoTransfer} client - SDO context.
+     * @returns {DataObject | null} the entry, or null after an abort.
+     * @fires Protocol#message
+     * @private
+     */
+    _findEntry(client) {
+        let entry = this.od.getEntry(client.index);
+        if (entry === undefined) {
+            this._abortTransfer(client, SdoCode.OBJECT_UNDEFINED);
+            return null;
+        }
+
+        if (entry.subNumber > 0) {
+            entry = entry.at(client.subIndex);
+            if (entry === undefined) {
+                this._abortTransfer(client, SdoCode.BAD_SUB_INDEX);
+                return null;
+            }
+        }
+        else if (client.subIndex !== 0) {
+            // A VAR has only sub-index 0
+            this._abortTransfer(client, SdoCode.BAD_SUB_INDEX);
+            return null;
+        }
+
+        return entry;
+    }
+
+    /**
+     * Find the entry that a download addresses. If the entry does not exist
+     * or the client cannot write it, then abort the transfer.
+     *
+     * @param {SdoTransfer} client - SDO context.
+     * @returns {DataObject | null} the entry, or null after an abort.
+     * @fires Protocol#message
+     * @private
+     */
+    _findWriteEntry(client) {
+        const entry = this._findEntry(client);
+        if (entry === null)
+            return null;
+
+        if (entry.accessType === AccessType.CONSTANT
+            || entry.accessType === AccessType.READ_ONLY) {
+            this._abortTransfer(client, SdoCode.READ_ONLY);
+            return null;
+        }
+
+        return entry;
+    }
+
+    /**
+     * Find the entry that an upload addresses. If the entry does not exist
+     * or the client cannot read it, then abort the transfer.
+     *
+     * @param {SdoTransfer} client - SDO context.
+     * @returns {DataObject | null} the entry, or null after an abort.
+     * @fires Protocol#message
+     * @private
+     */
+    _findReadEntry(client) {
+        const entry = this._findEntry(client);
+        if (entry === null)
+            return null;
+
+        if (entry.accessType === AccessType.WRITE_ONLY) {
+            this._abortTransfer(client, SdoCode.WRITE_ONLY);
+            return null;
+        }
+
+        if (!Buffer.isBuffer(entry.raw)) {
+            // For example a DOMAIN that was never written
+            this._abortTransfer(client, SdoCode.NO_DATA);
+            return null;
+        }
+
+        return entry;
+    }
+
+    /**
+     * Write downloaded data to an entry. If the data does not fit the entry,
+     * then abort the transfer.
+     *
+     * @param {SdoTransfer} client - SDO context.
+     * @param {Buffer} raw - downloaded data.
+     * @returns {boolean} true if the data was written.
+     * @fires Protocol#message
+     * @private
+     */
+    _writeEntry(client, raw) {
+        const entry = this._findWriteEntry(client);
+        if (entry === null)
+            return false;
+
+        // The length must match a data type of fixed length.
+        const size = dataTypeSize(entry.dataType);
+        if (size !== null) {
+            if (raw.length > size) {
+                this._abortTransfer(client, SdoCode.DATA_LONG);
+                return false;
+            }
+
+            if (raw.length < size) {
+                this._abortTransfer(client, SdoCode.DATA_SHORT);
+                return false;
+            }
+        }
+
+        const value = rawToType(raw, entry.dataType);
+        if (entry.highLimit !== undefined && value > entry.highLimit) {
+            this._abortTransfer(client, SdoCode.VALUE_HIGH);
+            return false;
+        }
+
+        if (entry.lowLimit !== undefined && value < entry.lowLimit) {
+            this._abortTransfer(client, SdoCode.VALUE_LOW);
+            return false;
+        }
+
+        entry.raw = Buffer.from(raw);
+        return true;
+    }
+
+    /**
      * Handle ClientCommand.DOWNLOAD_INITIATE.
      *
      * @param {SdoTransfer} client - SDO context.
      * @param {Buffer} data - message data.
      * @fires Protocol#message
+     * @see CiA301 "Protocol SDO download initiate" (§7.2.4.3.3)
      * @private
      */
     _downloadInitiate(client, data) {
+        client.reset();
         client.index = data.readUInt16LE(1);
         client.subIndex = data.readUInt8(3);
 
-        const sendBuffer = Buffer.alloc(8);
+        const entry = this._findWriteEntry(client);
+        if (entry === null)
+            return;
+
+        const sizeIndicated = !!(data[0] & 0x01);
         if (data[0] & 0x02) {
-            // Expedited client
-            let entry = this.od.getEntry(client.index);
-            if (entry === undefined) {
-                this._abortTransfer(client, SdoCode.OBJECT_UNDEFINED);
+            // Expedited transfer
+            let count = 4;
+            if (sizeIndicated) {
+                count = 4 - ((data[0] >> 2) & 3);
+            }
+            else {
+                // The size is not indicated, so use the size of the type.
+                const size = dataTypeSize(entry.dataType);
+                if (size !== null && size < 4)
+                    count = size;
+            }
+
+            if (!this._writeEntry(client, data.subarray(4, 4 + count)))
                 return;
-            }
-
-            if (entry.subNumber > 0) {
-                entry = entry[client.subIndex];
-                if (entry === undefined) {
-                    this._abortTransfer(client, SdoCode.BAD_SUB_INDEX);
-                    return;
-                }
-            }
-
-            if (entry.accessType === AccessType.CONSTANT
-                || entry.accessType === AccessType.READ_ONLY) {
-                this._abortTransfer(client, SdoCode.READ_ONLY);
-                return;
-            }
-
-            const count = (data[0] & 1) ? (4 - ((data[0] >> 2) & 3)) : 4;
-            const raw = Buffer.alloc(count);
-            data.copy(raw, 0, 4, count + 4);
-
-            const value = rawToType(raw, entry.dataType);
-            if (entry.highLimit !== undefined && value > entry.highLimit) {
-                this._abortTransfer(client, SdoCode.VALUE_HIGH);
-                return;
-            }
-
-            if (entry.lowLimit !== undefined && value < entry.lowLimit) {
-                this._abortTransfer(client, SdoCode.VALUE_LOW);
-                return;
-            }
-
-            entry.raw = raw;
-
-            sendBuffer.writeUInt8(ServerCommand.DOWNLOAD_INITIATE << 5);
-            sendBuffer.writeUInt16LE(client.index, 1);
-            sendBuffer.writeUInt8(client.subIndex, 3);
         }
         else {
-            // Segmented client
+            // Segmented transfer
             client.data = Buffer.alloc(0);
-            client.size = 0;
+            client.sizeIndicated = sizeIndicated;
+            client.size = sizeIndicated ? data.readUInt32LE(4) : 0;
             client.toggle = 0;
             client.start();
-
-            sendBuffer.writeUInt8(ServerCommand.DOWNLOAD_INITIATE << 5);
-            sendBuffer.writeUInt16LE(client.index, 1);
-            sendBuffer.writeUInt8(client.subIndex, 3);
         }
+
+        const sendBuffer = Buffer.alloc(8);
+        sendBuffer.writeUInt8(ServerCommand.DOWNLOAD_INITIATE << 5);
+        sendBuffer.writeUInt16LE(client.index, 1);
+        sendBuffer.writeUInt8(client.subIndex, 3);
 
         this.send(client.cobId, sendBuffer);
     }
@@ -315,65 +400,45 @@ class SdoServer extends Protocol {
      * @param {SdoTransfer} client - SDO context.
      * @param {Buffer} data - message data.
      * @fires Protocol#message
+     * @see CiA301 "Protocol SDO upload initiate" (§7.2.4.3.5)
      * @private
      */
     _uploadInitiate(client, data) {
+        client.reset();
         client.index = data.readUInt16LE(1);
         client.subIndex = data.readUInt8(3);
 
-        let entry = this.od.getEntry(client.index);
-        if (entry === undefined) {
-            this._abortTransfer(client, SdoCode.OBJECT_UNDEFINED);
+        const entry = this._findReadEntry(client);
+        if (entry === null)
             return;
-        }
 
-        if (entry.subNumber > 0) {
-            entry = entry[client.subIndex];
-            if (entry === undefined) {
-                this._abortTransfer(client, SdoCode.BAD_SUB_INDEX);
-                return;
-            }
-        }
-
-        if (entry.accessType === AccessType.WRITE_ONLY) {
-            this._abortTransfer(client, SdoCode.WRITE_ONLY);
-            return;
-        }
-
-        if (!Buffer.isBuffer(entry.raw)) {
-            // For example a DOMAIN that was never written
-            this._abortTransfer(client, SdoCode.NO_DATA);
-            return;
-        }
-
+        const raw = entry.raw;
         const sendBuffer = Buffer.alloc(8);
-        if (entry.size <= 4) {
-            // Expedited client
+        sendBuffer.writeUInt16LE(client.index, 1);
+        sendBuffer.writeUInt8(client.subIndex, 3);
+
+        if (raw.length >= 1 && raw.length <= 4) {
+            // Expedited transfer
             const header = (ServerCommand.UPLOAD_INITIATE << 5)
-                | ((4 - entry.size) << 2)
-                | 0x2;
+                | ((4 - raw.length) << 2)   // Number of empty bytes
+                | (1 << 1)                  // Expedited transfer
+                | (1 << 0);                 // Data size indicated
 
             sendBuffer.writeUInt8(header, 0);
-            sendBuffer.writeUInt16LE(client.index, 1);
-            sendBuffer.writeUInt8(client.subIndex, 3);
-
-            entry.raw.copy(sendBuffer, 4);
-
-            if (entry.size < 4)
-                sendBuffer[0] |= ((4 - entry.size) << 2) | 0x1;
+            raw.copy(sendBuffer, 4);
         }
         else {
-            // Segmented client
-            client.data = Buffer.from(entry.raw);
+            // Segmented transfer. Data with a length of 0 cannot use the
+            // expedited transfer.
+            client.data = Buffer.from(raw);
             client.size = 0;
             client.toggle = 0;
             client.start();
 
-            const header = (ServerCommand.UPLOAD_INITIATE << 5) | 0x1;
+            const header = (ServerCommand.UPLOAD_INITIATE << 5)
+                | (1 << 0);                 // Data size indicated
 
             sendBuffer.writeUInt8(header, 0);
-            sendBuffer.writeUInt16LE(client.index, 1);
-            sendBuffer.writeUInt8(client.subIndex, 3);
             sendBuffer.writeUInt32LE(client.data.length, 4);
         }
 
@@ -386,9 +451,16 @@ class SdoServer extends Protocol {
      * @param {SdoTransfer} client - SDO context.
      * @param {Buffer} data - message data.
      * @fires Protocol#message
+     * @see CiA301 "Protocol SDO upload segment" (§7.2.4.3.6)
      * @private
      */
     _uploadSegment(client, data) {
+        if (!client.active) {
+            // No upload was initiated
+            this._abortTransfer(client, SdoCode.BAD_COMMAND);
+            return;
+        }
+
         if ((data[0] & 0x10) !== (client.toggle << 4)) {
             this._abortTransfer(client, SdoCode.TOGGLE_BIT);
             return;
@@ -399,16 +471,23 @@ class SdoServer extends Protocol {
         client.data.copy(
             sendBuffer, 1, client.size, client.size + count);
 
-        let header = (client.toggle << 4) | (7 - count) << 1;
+        client.size += count;
+
+        let header = (ServerCommand.UPLOAD_SEGMENT << 5)
+            | (client.toggle << 4)
+            | ((7 - count) << 1);
+
         if (client.size === client.data.length) {
+            // Last segment
             header |= 1;
             client.resolve();
         }
+        else {
+            client.toggle ^= 1;
+            client.refresh();
+        }
 
         sendBuffer.writeUInt8(header, 0);
-        client.toggle ^= 1;
-        client.size += count;
-        client.refresh();
 
         this.send(client.cobId, sendBuffer);
     }
@@ -419,94 +498,82 @@ class SdoServer extends Protocol {
      * @param {SdoTransfer} client - SDO context.
      * @param {Buffer} data - message data.
      * @fires Protocol#message
+     * @see CiA301 "Protocol SDO download segment" (§7.2.4.3.4)
      * @private
      */
     _downloadSegment(client, data) {
+        if (!client.active) {
+            // No download was initiated
+            this._abortTransfer(client, SdoCode.BAD_COMMAND);
+            return;
+        }
+
         if ((data[0] & 0x10) !== (client.toggle << 4)) {
             this._abortTransfer(client, SdoCode.TOGGLE_BIT);
             return;
         }
 
         const count = (7 - ((data[0] >> 1) & 0x7));
-        const payload = data.slice(1, count + 1);
-        const size = client.data.length + count;
+        const payload = data.subarray(1, count + 1);
 
-        client.data = Buffer.concat([client.data, payload], size);
+        client.data = Buffer.concat([client.data, payload]);
 
+        if (client.sizeIndicated && client.data.length > client.size) {
+            this._abortTransfer(client, SdoCode.DATA_LONG);
+            return;
+        }
+
+        const toggle = client.toggle;
         if (data[0] & 1) {
-            let entry = this.od.getEntry(client.index);
-            if (entry === undefined) {
-                this._abortTransfer(client, SdoCode.OBJECT_UNDEFINED);
+            // Last segment
+            if (client.sizeIndicated && client.data.length < client.size) {
+                this._abortTransfer(client, SdoCode.DATA_SHORT);
                 return;
             }
 
-            if (entry.subNumber > 0) {
-                entry = entry[client.subIndex];
-                if (entry === undefined) {
-                    this._abortTransfer(client, SdoCode.BAD_SUB_INDEX);
-                    return;
-                }
-            }
-
-            if (entry.accessType === AccessType.CONSTANT
-                || entry.accessType === AccessType.READ_ONLY) {
-                this._abortTransfer(client, SdoCode.READ_ONLY);
+            if (!this._writeEntry(client, client.data))
                 return;
-            }
-
-            const raw = Buffer.alloc(size);
-            client.data.copy(raw);
-
-            const value = rawToType(raw, entry.dataType);
-            if (entry.highLimit !== undefined && value > entry.highLimit) {
-                this._abortTransfer(client, SdoCode.VALUE_HIGH);
-                return;
-            }
-
-            if (entry.lowLimit !== undefined && value < entry.lowLimit) {
-                this._abortTransfer(client, SdoCode.VALUE_LOW);
-                return;
-            }
-
-            entry.raw = raw;
 
             client.resolve();
         }
+        else {
+            client.toggle ^= 1;
+            client.refresh();
+        }
 
         const sendBuffer = Buffer.alloc(8);
-        const header = (ServerCommand.DOWNLOAD_SEGMENT << 5)
-            | (client.toggle << 4);
+        const header = (ServerCommand.DOWNLOAD_SEGMENT << 5) | (toggle << 4);
 
         sendBuffer.writeUInt8(header);
-        client.toggle ^= 1;
-        client.refresh();
 
         this.send(client.cobId, sendBuffer);
     }
 
     /**
-     * Download a data block.
+     * Upload a data block.
      *
      * Sub-blocks are scheduled on the event loop to avoid blocking during
      * large transfers.
      *
      * @param {SdoTransfer} client - SDO context.
      * @fires Protocol#message
+     * @see CiA301 "Protocol SDO block upload sub-block" (§7.2.4.3.14)
      * @private
      */
     _blockUploadProcess(client) {
-        if (!client.active) {
+        if (!client.active || !client.blockUpload) {
             // Transfer was interrupted
             return;
         }
 
+        client.cancelBlock();
+
         const sendBuffer = Buffer.alloc(8);
-        const offset = 7 * (client.blockSequence
-            + (client.blockCount * client.blockSize));
+        const offset = client.blockOffset + (7 * client.blockSequence);
 
         sendBuffer[0] = ++client.blockSequence;
         if ((offset + 7) >= client.data.length) {
-            sendBuffer[0] |= 0x80; // Last block
+            sendBuffer[0] |= 0x80; // Last segment
             client.blockFinished = true;
         }
 
@@ -517,11 +584,13 @@ class SdoServer extends Protocol {
         if (!client.blockFinished && client.blockSequence < client.blockSize) {
             if(this._blockInterval === 0) {
                 // Fire segments as fast as possible
-                setImmediate(() => this._blockUploadProcess(client));
+                client.blockImmediate = setImmediate(
+                    () => this._blockUploadProcess(client));
             }
             else {
                 // If blockInterval is undefined, then default to 1 ms
-                setTimeout(() => this._blockUploadProcess(client),
+                client.blockTimer = setTimeout(
+                    () => this._blockUploadProcess(client),
                     this._blockInterval || 1);
             }
         }
@@ -530,47 +599,37 @@ class SdoServer extends Protocol {
     }
 
     /**
-     * Handle ClientCommand.BLOCK_UPLOAD.
+     * Handle ClientCommand.BLOCK_UPLOAD (initiate).
      *
      * @param {SdoTransfer} client - SDO context.
      * @param {Buffer} data - message data.
      * @fires Protocol#message
+     * @see CiA301 "Protocol SDO block upload initiate" (§7.2.4.3.13)
      * @private
      */
     _blockUploadInitiate(client, data) {
+        client.reset();
         client.index = data.readUInt16LE(1);
         client.subIndex = data.readUInt8(3);
-        client.blockSize = data.readUInt32LE(4);
-        client.blockCrc = !!(data[0] & (1 << 2));
 
-        let entry = this.od.getEntry(client.index);
-        if (entry === undefined) {
-            this._abortTransfer(client, SdoCode.OBJECT_UNDEFINED);
+        // Byte 4 is the block size. Byte 5 is the protocol switch
+        // threshold, which this server does not use.
+        const blockSize = data.readUInt8(4);
+        if (blockSize < 1 || blockSize > 127) {
+            this._abortTransfer(client, SdoCode.BAD_BLOCK_SIZE);
             return;
         }
 
-        if (entry.subNumber > 0) {
-            entry = entry[client.subIndex];
-            if (entry === undefined) {
-                this._abortTransfer(client, SdoCode.BAD_SUB_INDEX);
-                return;
-            }
-        }
-
-        if (entry.accessType === AccessType.WRITE_ONLY) {
-            this._abortTransfer(client, SdoCode.WRITE_ONLY);
+        const entry = this._findReadEntry(client);
+        if (entry === null)
             return;
-        }
-
-        if (!Buffer.isBuffer(entry.raw)) {
-            // For example a DOMAIN that was never written
-            this._abortTransfer(client, SdoCode.NO_DATA);
-            return;
-        }
 
         client.data = Buffer.from(entry.raw);
         client.size = 0;
-        client.blockCount = 0;
+        client.blockUpload = true;
+        client.blockSize = blockSize;
+        client.blockCrc = !!(data[0] & (1 << 2));
+        client.blockOffset = 0;
         client.blockSequence = 0;
         client.blockFinished = false;
         client.start();
@@ -590,46 +649,64 @@ class SdoServer extends Protocol {
     }
 
     /**
-     * Handle ClientCommand.BLOCK_UPLOAD.
+     * Handle ClientCommand.BLOCK_UPLOAD (confirm block).
      *
      * @param {SdoTransfer} client - SDO context.
      * @param {Buffer} data - message data.
      * @fires Protocol#message
+     * @see CiA301 "Protocol SDO block upload sub-block" (§7.2.4.3.14)
      * @private
      */
     _blockUploadConfirm(client, data) {
-        // Check that all sub-blocks were received.
-        if (data[1] === client.blockSequence) {
-            client.blockCount += 1;
-            client.blockSequence = 0;
+        if (!client.active || !client.blockUpload) {
+            this._abortTransfer(client, SdoCode.BAD_COMMAND);
+            return;
+        }
 
-            if (client.blockFinished) {
-                // End block upload
-                const sendBuffer = Buffer.alloc(8);
+        client.cancelBlock();
 
-                let header = (ServerCommand.BLOCK_UPLOAD << 5)
-                    | (1 << 0); // End block upload
+        // The client received the segments up to ackseq. The next block
+        // starts with the segment that follows.
+        const ackseq = data[1];
+        if (ackseq > client.blockSequence) {
+            this._abortTransfer(client, SdoCode.BAD_BLOCK_SEQUENCE);
+            return;
+        }
 
-                const emptyBytes = client.data.length % 7;
-                if (emptyBytes)
-                    header |= (7 - emptyBytes) << 2;
+        const complete = (client.blockFinished
+            && ackseq === client.blockSequence);
 
-                sendBuffer.writeUInt8(header);
+        client.blockOffset += (7 * ackseq);
+        client.blockSequence = 0;
 
-                // Write CRC (if supported)
-                if (client.blockCrc) {
-                    const crcValue = calculateCrc(client.data);
-                    sendBuffer.writeUInt16LE(crcValue, 1);
-                }
+        if (complete) {
+            // End block upload
+            const sendBuffer = Buffer.alloc(8);
 
-                client.refresh();
+            // Number of bytes in the last segment that are not data
+            const emptyBytes = (client.data.length === 0)
+                ? 7 : (7 - (client.data.length % 7)) % 7;
 
-                this.send(client.cobId, sendBuffer);
-                return;
+            const header = (ServerCommand.BLOCK_UPLOAD << 5)
+                | (emptyBytes << 2)
+                | (1 << 0); // End block upload
+
+            sendBuffer.writeUInt8(header);
+
+            // Write CRC (if supported)
+            if (client.blockCrc) {
+                const crcValue = calculateCrc(client.data);
+                sendBuffer.writeUInt16LE(crcValue, 1);
             }
+
+            client.refresh();
+
+            this.send(client.cobId, sendBuffer);
+            return;
         }
 
         // Update block size for next transfer.
+        client.blockFinished = false;
         client.blockSize = data[2];
         if (client.blockSize < 1 || client.blockSize > 127) {
             this._abortTransfer(client, SdoCode.BAD_BLOCK_SIZE);
@@ -641,10 +718,10 @@ class SdoServer extends Protocol {
     }
 
     /**
-     * Handle ClientCommand.BLOCK_UPLOAD.
+     * Handle ClientCommand.BLOCK_UPLOAD (end).
      *
      * @param {SdoTransfer} client - SDO context.
-     * @fires Protocol#message
+     * @see CiA301 "Protocol SDO block upload end" (§7.2.4.3.15)
      * @private
      */
     _blockUploadEnd(client) {
@@ -652,23 +729,119 @@ class SdoServer extends Protocol {
     }
 
     /**
-     * Handle ClientCommand.BLOCK_DOWNLOAD.
+     * Handle ClientCommand.BLOCK_DOWNLOAD (initiate).
      *
      * @param {SdoTransfer} client - SDO context.
      * @param {Buffer} data - message data.
      * @fires Protocol#message
+     * @see CiA301 "Protocol SDO block download initiate" (§7.2.4.3.9)
      * @private
      */
-    _blockDownload(client, data) {
-        if (client.blockFinished) {
-            // Number of bytes that do not contain segment data
-            const count = (data[0] >> 2) & 7;
-            if (count) {
-                const size = client.data.length - count;
-                client.data = client.data.slice(0, size);
-            }
+    _blockDownloadInitiate(client, data) {
+        client.reset();
+        client.index = data.readUInt16LE(1);
+        client.subIndex = data.readUInt8(3);
 
-            // Check size
+        if (this._findWriteEntry(client) === null)
+            return;
+
+        client.sizeIndicated = !!(data[0] & (1 << 1));
+        client.size = client.sizeIndicated ? data.readUInt32LE(4) : 0;
+        client.data = Buffer.alloc(0);
+        client.blockTransfer = true;
+        client.blockSize = this.blockSize;
+        client.blockSequence = 0;
+        client.blockFinished = false;
+        client.blockCrc = !!(data[0] & (1 << 2));
+
+        // Confirm transfer
+        const header = (ServerCommand.BLOCK_DOWNLOAD << 5)
+            | (1 << 2); // CRC supported
+
+        const sendBuffer = Buffer.alloc(8);
+        sendBuffer.writeUInt8(header);
+        sendBuffer.writeUInt16LE(client.index, 1);
+        sendBuffer.writeUInt8(client.subIndex, 3);
+        sendBuffer.writeUInt8(client.blockSize, 4);
+        client.start();
+        this.send(client.cobId, sendBuffer);
+    }
+
+    /**
+     * Handle a segment of a block download.
+     *
+     * @param {SdoTransfer} client - SDO context.
+     * @param {Buffer} data - message data.
+     * @fires Protocol#message
+     * @see CiA301 "Protocol SDO block download sub-block" (§7.2.4.3.10)
+     * @private
+     */
+    _blockDownloadSegment(client, data) {
+        if (data[0] === 0x80) {
+            // There is no sequence number 0, so this is an abort.
+            client.reject();
+            return;
+        }
+
+        const sequence = data[0] & 0x7f;
+        const last = !!(data[0] & 0x80);
+
+        if (sequence === client.blockSequence + 1) {
+            client.data = Buffer.concat([client.data, data.subarray(1)]);
+            client.blockSequence = sequence;
+            if (last)
+                client.blockFinished = true;
+        }
+
+        client.refresh();
+
+        // If a segment was lost, then wait for the end of the block and
+        // tell the client which segment was the last good one.
+        if (!last && sequence < client.blockSize)
+            return;
+
+        if (client.blockFinished)
+            client.blockTransfer = false;
+
+        // Acknowledge block
+        const header = (ServerCommand.BLOCK_DOWNLOAD << 5)
+            | (2 << 0); // Block download response
+
+        const sendBuffer = Buffer.alloc(8);
+        sendBuffer.writeUInt8(header);
+        sendBuffer.writeUInt8(client.blockSequence, 1);
+
+        // The block size can change with each block.
+        client.blockSize = this.blockSize;
+        sendBuffer.writeUInt8(client.blockSize, 2);
+        client.blockSequence = 0; // Reset sequence
+        this.send(client.cobId, sendBuffer);
+    }
+
+    /**
+     * Handle ClientCommand.BLOCK_DOWNLOAD (end).
+     *
+     * @param {SdoTransfer} client - SDO context.
+     * @param {Buffer} data - message data.
+     * @fires Protocol#message
+     * @see CiA301 "Protocol SDO block download end" (§7.2.4.3.11)
+     * @private
+     */
+    _blockDownloadEnd(client, data) {
+        if (!client.active || !client.blockFinished) {
+            this._abortTransfer(client, SdoCode.BAD_COMMAND);
+            return;
+        }
+
+        // Number of bytes that do not contain segment data
+        const count = (data[0] >> 2) & 7;
+        if (count) {
+            const size = Math.max(0, client.data.length - count);
+            client.data = client.data.subarray(0, size);
+        }
+
+        // Check size (if indicated)
+        if (client.sizeIndicated) {
             if (client.data.length < client.size) {
                 this._abortTransfer(client, SdoCode.DATA_SHORT);
                 return;
@@ -678,87 +851,31 @@ class SdoServer extends Protocol {
                 this._abortTransfer(client, SdoCode.DATA_LONG);
                 return;
             }
-
-            // Check CRC (if supported)
-            if (client.blockCrc) {
-                const crcValue = data.readUInt16LE(1);
-                if (crcValue !== calculateCrc(client.data)) {
-                    this._abortTransfer(client, SdoCode.BAD_BLOCK_CRC);
-                    return;
-                }
-            }
-
-            // Get entry
-            let entry = this.od.getEntry(client.index);
-            if (entry === undefined) {
-                this._abortTransfer(client, SdoCode.OBJECT_UNDEFINED);
-                return;
-            }
-
-            if (entry.subNumber > 0) {
-                entry = entry[client.subIndex];
-                if (entry === undefined) {
-                    this._abortTransfer(client, SdoCode.BAD_SUB_INDEX);
-                    return;
-                }
-            }
-
-            // Check that the entry has write access
-            if (entry.accessType === AccessType.CONSTANT
-                || entry.accessType === AccessType.READ_ONLY) {
-                this._abortTransfer(client, SdoCode.READ_ONLY);
-                return;
-            }
-
-            // Check value limits
-            const value = rawToType(client.data, entry.dataType);
-            if (entry.highLimit !== undefined && value > entry.highLimit) {
-                this._abortTransfer(client, SdoCode.VALUE_HIGH);
-                return;
-            }
-
-            if (entry.lowLimit !== undefined && value < entry.lowLimit) {
-                this._abortTransfer(client, SdoCode.VALUE_LOW);
-                return;
-            }
-
-            // Write new data
-            entry.raw = client.data;
-
-            // End transfer
-            const header = (ServerCommand.BLOCK_DOWNLOAD << 5)
-                | (1 << 0); // End block download
-
-            const sendBuffer = Buffer.alloc(8);
-            sendBuffer.writeUInt8(header);
-
-            this.send(client.cobId, sendBuffer);
-
-            client.resolve(); // Resolve the promise
         }
-        else {
-            // Initiate block transfer
-            client.index = data.readUInt16LE(1);
-            client.subIndex = data.readUInt8(3);
-            client.size = data.readUInt32LE(4);
-            client.data = Buffer.alloc(0);
-            client.blockTransfer = true;
-            client.blockSequence = 0;
-            client.blockFinished = false;
-            client.blockCrc = !!(data[0] & (1 << 2));
 
-            // Confirm transfer
-            const header = (ServerCommand.BLOCK_DOWNLOAD << 5)
-                | (1 << 2); // CRC supported
-
-            const sendBuffer = Buffer.alloc(8);
-            sendBuffer.writeUInt8(header);
-            sendBuffer.writeUInt16LE(client.index, 1);
-            sendBuffer.writeUInt8(client.subIndex, 3);
-            sendBuffer.writeUInt8(this.blockSize, 4);
-            client.start();
-            this.send(client.cobId, sendBuffer);
+        // Check CRC (if supported)
+        if (client.blockCrc) {
+            const crcValue = data.readUInt16LE(1);
+            if (crcValue !== calculateCrc(client.data)) {
+                this._abortTransfer(client, SdoCode.BAD_BLOCK_CRC);
+                return;
+            }
         }
+
+        // Write new data
+        if (!this._writeEntry(client, client.data))
+            return;
+
+        // End transfer
+        const header = (ServerCommand.BLOCK_DOWNLOAD << 5)
+            | (1 << 0); // End block download
+
+        const sendBuffer = Buffer.alloc(8);
+        sendBuffer.writeUInt8(header);
+
+        this.send(client.cobId, sendBuffer);
+
+        client.resolve(); // Resolve the promise
     }
 
     /**
@@ -767,6 +884,7 @@ class SdoServer extends Protocol {
      * @param {SdoTransfer} transfer - SDO context.
      * @param {SdoCode} code - SDO abort code.
      * @fires Protocol#message
+     * @see CiA301 "Protocol SDO abort transfer" (§7.2.4.3.17)
      * @private
      */
     _abortTransfer(transfer, code) {
