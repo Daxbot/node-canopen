@@ -40,6 +40,36 @@ function copyModel(value) {
 }
 
 /**
+ * Replace the $NODEID term of a default value with the node id.
+ *
+ * A default value can be a sum of integers and one $NODEID term, for example
+ * "$NODEID+0x600". A value that has no $NODEID term is returned as it is.
+ *
+ * @param {*} value - default value.
+ * @param {number} nodeId - node id, or 0 if the node has no id.
+ * @returns {*} the default value to convert to raw data.
+ * @see CiA306 "Object descriptions" (§4.6.3)
+ * @private
+ */
+function resolveDefault(value, nodeId) {
+    if (typeof value !== 'string' || !/\$NODEID/i.test(value))
+        return value;
+
+    let sum = 0;
+    for (const term of value.split('+')) {
+        if (/^\s*\$NODEID\s*$/i.test(term))
+            sum += nodeId || 0;
+        else
+            sum += Number(term);
+    }
+
+    if (Number.isNaN(sum))
+        throw new EdsError(`bad default value (${value})`);
+
+    return sum;
+}
+
+/**
  * Return true if a value looks like a canopen-eds model object.
  *
  * @param {*} value - value to test.
@@ -183,11 +213,12 @@ function entryToModel(obj, original = {}) {
  * @param {boolean} data.compactSubObj - use the compact sub-object format.
  * @param {number | string | Date} data.defaultValue - default value.
  * @param {number} data.scaleFactor - optional multiplier for numeric types.
+ * @param {number} [nodeId] - node id that replaces $NODEID in a default value.
  * @fires DataObject#update
  * @see CiA306 "Object descriptions" (§4.6.3)
  */
 class DataObject extends EventEmitter {
-    constructor(key, data) {
+    constructor(key, data, nodeId = 0) {
         super();
 
         // subNumber is a computed getter, so do not copy it.
@@ -196,6 +227,13 @@ class DataObject extends EventEmitter {
         Object.assign(this, rest);
         Object.defineProperty(this, 'parent', {
             value: null,
+            writable: true,
+            enumerable: false,
+            configurable: true,
+        });
+
+        Object.defineProperty(this, '_nodeId', {
+            value: nodeId || 0,
             writable: true,
             enumerable: false,
             configurable: true,
@@ -240,7 +278,7 @@ class DataObject extends EventEmitter {
                 }
 
                 // Create raw data buffer
-                this._raw = typeToRaw(this.defaultValue, this.dataType);
+                this._raw = this._defaultRaw();
                 break;
             case ObjectType.DEFSTRUCT:
             case ObjectType.ARRAY:
@@ -303,7 +341,7 @@ class DataObject extends EventEmitter {
                     parameterName: 'Max sub-index',
                     objectType: ObjectType.VAR,
                     dataType: DataType.UNSIGNED8,
-                    accessType: AccessType.READ_WRITE,
+                    accessType: AccessType.READ_ONLY,
                 });
 
                 break;
@@ -614,7 +652,7 @@ class DataObject extends EventEmitter {
             throw new TypeError('not an Array type');
 
         const key = this.key + 'sub' + subIndex;
-        const entry = new DataObject(key, data);
+        const entry = new DataObject(key, data, this._nodeId);
         Object.defineProperty(entry, 'parent', {
             value: this,
             writable: true,
@@ -660,6 +698,51 @@ class DataObject extends EventEmitter {
         }
 
         return obj;
+    }
+
+    /**
+     * Get the default value as raw data.
+     *
+     * @returns {Buffer} raw data.
+     * @private
+     */
+    _defaultRaw() {
+        return typeToRaw(
+            resolveDefault(this.defaultValue, this._nodeId), this.dataType);
+    }
+
+    /**
+     * Set the node id that replaces $NODEID in the default value.
+     *
+     * A value that is still at its default follows the new node id. A value
+     * that was changed is kept.
+     *
+     * @param {number} nodeId - node id, or 0 if the node has no id.
+     * @private
+     */
+    _setNodeId(nodeId) {
+        nodeId = nodeId || 0;
+
+        if (this._subObjects) {
+            this._nodeId = nodeId;
+            for (const sub of this._subObjects.values())
+                sub._setNodeId(nodeId);
+
+            return;
+        }
+
+        const usesNodeId = typeof this.defaultValue === 'string'
+            && /\$NODEID/i.test(this.defaultValue);
+
+        if (!usesNodeId || !Buffer.isBuffer(this._raw)) {
+            this._nodeId = nodeId;
+            return;
+        }
+
+        const atDefault = Buffer.compare(this._raw, this._defaultRaw()) === 0;
+        this._nodeId = nodeId;
+        if (atDefault)
+            this.raw = this._defaultRaw();
     }
 
     /**
@@ -717,6 +800,24 @@ class ObjectDictionary extends EventEmitter {
 
     [Symbol.iterator]() {
         return this.values();
+    }
+
+    /**
+     * The node id that replaces $NODEID in the default values, or 0 if the
+     * node has no id. A Device sets this value from its own id.
+     *
+     * @type {number}
+     * @see CiA306 "Object descriptions" (§4.6.3)
+     * @since 7.0.0
+     */
+    get nodeId() {
+        return this._nodeId;
+    }
+
+    set nodeId(value) {
+        this._nodeId = value || 0;
+        for (const entry of this.values())
+            entry._setNodeId(this._nodeId);
     }
 
     /**
@@ -865,6 +966,7 @@ class ObjectDictionary extends EventEmitter {
         this._modelObjects = model.objects || {};
 
         this._dataObjects = {};
+        this._nodeId = 0;
         this.nameLookup = {};
 
         for (const [key, entry] of Object.entries(this._modelObjects)) {
@@ -902,6 +1004,9 @@ class ObjectDictionary extends EventEmitter {
                 const maxSubIndex = parseInt(subs[0].defaultValue);
                 if (maxSubIndex > parent.at(0).value)
                     parent.at(0).value = maxSubIndex;
+
+                if (subs[0].accessType !== undefined)
+                    parent.at(0).accessType = subs[0].accessType;
             }
         }
     }
@@ -956,7 +1061,7 @@ class ObjectDictionary extends EventEmitter {
             if (obj.defaultValue === undefined || obj.defaultValue === null)
                 return;
 
-            obj.raw = typeToRaw(obj.defaultValue, obj.dataType);
+            obj.raw = obj._defaultRaw();
         };
 
         for (const entry of this.values()) {
@@ -1035,7 +1140,7 @@ class ObjectDictionary extends EventEmitter {
         if (this._dataObjects[key] !== undefined)
             throw new EdsError(`${key} already exists`);
 
-        const entry = new DataObject(key, data);
+        const entry = new DataObject(key, data, this._nodeId);
 
         /**
          * A DataObject was added to the Eds.
@@ -1381,6 +1486,9 @@ class ObjectDictionary extends EventEmitter {
                 parameterName: 'Pre-defined error field',
                 objectType: ObjectType.ARRAY,
             });
+
+            // A write of 0 to sub-index 0 clears the history.
+            obj1003.at(0).accessType = AccessType.READ_WRITE;
         }
 
         while (length < obj1003.subNumber - 1) {
@@ -2764,6 +2872,9 @@ class ObjectDictionary extends EventEmitter {
             parameterName: mapName,
         });
 
+        // Sub-index 0 is the number of mapped objects, which can change.
+        mapObj.at(0).accessType = options.accessType || AccessType.READ_WRITE;
+
         for (let i = 0; i < pdo.dataObjects.length; ++i) {
             const entry = pdo.dataObjects[i];
             const value = (entry.index << 16)
@@ -3009,6 +3120,9 @@ class ObjectDictionary extends EventEmitter {
             objectType: ObjectType.RECORD,
             parameterName: mapName,
         });
+
+        // Sub-index 0 is the number of mapped objects, which can change.
+        mapEntry.at(0).accessType = options.accessType || AccessType.READ_WRITE;
 
         for (let i = 0; i < pdo.dataObjects.length; ++i) {
             const entry = pdo.dataObjects[i];

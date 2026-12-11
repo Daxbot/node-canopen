@@ -96,6 +96,7 @@ class Device extends EventEmitter {
 
     set id(value) {
         this._id = value;
+        this.od.nodeId = value;
         this.nmt.deviceId = value;
     }
 
@@ -269,6 +270,10 @@ class Device extends EventEmitter {
         let remote = args.od;
         if (typeof remote === 'string')
             remote = ObjectDictionary.fromFile(remote);
+
+        // The remote default values can have a $NODEID term.
+        if (args.id)
+            remote.nodeId = args.id;
 
         if (!args.skipEmcy) {
             // Map EMCY producer -> consumer

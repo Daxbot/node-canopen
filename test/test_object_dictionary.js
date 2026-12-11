@@ -360,6 +360,24 @@ describe('ObjectDictionary', function () {
             expect(entry[0].value).to.equal(0);
         });
 
+        it('should take the access of sub-entry 0 from the model', function () {
+            const model = new Eds().model;
+            model.objects[0x1018].subObjects[0].accessType
+                = AccessType.CONSTANT;
+
+            const loaded = new ObjectDictionary(model);
+            expect(loaded.getEntry(0x1018).at(0).accessType)
+                .to.equal(AccessType.CONSTANT);
+
+            // The default is read-only.
+            const obj = loaded.addEntry(0x2000, {
+                parameterName: 'ARRAY',
+                objectType: ObjectType.ARRAY,
+            });
+
+            expect(obj.at(0).accessType).to.equal(AccessType.READ_ONLY);
+        });
+
         it('should get a sub-entry', function () {
             const sub = od.addSubEntry(0x2000, 1, sub8);
 
@@ -422,6 +440,39 @@ describe('ObjectDictionary', function () {
         it('should start with the default value', function () {
             expect(obj.value).to.equal(2);
             expect(obj.raw).to.deep.equal(Buffer.from([2, 0]));
+        });
+
+        it('should replace $NODEID in a default value', function () {
+            const cobId = od.addEntry(0x2001, {
+                parameterName: 'COB-ID',
+                dataType: DataType.UNSIGNED32,
+                defaultValue: '$NODEID+0x600',
+            });
+
+            expect(cobId.value).to.equal(0x600);
+
+            od.nodeId = 0x0A;
+            expect(cobId.value).to.equal(0x60A);
+
+            // A new entry uses the node id.
+            const other = od.addEntry(0x2002, {
+                parameterName: 'COB-ID 2',
+                dataType: DataType.UNSIGNED32,
+                defaultValue: '0x80000200 + $NODEID',
+            });
+
+            expect(other.value).to.equal(0x8000020A);
+
+            // A value that was changed does not follow the node id.
+            cobId.value = 0x123;
+            od.nodeId = 0x0B;
+            expect(cobId.value).to.equal(0x123);
+            expect(other.value).to.equal(0x8000020B);
+
+            od.reset();
+            expect(cobId.value).to.equal(0x60B);
+            expect(od.toModel().objects[0x2001].defaultValue)
+                .to.equal('$NODEID+0x600');
         });
 
         it('should convert between the value and the raw data', function () {
