@@ -156,6 +156,20 @@ describe('Device', function () {
             expect(device.getValue(0x2000)).to.equal(7);
         });
 
+        it('should ignore remote and extended frames', function () {
+            const device = createDevice({ id: 0xA });
+            device.start();
+
+            // An NMT start command, but not in a standard data frame
+            const data = Buffer.from([1, 0]);
+            device.receive({ id: 0x0, data, rtr: true });
+            device.receive({ id: 0x0, data, ext: true });
+            expect(device.state).to.equal(NmtState.PRE_OPERATIONAL);
+
+            device.receive({ id: 0x0, data });
+            expect(device.state).to.equal(NmtState.OPERATIONAL);
+        });
+
         it('should remove its listeners when it stops', function () {
             const device = createDevice({ id: 0xA });
             device.od.setHeartbeatProducerTime(100);
