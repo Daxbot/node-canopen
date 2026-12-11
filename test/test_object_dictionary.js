@@ -664,6 +664,22 @@ describe('ObjectDictionary', function () {
             ]);
         });
 
+        it('should keep errors when 0x1003 has fewer sub-entries than sub-index 0', function () {
+            const od = new ObjectDictionary();
+            od.setErrorHistoryLength(2);
+
+            // Sub-index 0 says 4, but only sub-entries 1 and 2 exist.
+            od.getEntry(0x1003).at(0).value = 4;
+
+            od.pushErrorHistory(0x1000);
+            od.pushErrorHistory(0x2000);
+            od.pushErrorHistory(0x3000);
+            expect(od.getErrorHistory()).to.deep.equal([
+                { code: 0x3000, info: 0 },
+                { code: 0x2000, info: 0 },
+            ]);
+        });
+
         it('should keep the COB-ID and the flags of SYNC apart (0x1005)', function () {
             const od = new ObjectDictionary();
             expect(od.getSyncCobId()).to.equal(null);
@@ -777,6 +793,29 @@ describe('ObjectDictionary', function () {
 
             od.removeEmcyConsumer(0x8B);
             expect(od.getEmcyConsumers()).to.deep.equal([0x8C]);
+        });
+
+        it('should use the node-ID as the sub-index of 0x1028', function () {
+            const od = new ObjectDictionary();
+
+            od.addEmcyConsumer(0x8C);
+            expect(od.getSubEntry(0x1028, 0x0C).value).to.equal(0x8C);
+
+            // A COB-ID that has no node-ID uses the first free sub-index.
+            od.addEmcyConsumer(0x123);
+            expect(od.getSubEntry(0x1028, 1).value).to.equal(0x123);
+
+            od.addEmcyConsumer(0x8D, { subIndex: 5 });
+            expect(od.getSubEntry(0x1028, 5).value).to.equal(0x8D);
+        });
+
+        it('should clear the error history (0x1003)', function () {
+            const od = new ObjectDictionary();
+            od.setErrorHistoryLength(2);
+            od.pushErrorHistory(0x1000);
+
+            od.clearErrorHistory();
+            expect(od.getErrorHistory()).to.deep.equal([]);
         });
     });
 

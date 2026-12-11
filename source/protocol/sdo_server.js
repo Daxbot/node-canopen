@@ -267,22 +267,41 @@ class SdoServer extends Protocol {
             return null;
         }
 
+        // A client can only clear the pre-defined error field.
+        if (client.index === 0x1003 && client.subIndex !== 0) {
+            this._abortTransfer(client, SdoCode.READ_ONLY);
+            return null;
+        }
+
         return entry;
     }
 
     /**
-     * Find the entry that an upload addresses. If the entry does not exist
+     * Read the data that an upload addresses. If the entry does not exist
      * or the client cannot read it, then abort the transfer.
      *
      * @param {SdoTransfer} client - SDO context.
-     * @returns {DataObject | null} the entry, or null after an abort.
+     * @returns {Buffer | null} the data, or null after an abort.
      * @fires Protocol#message
      * @private
      */
-    _findReadEntry(client) {
+    _readEntry(client) {
         const entry = this._findEntry(client);
         if (entry === null)
             return null;
+
+        if (client.index === 0x1003) {
+            // Sub-index 0 of the pre-defined error field is the number
+            // of errors. A sub-index after the last error has no data.
+            const count = this.od.getErrorHistory().length;
+            if (client.subIndex === 0)
+                return Buffer.from([count]);
+
+            if (client.subIndex > count) {
+                this._abortTransfer(client, SdoCode.NO_DATA);
+                return null;
+            }
+        }
 
         if (entry.accessType === AccessType.WRITE_ONLY) {
             this._abortTransfer(client, SdoCode.WRITE_ONLY);
@@ -295,7 +314,7 @@ class SdoServer extends Protocol {
             return null;
         }
 
-        return entry;
+        return entry.raw;
     }
 
     /**
@@ -336,6 +355,18 @@ class SdoServer extends Protocol {
         if (entry.lowLimit !== undefined && value < entry.lowLimit) {
             this._abortTransfer(client, SdoCode.VALUE_LOW);
             return false;
+        }
+
+        if (client.index === 0x1003) {
+            // A write of 0 to sub-index 0 clears the pre-defined error
+            // field. No other value is permitted.
+            if (value !== 0) {
+                this._abortTransfer(client, SdoCode.BAD_VALUE);
+                return false;
+            }
+
+            this.od.clearErrorHistory();
+            return true;
         }
 
         entry.raw = Buffer.from(raw);
@@ -408,11 +439,10 @@ class SdoServer extends Protocol {
         client.index = data.readUInt16LE(1);
         client.subIndex = data.readUInt8(3);
 
-        const entry = this._findReadEntry(client);
-        if (entry === null)
+        const raw = this._readEntry(client);
+        if (raw === null)
             return;
 
-        const raw = entry.raw;
         const sendBuffer = Buffer.alloc(8);
         sendBuffer.writeUInt16LE(client.index, 1);
         sendBuffer.writeUInt8(client.subIndex, 3);
@@ -620,11 +650,11 @@ class SdoServer extends Protocol {
             return;
         }
 
-        const entry = this._findReadEntry(client);
-        if (entry === null)
+        const raw = this._readEntry(client);
+        if (raw === null)
             return;
 
-        client.data = Buffer.from(entry.raw);
+        client.data = Buffer.from(raw);
         client.size = 0;
         client.blockUpload = true;
         client.blockSize = blockSize;

@@ -1405,6 +1405,9 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1003 - Pre-defined error field.
      *
+     * The newest error is first. The list ends at the first sub-entry that
+     * has no error.
+     *
      * @returns {Array<object>} [{ code, info } ... ]
      * @since 6.0.0
      */
@@ -1416,16 +1419,38 @@ class ObjectDictionary extends EventEmitter {
             const maxSubIndex = obj1003.at(0).value;
             for (let i = 1; i <= maxSubIndex; ++i) {
                 const subObj = obj1003.at(i);
+                if (!subObj || subObj.raw.length < 4)
+                    break;
+
                 const code = subObj.raw.readUInt16LE(0);
                 const info = subObj.raw.readUInt16LE(2);
+                if (!code)
+                    break;
 
-                if (code)
-                    history.push({ code, info });
+                history.push({ code, info });
             }
         }
 
         return history;
+    }
 
+    /**
+     * Remove all errors from object 0x1003 - Pre-defined error field.
+     *
+     * An SDO client does this with a write of 0 to sub-index 0.
+     *
+     * @since 7.0.0
+     */
+    clearErrorHistory() {
+        const obj1003 = this.getEntry(0x1003);
+        if (!obj1003)
+            return;
+
+        const maxSubIndex = obj1003.at(0).value;
+        for (let i = 1; i <= maxSubIndex; ++i) {
+            if (obj1003.at(i))
+                obj1003.at(i).raw = Buffer.alloc(4);
+        }
     }
 
     /**
@@ -1442,13 +1467,19 @@ class ObjectDictionary extends EventEmitter {
         if (!obj1003)
             throw new EdsError();
 
+        // Sub-index 0 can be more than the highest sub-entry that exists, so
+        // the history ends at the first sub-entry that is missing.
         const maxSubIndex = obj1003.at(0).value;
-        if (maxSubIndex > 1) {
-            // Shift buffers
-            for (let i = maxSubIndex; i > 1; --i)
-                obj1003.at(i).raw = obj1003.at(i - 1).raw;
+        let length = 0;
+        while (length < maxSubIndex && obj1003.at(length + 1))
+            ++length;
 
-        }
+        if (length < 1)
+            return; // The history has no room
+
+        // Shift buffers
+        for (let i = length; i > 1; --i)
+            obj1003.at(i).raw = obj1003.at(i - 1).raw;
 
         // Write new value to sub-index 1
         const raw = Buffer.alloc(4);
@@ -2330,9 +2361,13 @@ class ObjectDictionary extends EventEmitter {
 
     /**
      * Add an entry to object 0x1028 - Emergency consumer object.
-     * - bit 0..11 - CAN-ID.
-     * - bit 16..23 - Reserved (0x00).
+     * - bit 0..10 - CAN-ID.
+     * - bit 11..30 - Reserved (0x00).
      * - bit 31 - 0 = valid, 1 = invalid.
+     *
+     * The sub-index is the node-ID of the emergency producer. For a COB-ID
+     * in the range 0x81 to 0xFF the default sub-index is the COB-ID minus
+     * 0x80. For other COB-IDs the default is the first free sub-index.
      *
      * @param {number} cobId - COB-ID to add.
      * @param {object} [options] - DataObject creation options.
@@ -2363,9 +2398,15 @@ class ObjectDictionary extends EventEmitter {
         }
 
         let subIndex = options.subIndex;
+        if (!subIndex && cobId > 0x80 && cobId <= 0xFF) {
+            // The sub-index is the node-ID of the producer
+            if (obj1028.at(cobId - 0x80) === undefined)
+                subIndex = cobId - 0x80;
+        }
+
         if (!subIndex) {
             // Find first empty index
-            for (let i = 1; i <= 255; ++i) {
+            for (let i = 1; i <= 127; ++i) {
                 if (obj1028.at(i) === undefined) {
                     subIndex = i;
                     break;
