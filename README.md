@@ -104,7 +104,12 @@ valid 'Emergency consumer object entry' is present, the Emcy module will emit
   0x1014  | COB_ID EMCY               | :heavy_check_mark:
   0x1015  | Inhibit time EMCY         | :heavy_check_mark:
   0x1028  | Emergency consumer object | :heavy_check_mark:
-  0x1029  | Error behavior object     | :x:
+  0x1029  | Error behavior object     | :heavy_check_mark:
+
+The Device uses only sub-index 1 (communication error) of object 0x1029. On
+a heartbeat time-out or a life guarding error, the value selects the NMT
+state that the device enters. If the object does not exist, a device in NMT
+state operational enters NMT state pre-operational.
 
 [2]: https://daxbot.github.io/node-canopen/Emcy.html#write
 [3]: https://daxbot.github.io/node-canopen/Emcy.html#event:emergency
