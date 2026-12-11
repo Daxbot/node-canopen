@@ -269,11 +269,15 @@ class Pdo extends Protocol {
                 if (!object)
                     continue;
 
-                const lastValue = object.value;
-                data.copy(object.raw, 0, offset, offset + size);
+                const raw = Buffer.from(object.raw);
+                data.copy(raw, 0, offset, offset + size);
 
-                if (!updated && lastValue !== object.value)
+                // Set a new buffer, so that the object emits the update
+                // event if the value changed.
+                if (Buffer.compare(raw, object.raw) !== 0) {
+                    object.raw = raw;
                     updated = true;
+                }
             }
 
             if (updated)

@@ -99,6 +99,28 @@ describe('Pdo', function () {
             expect(consumer.getValue(0x2002, 1)).to.equal(0x01020304);
         });
 
+        it('should emit update for each value that an RPDO changes',
+            async function () {
+                const updates = record(consumer.od, 'update');
+                const word = record(consumer.od.getEntry(0x2001), 'update');
+                const received = waitFor(consumer.pdo, 'pdo');
+
+                producer.setValue(0x2001, 0, -2);
+                producer.setValue(0x2002, 1, 5);
+                await received;
+
+                // The byte at 0x2000 did not change.
+                expect(updates.map((obj) => obj.key))
+                    .to.deep.equal(['2001', '2002sub1']);
+                expect(word).to.have.lengthOf(1);
+                expect(word[0].value).to.equal(-2);
+
+                // The same values again are not a change.
+                producer.pdo.write(1);
+                await settle();
+                expect(updates).to.have.lengthOf(2);
+            });
+
         it('should send changes made together in one message',
             async function () {
                 producer.setValue(0x2000, 0, 1);

@@ -139,6 +139,10 @@ throws an error with the code `ERR_NO_NODE_ID`.
 
 18. The ObjectDictionary emits an `update` event when the value of an entry
 or a sub-entry changes. You do not need a listener on each DataObject.
+An RPDO that changes a value also emits the `update` event of the DataObject
+and of the ObjectDictionary. In version 6, an RPDO emitted only the `pdo`
+event. If an event-driven TPDO maps the same object, the device now sends
+that TPDO when the RPDO changes the value.
 
 ### NMT
 
