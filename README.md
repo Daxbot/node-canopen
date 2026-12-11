@@ -394,6 +394,9 @@ of ObjectDictionary.toModel() to serializeEds() from
 from [canopen-xdd](https://www.npmjs.com/package/canopen-xdd). Device
 configuration files (DCF) are not currently supported.
 
+To create or edit an EDS file, you can use the online editor here:
+[node-canopen-editor](https://daxbot.github.io/node-canopen-editor/)
+
 ObjectDictionary provides setters for many of the communication profile
 objects that are defined in CiA 301. Most of the protocol objects require one
 or more entries in the ObjectDictionary before they can function. Typically
