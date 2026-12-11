@@ -163,6 +163,19 @@ describe('ObjectDictionary', function () {
             expect(saved[0x2001].highLimit).to.equal('$NODEID+0x80');
         });
 
+        it('should keep a new sub-entry after a reset', function () {
+            const od = new ObjectDictionary(new Eds());
+            od.addHeartbeatConsumer(0x10, 100, { saveDefault: true });
+
+            const text = serializeEds(od.toModel());
+            const loaded = new ObjectDictionary(parseEds(text));
+            loaded.addHeartbeatConsumer(0x11, 200);
+            loaded.reset();
+
+            expect(loaded.getHeartbeatConsumers().map((c) => c.nodeId))
+                .to.deep.equal([0x10, 0x11]);
+        });
+
         it('should round-trip through an EDS file', function () {
             const od = new ObjectDictionary(new Eds({ baudRates: [500000] }));
             od.addTransmitPdo({
@@ -392,9 +405,11 @@ describe('ObjectDictionary', function () {
             // A master clears the mapping.
             od.getEntry(0x1A00).at(0).value = 0;
 
+            // The model has the default count, which is 1.
             const subs = od.toModel().objects[0x1A00].subObjects;
             expect(subs[1]).to.not.equal(undefined);
-            expect(subs[0].defaultValue).to.equal('0');
+            expect(subs[8]).to.not.equal(undefined);
+            expect(subs[0].defaultValue).to.equal('1');
         });
 
         it('should read and write the scale factor as Factor', function () {
@@ -1403,6 +1418,135 @@ describe('ObjectDictionary', function () {
                     [['add', 0x18B], ['remove', 0x18B]]);
             });
         }
+
+        for (const [direction, , , , index] of directions) {
+            const add = `add${direction}Pdo`;
+            const get = `get${direction}Pdos`;
+
+            it(`should leave free mapping sub-indexes in a ${direction} PDO`,
+                function () {
+                    const od = new ObjectDictionary(new Eds());
+                    od[add]({
+                        cobId: 0x18A,
+                        dataObjects: [od.getEntry(0x1001)],
+                    }, { saveDefault: true });
+
+                    // Sub-index 0 is the number of mapped objects.
+                    const mapping = od.getEntry(index + 0x200);
+                    expect(mapping.subNumber).to.equal(9);
+                    expect(mapping[0].value).to.equal(1);
+                    expect(mapping[2].value).to.equal(0);
+                    expect(mapping[8].value).to.equal(0);
+
+                    // A master maps a second object.
+                    mapping[2].value = 0x10010008;
+                    mapping[0].value = 2;
+                    expect(od[get]()[0].dataObjects).to.have.lengthOf(2);
+
+                    // The defaults come back after a reset.
+                    od.reset();
+                    expect(mapping[0].value).to.equal(1);
+                    expect(mapping[2].value).to.equal(0);
+
+                    // An EDS file keeps the free sub-indexes and the count.
+                    const text = serializeEds(od.toModel());
+                    const loaded = new ObjectDictionary(parseEds(text));
+                    const loadedMapping = loaded.getEntry(index + 0x200);
+                    expect(loadedMapping.subNumber).to.equal(9);
+                    expect(loadedMapping[0].value).to.equal(1);
+                    expect(loaded[get]()[0].dataObjects)
+                        .to.deep.equal([loaded.getEntry(0x1001)]);
+                });
+
+            it(`should give a ${direction} PDO the mapping size`, function () {
+                const od = new ObjectDictionary();
+                const obj = od.getEntry(0x1001);
+
+                od[add]({ cobId: 0x18A, dataObjects: [obj] },
+                    { mappingSize: 2 });
+                expect(od.getEntry(index + 0x200).subNumber).to.equal(3);
+
+                const many = new Array(10).fill(obj);
+                od[add]({ cobId: 0x18B, dataObjects: many });
+                expect(od.getEntry(index + 0x201).subNumber).to.equal(11);
+
+                for (const mappingSize of [0, 65, 1.5]) {
+                    expect(() => od[add](
+                        { cobId: 0x18C, dataObjects: [obj] },
+                        { mappingSize })).to.throw(RangeError);
+                }
+
+                expect(() => od[add](
+                    { cobId: 0x18C, dataObjects: [obj, obj] },
+                    { mappingSize: 1 })).to.throw(RangeError);
+
+                // Nothing was added for the PDOs that failed.
+                expect(od.getEntry(index + 2)).to.equal(undefined);
+            });
+
+            it(`should add COB-ID SYNC for a synchronous ${direction} PDO`,
+                function () {
+                    const od = new ObjectDictionary();
+                    const dataObjects = [od.getEntry(0x1001)];
+                    expect(od.getEntry(0x1005)).to.equal(undefined);
+
+                    od[add]({ cobId: 0x18A, dataObjects });
+                    expect(od.getEntry(0x1005)).to.equal(undefined);
+
+                    od[add]({
+                        cobId: 0x18B,
+                        transmissionType: 0,
+                        dataObjects,
+                    });
+                    expect(od.getSyncCobId()).to.equal(0x80);
+                    expect(od.getEntry(0x1005).defaultValue).to.equal(0x80);
+
+                    // A COB-ID SYNC that is there does not change.
+                    od.setSyncCobId(0x81);
+                    od[add]({
+                        cobId: 0x18C,
+                        transmissionType: 240,
+                        dataObjects,
+                    });
+                    expect(od.getSyncCobId()).to.equal(0x81);
+                });
+        }
+
+        it('should give the RTR bit only to a transmit PDO', function () {
+            const od = new ObjectDictionary();
+            const dataObjects = [od.getEntry(0x1001)];
+            od.addReceivePdo({ cobId: 0x18A, dataObjects });
+            od.addTransmitPdo({ cobId: 0x18A, dataObjects });
+            od.addTransmitPdo({ cobId: 0x4000018B, dataObjects });
+
+            expect(od.getReceivePdos()[0]).to.not.have.property('rtrAllowed');
+            expect(od.getTransmitPdos().map((pdo) => pdo.rtrAllowed))
+                .to.deep.equal([true, false]);
+            expect(od.getTransmitPdos()[1].cobId).to.equal(0x18B);
+        });
+
+        it('should give the bit position of each mapped object', function () {
+            const od = new ObjectDictionary();
+            const flag = od.addEntry(0x2000, {
+                parameterName: 'Flag',
+                dataType: DataType.BOOLEAN,
+            });
+
+            const long = od.addEntry(0x2001, {
+                parameterName: 'Long',
+                dataType: DataType.INTEGER32,
+            });
+
+            od.addTransmitPdo({ cobId: 0x18A, dataObjects: [flag, long] });
+            od.getEntry(0x1A00)[1].value = 0x20000001;
+
+            const pdo = od.getTransmitPdos()[0];
+            expect(pdo.mapping.map((m) => [m.bitOffset, m.bitLength]))
+                .to.deep.equal([[0, 1], [1, 32]]);
+            expect(pdo.mapping.map((m) => [m.offset, m.size]))
+                .to.deep.equal([[0, 1], [0, 4]]);
+            expect(pdo.dataSize).to.equal(5);
+        });
 
         it('should give the SYNC start value only to a transmit PDO', function () {
             const od = new ObjectDictionary();

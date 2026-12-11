@@ -266,7 +266,6 @@ describe('Sdo', function () {
                     [download(0x3003, 1, 5), SdoCode.BAD_SUB_INDEX],
                     [download(0x3000, 1), SdoCode.READ_ONLY],
                     [upload(0x3001), SdoCode.WRITE_ONLY],
-                    [upload(0x3004), SdoCode.NO_DATA],
                     [download(0x3002, 9), SdoCode.VALUE_LOW],
                     [download(0x3002, 21), SdoCode.VALUE_HIGH],
                 ];
@@ -276,6 +275,17 @@ describe('Sdo', function () {
                     expect(error).to.be.an.instanceof(SdoError);
                     expect(error.code.toString(16)).to.equal(code.toString(16));
                 }
+
+                // A DOMAIN that was never written gives 0 bytes, the same
+                // as a DOMAIN after a write of 0 bytes.
+                expect(await upload(0x3004)).to.deep.equal(Buffer.alloc(0));
+                await sdoDownload(client, {
+                    nodeId: server.nodeId,
+                    index: 0x3004,
+                    data: Buffer.alloc(0),
+                    blockTransfer,
+                });
+                expect(await upload(0x3004)).to.deep.equal(Buffer.alloc(0));
 
                 // The server did not change, and still serves transfers.
                 expect(server.getValue(0x3002)).to.equal(0);

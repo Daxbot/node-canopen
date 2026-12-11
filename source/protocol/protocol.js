@@ -10,11 +10,14 @@ const { ObjectDictionary } = require('../object_dictionary');
 /** @import { DataObject } from '../object_dictionary' */
 
 /**
- * A CAN data frame with an 11-bit identifier.
+ * A CAN frame with an 11-bit identifier.
  *
  * @typedef {object} CanFrame
  * @property {number} id - CAN message identifier.
- * @property {Buffer} data - CAN message data.
+ * @property {Buffer} data - CAN message data. In a remote frame, only the
+ * length of the data is used.
+ * @property {boolean} [rtr] - true for a remote frame (RTR). Only the PDO
+ * module sends and receives remote frames.
  */
 
 /**

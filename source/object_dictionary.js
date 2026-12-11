@@ -119,8 +119,12 @@ const typeToRaw = require('./functions/type_to_raw');
  * @typedef {object} PdoMapping
  * @property {DataObject | null} object - the mapped object, or null for a
  * gap, for example a dummy mapping.
- * @property {number} offset - position of the data in the PDO in bytes.
- * @property {number} size - size of the data in bytes.
+ * @property {number} bitOffset - position of the data in the PDO in bits.
+ * @property {number} bitLength - size of the data in bits.
+ * @property {number} offset - position of the first byte of the data in the
+ * PDO, the same as Math.floor(bitOffset / 8).
+ * @property {number} size - number of bytes that the data uses, the same
+ * as Math.ceil(bitLength / 8).
  */
 
 /**
@@ -137,6 +141,8 @@ const typeToRaw = require('./functions/type_to_raw');
  * @property {number} eventTime - longest time between PDOs in ms.
  * @property {number} [syncStart] - SYNC counter value that starts a
  * synchronous TPDO. An RPDO does not have it.
+ * @property {boolean} [rtrAllowed] - true if a remote frame (RTR) can
+ * request the TPDO (bit 30 of the COB-ID is 0). An RPDO does not have it.
  * @property {Array<DataObject>} dataObjects - mapped objects, without the
  * gaps.
  * @property {Array<PdoMapping>} mapping - one item for each mapped object
@@ -915,6 +921,8 @@ class DataObject extends EventEmitter {
                 if (this.accessType === undefined)
                     this.accessType = AccessType.READ_WRITE;
 
+                // A new DOMAIN has no data. An upload gives 0 bytes.
+                this._raw = this._defaultRaw();
                 break;
 
             default:
@@ -1099,7 +1107,7 @@ class DataObject extends EventEmitter {
         }
 
         if (raw === undefined || raw === null)
-            raw = typeToRaw(0, this.dataType);
+            raw = typeToRaw(0, this.dataType) || Buffer.alloc(0);
 
         if (this.raw && Buffer.compare(raw, this.raw) === 0)
             return;
@@ -1245,9 +1253,13 @@ class DataObject extends EventEmitter {
         this._subObjects.delete(subIndex);
 
         // Update max sub-index
-        if (subIndex >= this._subObjects.get(0).value) {
+        const sub0 = this._subObjects.get(0);
+        if (subIndex >= sub0.value) {
             const maxSubIndex = Math.max(...this._subObjects.keys());
-            this._subObjects.get(0)._raw.writeUInt8(maxSubIndex);
+            sub0._raw.writeUInt8(maxSubIndex);
+            if (sub0.defaultValue !== undefined
+                && Number(sub0.defaultValue) > maxSubIndex)
+                sub0.defaultValue = maxSubIndex;
         }
 
         return obj;
@@ -1260,8 +1272,12 @@ class DataObject extends EventEmitter {
      * @private
      */
     _defaultRaw() {
-        return typeToRaw(
+        // A type that has no conversion, for example DOMAIN, starts with
+        // no data.
+        const raw = typeToRaw(
             resolveDefault(this.defaultValue, this._nodeId), this.dataType);
+
+        return raw || Buffer.alloc(0);
     }
 
     /**
@@ -1724,13 +1740,10 @@ class ObjectDictionary extends EventEmitter {
                 continue;
             }
 
-            // Sub-index 0 is the highest sub-index, which is not a value.
-            const maxSubIndex = entry.at(0).value;
-            for (let i = 1; i <= maxSubIndex; ++i) {
-                const sub = entry.at(i);
-                if (sub !== undefined)
-                    restore(sub);
-            }
+            // Sub-index 0 has a default value only if it is a value, for
+            // example the number of objects that a PDO maps.
+            for (const sub of entry._subObjects.values())
+                restore(sub);
         }
     }
 
@@ -3582,7 +3595,9 @@ class ObjectDictionary extends EventEmitter {
             if (!pdo)
                 continue;
 
-            delete pdo.syncStart; // Not used by RPDOs
+            // Not used by RPDOs
+            delete pdo.syncStart;
+            delete pdo.rtrAllowed;
 
             rpdo.push(pdo);
         }
@@ -3613,18 +3628,28 @@ class ObjectDictionary extends EventEmitter {
      * - bit 8..15 - Sub-index.
      * - bit 16..31 - Index.
      *
-     * Inhibit time and synchronous RPDOs are not yet supported. All entries
-     * are treated as event-driven with an inhibit time of 0.
+     * The mapping parameter has 8 sub-indexes, or one for each object if
+     * the RPDO maps more than 8. Sub-index 0 is the number of mapped
+     * objects. A master can map more objects with SDO.
+     *
+     * A synchronous RPDO (transmission type 0..240) writes its data to the
+     * mapped objects at the next SYNC. If the object dictionary has no
+     * 0x1005 (COB-ID SYNC), then this method adds it with the value 0x80.
+     * The inhibit time of an RPDO is not used.
      *
      * @param {PdoData} pdo - PDO data. An RPDO does not use eventTime and
      * syncStart.
      * @param {object} [options] - optional arguments.
      * @param {number} [options.index] - DataObject index [0x1400-0x15ff].
+     * @param {number} [options.mappingSize] - number of mapping
+     * sub-indexes [1-64] (since 7.0.0).
      * @param {Array<string> | string} [options.parameterName] - names of
      * the communication parameter and the mapping parameter. A string is
      * the name of the communication parameter.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
+     * @throws {RangeError} if the objects do not fit in the mapping
+     * sub-indexes.
      * @fires ObjectDictionary#newRpdo
      * @since 6.0.0
      */
@@ -3657,6 +3682,14 @@ class ObjectDictionary extends EventEmitter {
         if (index < 0x1400 || index > 0x15FF)
             throw new RangeError('index must be in range [0x1400-0x15FF]');
 
+        this._checkMappingSize(pdo.dataObjects, options.mappingSize);
+
+        const transmissionType = (pdo.transmissionType !== undefined)
+            ? pdo.transmissionType : 254;
+
+        if (transmissionType <= 240)
+            this._requireSyncCobId();
+
         let commName = 'RPDO communication parameter';
         let mapName = 'RPDO mapping parameter';
         if (options.parameterName) {
@@ -3688,8 +3721,7 @@ class ObjectDictionary extends EventEmitter {
             accessType: options.accessType || AccessType.READ_WRITE,
         });
 
-        commSub2.value = (pdo.transmissionType !== undefined)
-            ? pdo.transmissionType : 254;
+        commSub2.value = transmissionType;
         if (options.saveDefault)
             commSub2.defaultValue = commSub2.value;
 
@@ -3718,31 +3750,7 @@ class ObjectDictionary extends EventEmitter {
         });
 
 
-        const mapObj = this.addEntry(index + 0x200, {
-            objectType: ObjectType.RECORD,
-            parameterName: mapName,
-        });
-
-        // Sub-index 0 is the number of mapped objects, which can change.
-        mapObj.at(0).accessType = options.accessType || AccessType.READ_WRITE;
-
-        for (let i = 0; i < pdo.dataObjects.length; ++i) {
-            const entry = pdo.dataObjects[i];
-            const value = (entry.index << 16)
-                | (entry.subIndex << 8)
-                | (entry.size << 3);
-
-            const mapSub = mapObj.addSubObject(i + 1, {
-                parameterName: `Mapped object ${i + 1}`,
-                dataType: DataType.UNSIGNED32,
-                accessType: options.accessType || AccessType.READ_WRITE,
-                defaultValue: value,
-            });
-
-            mapSub.value = value;
-            if (options.saveDefault)
-                mapSub.defaultValue = value;
-        }
+        this._addPdoMapping(index + 0x200, mapName, pdo.dataObjects, options);
 
         const parsed = this._parsePdo(index);
         if (parsed) {
@@ -3853,14 +3861,27 @@ class ObjectDictionary extends EventEmitter {
      * - bit 8..15 - Sub-index.
      * - bit 16..31 - Index.
      *
+     * The mapping parameter has 8 sub-indexes, or one for each object if
+     * the TPDO maps more than 8. Sub-index 0 is the number of mapped
+     * objects. A master can map more objects with SDO.
+     *
+     * A synchronous TPDO (transmission type 0..240 or 252) needs 0x1005
+     * (COB-ID SYNC). If the object dictionary does not have it, then this
+     * method adds it with the value 0x80. A TPDO with the transmission
+     * type 252 or 253 is sent only on a remote frame (RTR).
+     *
      * @param {PdoData} pdo - PDO data.
      * @param {object} [options] - optional arguments.
      * @param {number} [options.index] - DataObject index [0x1800-0x19ff].
+     * @param {number} [options.mappingSize] - number of mapping
+     * sub-indexes [1-64] (since 7.0.0).
      * @param {Array<string> | string} [options.parameterName] - names of
      * the communication parameter and the mapping parameter. A string is
      * the name of the communication parameter.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
+     * @throws {RangeError} if the objects do not fit in the mapping
+     * sub-indexes.
      * @fires ObjectDictionary#newTpdo
      * @since 6.0.0
      */
@@ -3893,6 +3914,14 @@ class ObjectDictionary extends EventEmitter {
         if (index < 0x1800 || index > 0x19FF)
             throw new RangeError('index must be in range [0x1800-0x19FF]');
 
+        this._checkMappingSize(pdo.dataObjects, options.mappingSize);
+
+        const transmissionType = (pdo.transmissionType !== undefined)
+            ? pdo.transmissionType : 254;
+
+        if (transmissionType <= 240 || transmissionType === 252)
+            this._requireSyncCobId();
+
         let commName = 'TPDO communication parameter';
         let mapName = 'TPDO mapping parameter';
         if (options.parameterName) {
@@ -3924,8 +3953,7 @@ class ObjectDictionary extends EventEmitter {
             accessType: options.accessType || AccessType.READ_WRITE,
         });
 
-        commSub2.value = (pdo.transmissionType !== undefined)
-            ? pdo.transmissionType : 254;
+        commSub2.value = transmissionType;
         if (options.saveDefault)
             commSub2.defaultValue = commSub2.value;
 
@@ -3965,31 +3993,7 @@ class ObjectDictionary extends EventEmitter {
         if (options.saveDefault)
             commSub6.defaultValue = commSub6.value;
 
-        const mapEntry = this.addEntry(index + 0x200, {
-            objectType: ObjectType.RECORD,
-            parameterName: mapName,
-        });
-
-        // Sub-index 0 is the number of mapped objects, which can change.
-        mapEntry.at(0).accessType = options.accessType || AccessType.READ_WRITE;
-
-        for (let i = 0; i < pdo.dataObjects.length; ++i) {
-            const entry = pdo.dataObjects[i];
-            const value = (entry.index << 16)
-                | (entry.subIndex << 8)
-                | (entry.size << 3);
-
-            const mapSub = mapEntry.addSubObject(i + 1, {
-                parameterName: `Mapped object ${i + 1}`,
-                dataType: DataType.UNSIGNED32,
-                accessType: options.accessType || AccessType.READ_WRITE,
-                defaultValue: value,
-            });
-
-            mapSub.value = value;
-            if (options.saveDefault)
-                mapSub.defaultValue = value;
-        }
+        this._addPdoMapping(index + 0x200, mapName, pdo.dataObjects, options);
 
         const parsed = this._parsePdo(index);
         if (parsed) {
@@ -4044,6 +4048,91 @@ class ObjectDictionary extends EventEmitter {
         this.emit('removeTpdo', pdo);
 
         return pdo;
+    }
+
+    /**
+     * Get the number of mapping sub-indexes of a new PDO.
+     *
+     * @param {Array<DataObject>} dataObjects - objects to map.
+     * @param {number} [mappingSize] - number of mapping sub-indexes.
+     * @returns {number} the number of mapping sub-indexes.
+     * @throws {RangeError} if the mapping does not fit.
+     * @private
+     */
+    _checkMappingSize(dataObjects, mappingSize) {
+        const count = dataObjects.length;
+        if (mappingSize === undefined)
+            mappingSize = Math.max(8, count);
+
+        const valid = Number.isInteger(mappingSize)
+            && mappingSize >= 1 && mappingSize <= 0x40;
+
+        if (!valid)
+            throw new RangeError('mappingSize must be in range [1-64]');
+
+        if (count > mappingSize) {
+            throw new RangeError(`${count} objects do not fit in `
+                + `${mappingSize} mapping sub-indexes`);
+        }
+
+        return mappingSize;
+    }
+
+    /**
+     * Add the mapping parameter of a new PDO.
+     *
+     * The mapping parameter has more sub-indexes than the PDO maps, so that
+     * a master can map more objects with SDO. Sub-index 0 is the number of
+     * mapped objects, and each free sub-index is 0.
+     *
+     * @param {number} index - index of the mapping parameter.
+     * @param {string} parameterName - name of the mapping parameter.
+     * @param {Array<DataObject>} dataObjects - objects to map.
+     * @param {object} options - the options of addReceivePdo() or
+     * addTransmitPdo().
+     * @private
+     */
+    _addPdoMapping(index, parameterName, dataObjects, options) {
+        const mappingSize = this._checkMappingSize(
+            dataObjects, options.mappingSize);
+
+        const accessType = options.accessType || AccessType.READ_WRITE;
+        const mapEntry = this.addEntry(index, {
+            objectType: ObjectType.RECORD,
+            parameterName,
+        });
+
+        for (let i = 1; i <= mappingSize; ++i) {
+            const entry = dataObjects[i - 1];
+            const value = (entry)
+                ? ((entry.index << 16) | (entry.subIndex << 8)
+                    | (entry.size << 3)) >>> 0
+                : 0;
+
+            mapEntry.addSubObject(i, {
+                parameterName: `Mapped object ${i}`,
+                dataType: DataType.UNSIGNED32,
+                accessType,
+                defaultValue: value,
+            });
+        }
+
+        // Sub-index 0 is the number of mapped objects, which can change.
+        const sub0 = mapEntry.at(0);
+        sub0.accessType = accessType;
+        sub0.value = dataObjects.length;
+        sub0.defaultValue = dataObjects.length;
+    }
+
+    /**
+     * Add object 0x1005 (COB-ID SYNC) with the CiA 301 default 0x80, if the
+     * object dictionary does not have it. A synchronous PDO needs it.
+     *
+     * @private
+     */
+    _requireSyncCobId() {
+        if (this.getEntry(0x1005) === undefined)
+            this.setSyncCobId(0x80, { saveDefault: true });
     }
 
     /**
@@ -4136,6 +4225,7 @@ class ObjectDictionary extends EventEmitter {
         if (((cobId >> 29) & 0x1) === 0x1)
             throw new EdsError('CAN extended frames are not supported');
 
+        const rtrAllowed = ((cobId >> 30) & 0x1) === 0;
         cobId &= 0x7FF;
 
         /* sub-index 2 (mandatory):
@@ -4169,6 +4259,7 @@ class ObjectDictionary extends EventEmitter {
             inhibitTime,
             eventTime,
             syncStart,
+            rtrAllowed,
             dataObjects: [],
             mapping: [],
             dataSize: 0,
@@ -4214,6 +4305,8 @@ class ObjectDictionary extends EventEmitter {
             // data type index, is a gap that keeps its place in the PDO.
             pdo.mapping.push({
                 object: obj || null,
+                bitOffset,
+                bitLength: dataLength,
                 offset: Math.floor(bitOffset / 8),
                 size: Math.ceil(dataLength / 8),
             });

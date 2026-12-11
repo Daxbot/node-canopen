@@ -573,4 +573,255 @@ describe('Pdo', function () {
             expect(sent(0x18A)).to.equal(3);
         });
     });
+
+    describe('Bit mapping', function () {
+        /**
+         * Add two 1-bit flags and a 32-bit integer, and map them with their
+         * bit lengths.
+         *
+         * @param {object} device - device to change.
+         * @param {string} add - addReceivePdo or addTransmitPdo.
+         * @param {number} index - communication parameter index.
+         */
+        function addBitPdo(device, add, index) {
+            const od = device.od;
+            const objects = [0x2104, 0x2105].map((i) => od.addEntry(i, {
+                parameterName: 'Flag',
+                dataType: DataType.BOOLEAN,
+            }));
+
+            objects.push(od.addEntry(0x2102, {
+                parameterName: 'Long',
+                dataType: DataType.INTEGER32,
+            }));
+
+            od[add]({ cobId: 0x28A, dataObjects: objects }, { index });
+
+            const mapping = od.getEntry(index + 0x200);
+            mapping[1].value = 0x21040001;
+            mapping[2].value = 0x21050001;
+            mapping[3].value = 0x21020020;
+        }
+
+        it('should read objects that are not whole bytes', function () {
+            addBitPdo(consumer, 'addReceivePdo', 0x1410);
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+
+            // (true, true, -7): -7 starts at bit 2.
+            consumer.receive({
+                id: 0x28A,
+                data: Buffer.from([0xE7, 0xFF, 0xFF, 0xFF, 0x03]),
+            });
+
+            expect(consumer.getValue(0x2104)).to.equal(true);
+            expect(consumer.getValue(0x2105)).to.equal(true);
+            expect(consumer.getValue(0x2102)).to.equal(-7);
+
+            // (false, true, 5)
+            consumer.receive({
+                id: 0x28A,
+                data: Buffer.from([0x16, 0x00, 0x00, 0x00, 0x00]),
+            });
+
+            expect(consumer.getValue(0x2104)).to.equal(false);
+            expect(consumer.getValue(0x2105)).to.equal(true);
+            expect(consumer.getValue(0x2102)).to.equal(5);
+        });
+
+        it('should write objects that are not whole bytes', async function () {
+            addBitPdo(producer, 'addTransmitPdo', 0x1810);
+            producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+
+            producer.setValue(0x2104, 0, true);
+            producer.setValue(0x2105, 0, true);
+            producer.setValue(0x2102, 0, -7);
+            await settle();
+
+            const frames = bus.filter((m) => m.id === 0x28A);
+            expect(frames).to.have.lengthOf(1);
+            expect(frames[0].data).to.deep.equal(
+                Buffer.from([0xE7, 0xFF, 0xFF, 0xFF, 0x03]));
+
+            producer.setValue(0x2104, 0, false);
+            await settle();
+            expect(bus.filter((m) => m.id === 0x28A)[1].data).to.deep.equal(
+                Buffer.from([0xE6, 0xFF, 0xFF, 0xFF, 0x03]));
+        });
+    });
+
+    describe('Remote request', function () {
+        /**
+         * Count the data frames on the bus with a COB-ID.
+         *
+         * @param {number} cobId - COB-ID to count.
+         * @returns {number} data frame count.
+         */
+        function sentData(cobId) {
+            return bus.filter((m) => m.id === cobId && !m.rtr).length;
+        }
+
+        /**
+         * Add a TPDO to the producer, and enter OPERATIONAL.
+         *
+         * @param {number} transmissionType - transmission type.
+         * @param {number} [cobId] - COB-ID of the TPDO.
+         */
+        function addTpdo(transmissionType, cobId = 0x18A) {
+            producer.od.addTransmitPdo({
+                cobId,
+                transmissionType,
+                dataObjects: addDataObjects(producer),
+            });
+
+            producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+        }
+
+        it('should send an RTR-only TPDO on request', async function () {
+            addTpdo(253);
+
+            // A change does not send the TPDO.
+            producer.setValue(0x2000, 0, 7);
+            await settle();
+            expect(sentData(0x18A)).to.equal(0);
+
+            const received = waitFor(consumer.pdo, 'pdo');
+            consumer.pdo.request(1);
+            await received;
+
+            const request = bus.find((m) => m.rtr);
+            expect(request.id).to.equal(0x18A);
+            expect(request.data).to.have.lengthOf(7);
+            expect(sentData(0x18A)).to.equal(1);
+            expect(consumer.getValue(0x2000)).to.equal(7);
+        });
+
+        it('should send the data of the last SYNC for type 252',
+            async function () {
+                addTpdo(252);
+                consumer.od.setSyncCobId(0x80);
+                consumer.od.setSyncGenerationEnable(true);
+                consumer.nmt.sendInternalCommand(
+                    NmtCommand.ENTER_PRE_OPERATIONAL);
+                consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+
+                producer.setValue(0x2000, 0, 1);
+                consumer.sync.write();
+                await settle();
+                producer.setValue(0x2000, 0, 2);
+                await settle();
+
+                // The SYNC does not send the TPDO.
+                expect(sentData(0x18A)).to.equal(0);
+
+                consumer.pdo.request({ cobId: 0x18A });
+                await settle();
+                expect(sentData(0x18A)).to.equal(1);
+                expect(consumer.getValue(0x2000)).to.equal(1);
+            });
+
+        it('should answer a request for an event-driven TPDO',
+            async function () {
+                addTpdo(254);
+
+                consumer.pdo.request(1);
+                await settle();
+                expect(sentData(0x18A)).to.equal(1);
+            });
+
+        it('should not answer when bit 30 of the COB-ID is set',
+            async function () {
+                const warnings = record(producer, 'warning');
+                addTpdo(253, 0x4000018A);
+                expect(warnings.map((w) => w.code))
+                    .to.deep.equal(['ERR_PDO_RTR']);
+
+                consumer.pdo.request(1);
+                await settle();
+                expect(bus.filter((m) => m.rtr)).to.have.lengthOf(1);
+                expect(sentData(0x18A)).to.equal(0);
+            });
+
+        it('should ignore a remote frame that is not for a TPDO', function () {
+            addTpdo(253);
+            const errors = record(producer, 'error');
+            const before = bus.length;
+
+            producer.receive({ id: 0x60A, data: Buffer.alloc(8), rtr: true });
+            producer.receive({ id: 0x18B, data: Buffer.alloc(0), rtr: true });
+            producer.receive({
+                id: 0x18A, data: Buffer.alloc(0), rtr: true, ext: true,
+            });
+
+            expect(errors).to.be.empty;
+            expect(bus).to.have.lengthOf(before);
+        });
+
+        it('should not request an RPDO that is not mapped', function () {
+            expect(() => consumer.pdo.request(1))
+                .to.throw().with.property('code', notMapped);
+
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+            expect(() => consumer.pdo.request(2))
+                .to.throw().with.property('code', notMapped);
+            expect(() => consumer.pdo.request({ cobId: 0x18B }))
+                .to.throw().with.property('code', notMapped);
+            expect(() => consumer.pdo.request(0)).to.throw(TypeError);
+        });
+    });
+
+    describe('Synchronous RPDO', function () {
+        beforeEach(function () {
+            consumer.od.addReceivePdo({
+                cobId: 0x28A,
+                transmissionType: 1,
+                dataObjects: [consumer.od.getEntry(0x2000)],
+            }, { index: 0x1410 });
+
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+        });
+
+        it('should write the data at the next SYNC', function () {
+            const received = record(consumer.pdo, 'pdo');
+            const sync = () => consumer.receive({
+                id: 0x80,
+                data: Buffer.alloc(0),
+            });
+
+            consumer.receive({ id: 0x28A, data: Buffer.from([5]) });
+            consumer.receive({ id: 0x28A, data: Buffer.from([6]) });
+            expect(consumer.getValue(0x2000)).to.equal(0);
+            expect(received).to.be.empty;
+
+            // The last RPDO before the SYNC is used.
+            sync();
+            expect(consumer.getValue(0x2000)).to.equal(6);
+            expect(received).to.have.lengthOf(1);
+
+            // A SYNC with no new RPDO changes nothing.
+            consumer.setValue(0x2000, 0, 1);
+            sync();
+            expect(consumer.getValue(0x2000)).to.equal(1);
+            expect(received).to.have.lengthOf(1);
+        });
+
+        it('should drop the data when the RPDO stops', function () {
+            consumer.receive({ id: 0x28A, data: Buffer.from([5]) });
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_PRE_OPERATIONAL);
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+
+            consumer.receive({ id: 0x80, data: Buffer.alloc(0) });
+            expect(consumer.getValue(0x2000)).to.equal(0);
+        });
+
+        it('should warn when COB-ID SYNC is missing', function () {
+            const warnings = record(consumer, 'warning');
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_PRE_OPERATIONAL);
+            consumer.od.removeEntry(0x1005);
+            consumer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+
+            expect(warnings.map((w) => w.code))
+                .to.deep.equal(['ERR_PDO_NO_SYNC']);
+        });
+    });
 });

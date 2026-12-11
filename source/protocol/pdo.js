@@ -37,6 +37,58 @@ function isCommIndex(index) {
 }
 
 /**
+ * Test for a transmission type that uses SYNC.
+ *
+ * @param {PdoParameter} pdo - PDO data.
+ * @returns {boolean} true for a synchronous type (0..240), or for a TPDO
+ * with the type synchronous RTR-only (252).
+ * @private
+ */
+function usesSync(pdo) {
+    if (pdo.transmissionType <= 240)
+        return true;
+
+    return isTransmitIndex(pdo.index) && pdo.transmissionType === 252;
+}
+
+/**
+ * Copy bits from one Buffer to another. Bit 0 is the low bit of byte 0,
+ * the bit order of CiA 301.
+ *
+ * @param {Buffer} source - data to copy from.
+ * @param {number} sourceBit - first bit to copy.
+ * @param {Buffer} target - data to copy to.
+ * @param {number} targetBit - first bit to write.
+ * @param {number} length - number of bits to copy. Bits after the end of
+ * either Buffer are not copied.
+ * @private
+ */
+function copyBits(source, sourceBit, target, targetBit, length) {
+    length = Math.min(length,
+        source.length * 8 - sourceBit, target.length * 8 - targetBit);
+
+    if (length <= 0)
+        return;
+
+    if (sourceBit % 8 === 0 && targetBit % 8 === 0 && length % 8 === 0) {
+        source.copy(target, targetBit / 8,
+            sourceBit / 8, (sourceBit + length) / 8);
+        return;
+    }
+
+    for (let i = 0; i < length; ++i) {
+        const from = sourceBit + i;
+        const to = targetBit + i;
+        const mask = 1 << (to & 7);
+
+        if ((source[from >> 3] >> (from & 7)) & 1)
+            target[to >> 3] |= mask;
+        else
+            target[to >> 3] &= ~mask;
+    }
+}
+
+/**
  * CANopen PDO protocol handler.
  *
  * The process data object (PDO) protocol follows a producer-consumer structure
@@ -60,6 +112,9 @@ class Pdo extends Protocol {
         this.inhibitTimers = {};
         this.events = [];
         this.syncTpdo = {};
+        this.syncRpdo = {};
+        this.syncData = {};
+        this.rtrData = {};
         this.syncCobId = null;
         this.updateFlags = {};
         this.pendingWrites = {};
@@ -113,22 +168,116 @@ class Pdo extends Protocol {
     }
 
     /**
+     * Service: PDO read
+     *
+     * Send a remote frame (RTR) that asks the producer of an RPDO to send
+     * it. The send function of the Device must send the rtr property of the
+     * frame, for example the send() of a socketcan channel. The data of the
+     * frame is only its length: the length of the RPDO.
+     *
+     * @param {number | { cobId: number }} pdoNumber - RPDO number [1-512],
+     * which is the position of the RPDO communication parameter (0x1400
+     * is number 1). To select the RPDO by its COB-ID, give { cobId }.
+     * @throws {Error} with the code ERR_PDO_NOT_MAPPED if the RPDO is not
+     * mapped, or if the module is not started.
+     * @fires Protocol#message
+     * @see CiA301 "Service PDO read" (§7.2.2.4.3)
+     * @since 7.0.0
+     */
+    request(pdoNumber) {
+        let pdo;
+        let tag;
+        if (pdoNumber !== null && typeof pdoNumber === 'object') {
+            if (!Number.isInteger(pdoNumber.cobId))
+                throw new TypeError('cobId must be an integer');
+
+            tag = `with COB-ID 0x${pdoNumber.cobId.toString(16)}`;
+            pdo = this.receiveMap[pdoNumber.cobId];
+        }
+        else {
+            if (!Number.isInteger(pdoNumber)
+                || pdoNumber < 1 || pdoNumber > 512) {
+                throw new TypeError(
+                    'pdoNumber must be an integer in [1-512] '
+                    + '(use { cobId } to select an RPDO by its COB-ID)');
+            }
+
+            tag = `number ${pdoNumber}`;
+            pdo = Object.values(this.receiveMap)
+                .find((p) => p.pdoNumber === pdoNumber);
+        }
+
+        if (!pdo) {
+            throw codedError('ERR_PDO_NOT_MAPPED',
+                `RPDO ${tag} is not mapped, or the PDO module is not started`);
+        }
+
+        this.emit('message', {
+            id: pdo.cobId,
+            data: Buffer.alloc(pdo.dataSize),
+            rtr: true,
+        });
+    }
+
+    /**
+     * Get the data of a TPDO from its mapped objects.
+     *
+     * @param {PdoParameter} pdo - PDO data.
+     * @returns {Buffer} the PDO data.
+     * @private
+     */
+    _readPdo(pdo) {
+        const data = Buffer.alloc(pdo.dataSize);
+        for (const { object, bitOffset, bitLength } of pdo.mapping) {
+            // A mapping without an object is a gap.
+            if (object)
+                copyBits(object.raw, 0, data, bitOffset, bitLength);
+        }
+
+        return data;
+    }
+
+    /**
      * Send a TPDO.
      *
      * @param {PdoParameter} pdo - PDO data.
+     * @param {Buffer} [data] - the data to send. The default is the data
+     * of the mapped objects now.
      * @fires Protocol#message
      * @private
      */
-    _writePdo(pdo) {
-        const cobId = pdo.cobId;
-        const data = Buffer.alloc(pdo.dataSize);
-        for (const { object, offset, size } of pdo.mapping) {
+    _writePdo(pdo, data) {
+        this.send(pdo.cobId, data || this._readPdo(pdo));
+    }
+
+    /**
+     * Copy the data of an RPDO to its mapped objects.
+     *
+     * @param {PdoParameter} pdo - PDO data.
+     * @param {Buffer} data - the RPDO data.
+     * @fires Pdo#pdo
+     * @private
+     */
+    _applyRpdo(pdo, data) {
+        let updated = false;
+        for (const { object, bitOffset, bitLength } of pdo.mapping) {
             // A mapping without an object is a gap.
-            if (object)
-                object.raw.copy(data, offset, 0, size);
+            if (!object)
+                continue;
+
+            const raw = Buffer.from(object.raw);
+            copyBits(data, bitOffset, raw, 0, bitLength);
+
+            // Set a new buffer, so that the object emits the update
+            // event if the value changed.
+            if (Buffer.compare(raw, object.raw) !== 0) {
+                object.raw = raw;
+                updated = true;
+            }
         }
 
-        this.send(cobId, data);
+        if (updated)
+            this._emitPdo(pdo);
     }
 
     /**
@@ -148,6 +297,8 @@ class Pdo extends Protocol {
             this.receiveMap = {};
             this.transmitMap = {};
             this.activePdos = {};
+            this.syncData = {};
+            this.rtrData = {};
 
             for (const pdo of this.od.getReceivePdos())
                 this._startPdo(pdo);
@@ -206,17 +357,44 @@ class Pdo extends Protocol {
     /**
      * Call when a new CAN message is received.
      *
+     * A remote frame (RTR) with the COB-ID of a TPDO asks the device to
+     * send the TPDO. The device answers only if bit 30 of the COB-ID of
+     * the TPDO is 0.
+     *
      * @param {CanFrame} message - CAN frame.
      * @fires Pdo#pdo
      * @fires Protocol#fault
      * @fires Protocol#faultCleared
+     * @fires Protocol#message
      * @override
      */
-    receive({ id, data }) {
+    receive({ id, data, rtr }) {
+        if (rtr) {
+            this._receiveRequest(id);
+            return;
+        }
+
         if ((id & 0x7FF) === this.syncCobId) {
+            // The data of a synchronous RPDO that came before this SYNC
+            // goes to the mapped objects now.
+            for (const pdo of Object.values(this.syncRpdo)) {
+                const rpdoData = this.syncData[pdo.cobId];
+                if (rpdoData) {
+                    delete this.syncData[pdo.cobId];
+                    this._applyRpdo(pdo, rpdoData);
+                }
+            }
+
             // The counter is optional. It is the first byte of the data.
             const counter = (data.length > 0) ? data[0] : null;
             for (const pdo of Object.values(this.syncTpdo)) {
+                if (pdo.transmissionType === 252) {
+                    // Synchronous RTR-only: keep the data of this SYNC
+                    // until a remote frame asks for it.
+                    this.rtrData[pdo.cobId] = this._readPdo(pdo);
+                    continue;
+                }
+
                 if (!pdo.started) {
                     // The SYNC with a counter equal to the SYNC start
                     // value is the first SYNC. If SYNC has no counter,
@@ -263,26 +441,35 @@ class Pdo extends Protocol {
                     EmcyCode.PDO_LENGTH, this._lengthFaultInfo(id));
             }
 
-            let updated = false;
-            for (const { object, offset, size } of pdo.mapping) {
-                // A mapping without an object is a gap.
-                if (!object)
-                    continue;
-
-                const raw = Buffer.from(object.raw);
-                data.copy(raw, 0, offset, offset + size);
-
-                // Set a new buffer, so that the object emits the update
-                // event if the value changed.
-                if (Buffer.compare(raw, object.raw) !== 0) {
-                    object.raw = raw;
-                    updated = true;
-                }
+            if (this.syncRpdo[id]) {
+                // A synchronous RPDO waits for the next SYNC. A later RPDO
+                // replaces the data.
+                this.syncData[id] = Buffer.from(data);
+                return;
             }
 
-            if (updated)
-                this._emitPdo(pdo);
+            this._applyRpdo(pdo, data);
         }
+    }
+
+    /**
+     * Answer a remote frame (RTR) for a TPDO.
+     *
+     * @param {number} cobId - COB-ID of the remote frame.
+     * @fires Protocol#message
+     * @private
+     */
+    _receiveRequest(cobId) {
+        const pdo = this.transmitMap[cobId];
+        if (!pdo || !pdo.rtrAllowed)
+            return;
+
+        // Synchronous RTR-only sends the data of the last SYNC. Each other
+        // type sends the data of the mapped objects now.
+        if (pdo.transmissionType === 252)
+            this._writePdo(pdo, this.rtrData[cobId]);
+        else
+            this._writePdo(pdo);
     }
 
     /**
@@ -390,6 +577,25 @@ class Pdo extends Protocol {
      * @private
      */
     _startPdo(pdo) {
+        const name = (isTransmitIndex(pdo.index) ? 'TPDO' : 'RPDO')
+            + ` 0x${pdo.cobId.toString(16)}`;
+
+        if (usesSync(pdo) && this.syncCobId === null) {
+            this.reportWarning('ERR_PDO_NO_SYNC',
+                `${name} has the synchronous transmission type `
+                + `${pdo.transmissionType}, but 0x1005 (COB-ID SYNC) is `
+                + 'missing or not valid');
+        }
+
+        if (isTransmitIndex(pdo.index) && !pdo.rtrAllowed
+            && (pdo.transmissionType === 252
+                || pdo.transmissionType === 253)) {
+            this.reportWarning('ERR_PDO_RTR',
+                `${name} has the RTR-only transmission type `
+                + `${pdo.transmissionType}, but bit 30 of its COB-ID does `
+                + 'not permit RTR');
+        }
+
         this.activePdos[pdo.index] = pdo;
         if (isTransmitIndex(pdo.index))
             this._addTpdo(pdo);
@@ -458,6 +664,8 @@ class Pdo extends Protocol {
      */
     _addRpdo(pdo) {
         this.receiveMap[pdo.cobId] = pdo;
+        if (usesSync(pdo))
+            this.syncRpdo[pdo.cobId] = pdo;
     }
 
     /**
@@ -468,6 +676,8 @@ class Pdo extends Protocol {
      */
     _removeRpdo(pdo) {
         delete this.receiveMap[pdo.cobId];
+        delete this.syncRpdo[pdo.cobId];
+        delete this.syncData[pdo.cobId];
 
         // A PDO that is not in use has no fault.
         if (this.lengthFaults[pdo.cobId]) {
@@ -486,7 +696,14 @@ class Pdo extends Protocol {
     _addTpdo(pdo) {
         this.transmitMap[pdo.cobId] = pdo;
 
-        if (pdo.transmissionType < 0xF1) {
+        if (pdo.transmissionType === 252) {
+            // Synchronous RTR-only. Each SYNC takes the data, and a remote
+            // frame sends it. Until the first SYNC, the data is the data
+            // at the start.
+            this.rtrData[pdo.cobId] = this._readPdo(pdo);
+            this.syncTpdo[pdo.cobId] = pdo;
+        }
+        else if (pdo.transmissionType < 0xF1) {
             // Sent on SYNC
             if (!pdo.syncStart) {
                 pdo.started = true;
@@ -572,7 +789,12 @@ class Pdo extends Protocol {
      * @private
      */
     _removeTpdo(pdo) {
-        if (pdo.transmissionType < 0xF1) {
+        delete this.rtrData[pdo.cobId];
+
+        if (pdo.transmissionType === 252) {
+            delete this.syncTpdo[pdo.cobId];
+        }
+        else if (pdo.transmissionType < 0xF1) {
             delete this.syncTpdo[pdo.cobId];
 
             if (pdo.transmissionType === 0) {

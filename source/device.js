@@ -279,16 +279,27 @@ class Device extends EventEmitter {
      * @param {object} message - CAN frame.
      * @param {number} message.id - CAN message identifier.
      * @param {Buffer} message.data - CAN message data.
-     * @param {boolean} [message.rtr] - true for a remote frame. The device
-     * ignores remote frames.
+     * @param {boolean} [message.rtr] - true for a remote frame. Only the
+     * PDO module uses remote frames: a remote frame can request a TPDO.
      * @param {boolean} [message.ext] - true for an extended frame. The
      * device ignores extended frames.
      * @fires Device#error
      */
     receive(message) {
-        // The modules use only data frames with an 11-bit identifier.
-        if (message.rtr || message.ext)
+        // The modules use only frames with an 11-bit identifier.
+        if (message.ext)
             return;
+
+        if (message.rtr) {
+            try {
+                this.pdo.receive(message);
+            }
+            catch (e) {
+                this._emitError(e, this.pdo.constructor.name);
+            }
+
+            return;
+        }
 
         // Reserve COB-ID 0x0 for NMT
         const modules = (message.id === 0x0)
