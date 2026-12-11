@@ -34,9 +34,28 @@ function dateToRaw(value) {
 }
 
 /**
+ * Convert a time difference to a Buffer.
+ *
+ * @param {number} value - time difference in milliseconds.
+ * @returns {Buffer} converted Buffer.
+ * @see CiA301 "Time difference" (§7.1.6.6)
+ * @private
+ */
+function durationToRaw(value) {
+    value = Math.max(0, Number(value) || 0);
+
+    const raw = Buffer.alloc(6);
+    const days = Math.floor(value / 8.64e7);
+    raw.writeUInt32LE(Math.floor(value - (days * 8.64e7)), 0);
+    raw.writeUInt16LE(days, 4);
+    return raw;
+}
+
+/**
  * Convert a value to a Buffer based on type.
  *
- * @param {number | bigint | string | Date} value - data to convert.
+ * @param {number | bigint | string | Date} value - data to convert. A
+ * TIME_DIFFERENCE takes a number of milliseconds.
  * @param {DataType | string} type - how to interpret the data.
  * @param {number} [scaleFactor] - optional multiplier for numeric types.
  * @returns {Buffer} converted Buffer.
@@ -102,6 +121,17 @@ function typeToRaw(value, type, scaleFactor=1.0) {
             raw.writeUIntLE(value / scaleFactor, 0, 6);
             break;
         case DataType.INTEGER56:
+            if (typeof value !== 'bigint')
+                value = BigInt(value);
+
+            value /= BigInt(scaleFactor);
+            if (value < -(1n << 55n) || value >= (1n << 55n))
+                throw new RangeError('value is out of range for INTEGER56');
+
+            raw = Buffer.alloc(8);
+            raw.writeBigInt64LE(value);
+            raw = raw.subarray(0, 7);
+            break;
         case DataType.INTEGER64:
             if (typeof value !== 'bigint')
                 value = BigInt(value);
@@ -110,6 +140,17 @@ function typeToRaw(value, type, scaleFactor=1.0) {
             raw.writeBigInt64LE(value / BigInt(scaleFactor));
             break;
         case DataType.UNSIGNED56:
+            if (typeof value !== 'bigint')
+                value = BigInt(value);
+
+            value /= BigInt(scaleFactor);
+            if (value < 0n || value >= (1n << 56n))
+                throw new RangeError('value is out of range for UNSIGNED56');
+
+            raw = Buffer.alloc(8);
+            raw.writeBigUInt64LE(value);
+            raw = raw.subarray(0, 7);
+            break;
         case DataType.UNSIGNED64:
             if (typeof value !== 'bigint')
                 value = BigInt(value);
@@ -129,12 +170,20 @@ function typeToRaw(value, type, scaleFactor=1.0) {
             raw = stringToRaw(value);
             break;
         case DataType.OCTET_STRING:
-        case DataType.UNICODE_STRING:
             raw = (value) ? Buffer.from(value) : Buffer.alloc(0);
             break;
+        case DataType.UNICODE_STRING:
+            // An array of UNSIGNED16
+            if (Buffer.isBuffer(value))
+                raw = value;
+            else
+                raw = (value) ? Buffer.from(value, 'utf16le') : Buffer.alloc(0);
+            break;
         case DataType.TIME_OF_DAY:
-        case DataType.TIME_DIFFERENCE:
             raw = dateToRaw(value);
+            break;
+        case DataType.TIME_DIFFERENCE:
+            raw = durationToRaw(value);
             break;
     }
 

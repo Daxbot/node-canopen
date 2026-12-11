@@ -15,6 +15,7 @@ describe('Type conversion', function () {
             ['INTEGER32', -2, [0xFE, 0xFF, 0xFF, 0xFF]],
             ['INTEGER40', -2, [0xFE, 0xFF, 0xFF, 0xFF, 0xFF]],
             ['INTEGER48', -2, [0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]],
+            ['INTEGER56', -2n, [0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]],
             ['INTEGER64', -2n, [0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]],
             ['UNSIGNED8', 0x01, [0x01]],
             ['UNSIGNED16', 0x0102, [0x02, 0x01]],
@@ -22,18 +23,22 @@ describe('Type conversion', function () {
             ['UNSIGNED32', 0x01020304, [0x04, 0x03, 0x02, 0x01]],
             ['UNSIGNED40', 0x0102030405, [0x05, 0x04, 0x03, 0x02, 0x01]],
             ['UNSIGNED48', 0x010203040506, [0x06, 0x05, 0x04, 0x03, 0x02, 0x01]],
+            ['UNSIGNED56', 0x01020304050607n,
+                [0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]],
             ['UNSIGNED64', 0x0102030405060708n,
                 [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]],
             ['REAL32', 1.5, [0x00, 0x00, 0xC0, 0x3F]],
             ['REAL64', 1.5, [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x3F]],
             ['VISIBLE_STRING', 'abc', [0x61, 0x62, 0x63]],
-            ['UNICODE_STRING', 'α', [0xCE, 0xB1]],
+            ['UNICODE_STRING', 'aα', [0x61, 0x00, 0xB1, 0x03]],
             ['OCTET_STRING', Buffer.from([1, 2, 3]), [1, 2, 3]],
             ['DOMAIN', Buffer.from([1, 2, 3]), [1, 2, 3]],
 
             // One second after midnight, one day after the epoch.
             ['TIME_OF_DAY', date, [0xE8, 0x03, 0x00, 0x00, 0x01, 0x00]],
-            ['TIME_DIFFERENCE', date, [0xE8, 0x03, 0x00, 0x00, 0x01, 0x00]],
+
+            // One day and one second, in milliseconds.
+            ['TIME_DIFFERENCE', 86401000, [0xE8, 0x03, 0x00, 0x00, 0x01, 0x00]],
         ];
 
         for (const [type, value, bytes] of cases) {
@@ -50,6 +55,21 @@ describe('Type conversion', function () {
             // The name of the type is also accepted.
             expect(rawToType(raw, type), type).to.deep.equal(value);
         }
+    });
+
+    it('should ignore the reserved bits of a time', function () {
+        const raw = Buffer.from([0xE8, 0x03, 0x00, 0xF0, 0x01, 0x00]);
+
+        expect(rawToType(raw, DataType.TIME_OF_DAY))
+            .to.deep.equal(new Date('1984-01-02T00:00:01.000Z'));
+        expect(rawToType(raw, DataType.TIME_DIFFERENCE)).to.equal(86401000);
+    });
+
+    it('should not encode a 56-bit value that is out of range', function () {
+        expect(() => typeToRaw(1n << 56n, DataType.UNSIGNED56))
+            .to.throw(RangeError);
+        expect(() => typeToRaw(1n << 55n, DataType.INTEGER56))
+            .to.throw(RangeError);
     });
 
     it('should apply the scale factor to numeric types', function () {
