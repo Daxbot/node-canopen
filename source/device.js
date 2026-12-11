@@ -59,7 +59,8 @@ class Device extends EventEmitter {
 
         for (const obj of Object.values(this.protocol)) {
             obj.addListener('message', (m) => this.emit('message', m));
-            obj.addListener('fault', (fault) => this._handleFault(fault));
+            obj.addListener('fault',
+                (fault) => this._handleFault(fault, true));
             obj.addListener('faultCleared',
                 (fault) => this._handleFaultCleared(fault));
         }
@@ -270,15 +271,79 @@ class Device extends EventEmitter {
         for (const obj of Object.values(this.protocol))
             obj.stop();
 
-        // The modules do not watch for faults when they are stopped.
-        if (this._faults.size > 0) {
-            const ended = {};
-            for (const fault of this._faults.values())
-                Object.assign(ended, this._faultFlags(fault.code));
-
-            this._faults.clear();
-            this._updateErrorRegister(ended);
+        // The modules do not watch for faults when they are stopped. The
+        // faults of the application stay until the application clears them.
+        const ended = {};
+        for (const [key, fault] of this._faults) {
+            if (fault.module) {
+                Object.assign(ended, fault.flags);
+                this._faults.delete(key);
+            }
         }
+
+        this._updateErrorRegister(ended);
+    }
+
+    /**
+     * Report a fault of the application, for example a manufacturer
+     * specific error.
+     *
+     * The device sets the error register (0x1001) and sends an emergency
+     * object, if it produces them. The fault stays active until a call to
+     * clearFault() with the same code and info. A fault that is active is
+     * not sent again.
+     *
+     * The device sets the generic flag of the error register, and the flag
+     * for an error code of the classes current (0x2xxx), voltage (0x3xxx),
+     * temperature (0x4xxx) and communication (0x81xx, 0x82xx). Use the
+     * register option to set other flags.
+     *
+     * @param {number} code - emergency error code.
+     * @param {object} [options] - optional arguments.
+     * @param {Buffer} [options.info] - error info (up to 5 bytes).
+     * @param {object} [options.register] - more error register flags to set
+     * while the fault is active.
+     * @param {boolean} [options.register.current] - current error.
+     * @param {boolean} [options.register.voltage] - voltage error.
+     * @param {boolean} [options.register.temperature] - temperature error.
+     * @param {boolean} [options.register.communication] - communication
+     * error.
+     * @param {boolean} [options.register.device] - device profile specific
+     * error.
+     * @param {boolean} [options.register.manufacturer] - manufacturer
+     * specific error.
+     * @fires Device#fault
+     * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
+     * @see CiA301 "Object 1001h: Error register" (§7.5.2.2)
+     * @since 7.0.0
+     */
+    raiseFault(code, options = {}) {
+        if (!Number.isInteger(code) || code < 1 || code > 0xFFFF)
+            throw new RangeError('code must be in range [1-0xFFFF]');
+
+        const info = options.info;
+        if (info !== undefined && (!Buffer.isBuffer(info) || info.length > 5))
+            throw new TypeError('info must be a Buffer of length [0-5]');
+
+        this._handleFault(
+            { code, info, register: options.register }, false);
+    }
+
+    /**
+     * Report that a fault of the application ended.
+     *
+     * The device clears the error register flags that no other active
+     * fault uses, and sends an emergency object with the error reset code.
+     *
+     * @param {number} code - emergency error code of the fault.
+     * @param {object} [options] - optional arguments.
+     * @param {Buffer} [options.info] - error info of the fault.
+     * @fires Device#faultCleared
+     * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
+     * @since 7.0.0
+     */
+    clearFault(code, options = {}) {
+        this._handleFaultCleared({ code, info: options.info });
     }
 
     /**
@@ -706,7 +771,7 @@ class Device extends EventEmitter {
             flags[name] = false;
 
         for (const fault of this._faults.values())
-            Object.assign(flags, this._faultFlags(fault.code));
+            Object.assign(flags, fault.flags);
 
         const generic = flags.generic;
         delete flags.generic;
@@ -751,19 +816,40 @@ class Device extends EventEmitter {
      * @param {object} fault - fault data.
      * @param {number} fault.code - emergency error code.
      * @param {Buffer} [fault.info] - error info.
+     * @param {object} [fault.register] - more error register flags.
+     * @param {boolean} [module] - true for a fault that a module found.
      * @listens Protocol#fault
+     * @fires Device#fault
      * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
      * @see CiA301 "Object 1029h: Error behavior object" (§7.5.2.32)
      * @private
      */
-    _handleFault({ code, info }) {
+    _handleFault({ code, info, register = {} }, module = false) {
         const key = code + ':' + (info ? info.toString('hex') : '');
         if (this._faults.has(key))
             return;
 
-        this._faults.set(key, { code, info });
+        const flags = this._faultFlags(code);
+        for (const [name, value] of Object.entries(register)) {
+            if (value)
+                flags[name] = true;
+        }
+
+        this._faults.set(key, { code, info, flags, module });
         this._updateErrorRegister();
         this._sendEmcy(code, info);
+
+        /**
+         * A fault started. The fault is from a module or from a call to
+         * Device#raiseFault.
+         *
+         * @event Device#fault
+         * @type {object}
+         * @property {number} code - emergency error code.
+         * @property {Buffer} [info] - error info.
+         * @since 7.0.0
+         */
+        this.emit('fault', { code, info });
 
         if (code !== EmcyCode.HEARTBEAT)
             return;
@@ -797,16 +883,30 @@ class Device extends EventEmitter {
      * @param {number} fault.code - emergency error code of the fault.
      * @param {Buffer} [fault.info] - error info of the fault.
      * @listens Protocol#faultCleared
+     * @fires Device#faultCleared
      * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
      * @private
      */
     _handleFaultCleared({ code, info }) {
         const key = code + ':' + (info ? info.toString('hex') : '');
-        if (!this._faults.delete(key))
+        const fault = this._faults.get(key);
+        if (!fault)
             return;
 
-        this._updateErrorRegister(this._faultFlags(code));
+        this._faults.delete(key);
+        this._updateErrorRegister(fault.flags);
         this._sendEmcy(EmcyType.ERROR_RESET);
+
+        /**
+         * A fault ended.
+         *
+         * @event Device#faultCleared
+         * @type {object}
+         * @property {number} code - emergency error code of the fault.
+         * @property {Buffer} [info] - error info of the fault.
+         * @since 7.0.0
+         */
+        this.emit('faultCleared', { code, info });
     }
 
     /**
