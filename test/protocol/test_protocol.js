@@ -1,6 +1,6 @@
 const { expect } = require('chai');
 const { Device, ObjectDictionary } = require('../../index');
-const Protocol = require('../../source/protocol/protocol');
+const { Protocol } = require('../../source/protocol/protocol');
 
 describe('Protocol', function () {
     it('should report a fault as an event', function () {

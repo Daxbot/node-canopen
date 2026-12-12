@@ -4,7 +4,7 @@
  * @copyright 2024 Daxbot
  */
 
-const Protocol = require('./protocol');
+const { Protocol } = require('./protocol');
 const { codedError } = require('../errors');
 const { DataObject, ObjectDictionary } = require('../object_dictionary');
 
@@ -339,11 +339,17 @@ class Emcy extends Protocol {
     constructor(od) {
         super(od);
 
+        /** @private */
         this.sendQueue = [];
+        /** @private */
         this.sendTimer = null;
+        /** @private */
         this._inhibitTime = 0;
+        /** @private */
         this.consumers = [];
+        /** @private */
         this._valid = false;
+        /** @private */
         this._cobId = null;
     }
 

@@ -4,7 +4,7 @@
  * @copyright 2024 Daxbot
  */
 
-const Protocol = require('./protocol');
+const { Protocol } = require('./protocol');
 const { ObjectDictionary } = require('../object_dictionary');
 const { DataType } = require('canopen-eds');
 const { codedError } = require('../errors');
@@ -48,8 +48,11 @@ class Time extends Protocol {
      */
     constructor(od) {
         super(od);
+        /** @private */
         this._consume = false;
+        /** @private */
         this._produce = false;
+        /** @private */
         this._cobId = null;
     }
 

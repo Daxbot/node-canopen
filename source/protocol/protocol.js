@@ -306,4 +306,4 @@ class Protocol extends EventEmitter {
     }
 }
 
-module.exports = Protocol;
+module.exports = { Protocol };

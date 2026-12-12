@@ -34,7 +34,7 @@
   ],
   "dependencies": {
     "canopen-eds": "^0.8.0",
-    "canopen-xdd": "^0.4.5"
+    "canopen-xdd": "^0.4.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

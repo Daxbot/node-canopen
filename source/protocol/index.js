@@ -1,4 +1,4 @@
-const Protocol = require('./protocol');
+const { Protocol } = require('./protocol');
 const { EmcyType, EmcyCode, EmcyMessage } = require('./emcy');
 const { LssError, LssMode } = require('./lss');
 const { NmtCommand, NmtState } = require('./nmt');

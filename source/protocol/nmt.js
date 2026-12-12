@@ -4,7 +4,7 @@
  * @copyright 2024 Daxbot
  */
 
-const Protocol = require('./protocol');
+const { Protocol } = require('./protocol');
 const { EmcyCode } = require('./emcy');
 const { DataObject, ObjectDictionary } = require('../object_dictionary');
 const { codedError } = require('../errors');
@@ -121,17 +121,24 @@ class Nmt extends Protocol {
          */
         this.nodeId = null;
         this.consumers = {};
+        /** @private */
         this._waiters = new Map();
         this.heartbeatTimer = null;
+        /** @private */
         this._state = NmtState.INITIALIZING;
 
         // Node guarding slave (life guarding).
+        /** @private */
         this._guardToggle = 0;
+        /** @private */
         this._lifeTime = 0;
+        /** @private */
         this._lifeTimer = null;
+        /** @private */
         this._lifeFault = false;
 
         // Node guarding master: the guarded nodes by node-ID.
+        /** @private */
         this._guards = new Map();
     }
 

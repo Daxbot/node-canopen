@@ -4,7 +4,7 @@
  * @copyright 2024 Daxbot
  */
 
-const Protocol = require('./protocol');
+const { Protocol } = require('./protocol');
 const { ObjectDictionary } = require('../object_dictionary');
 
 /** @import { CanFrame } from './protocol' */
@@ -291,18 +291,30 @@ class Lss extends Protocol {
     constructor(od) {
         super(od);
 
+        /** @private */
         this._mode = LssMode.OPERATION;
+        /** @private */
         this._timeout = 20;
+        /** @private */
         this._pending = null;
+        /** @private */
         this._busy = false;
+        /** @private */
         this._identified = false;
 
+        /** @private */
         this._nodeId = null;
+        /** @private */
         this._pendingNodeId = undefined;
+        /** @private */
         this._pendingBitRate = undefined;
+        /** @private */
         this.select = [];
+        /** @private */
         this.scanState = 0;
+        /** @private */
         this._addressSel = {};
+        /** @private */
         this.identity = {
             vendorId: null,
             productCode: null,

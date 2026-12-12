@@ -16,6 +16,8 @@ const { parseXdd } = require('canopen-xdd');
 const rawToType = require('./functions/raw_to_type');
 const typeToRaw = require('./functions/type_to_raw');
 
+/** @import { EdsFileInfo, EdsDeviceInfo, EdsDeviceComissioning } from 'canopen-eds' */
+
 /**
  * The value of a data object. The data type of the object gives the type
  * of the value:
@@ -839,6 +841,7 @@ class DataObject extends EventEmitter {
                 }
 
                 // Create raw data buffer
+                /** @private */
                 this._raw = this._defaultRaw();
                 break;
             case ObjectType.DEFSTRUCT:
@@ -892,6 +895,7 @@ class DataObject extends EventEmitter {
                 }
 
                 // Create sub-objects map
+                /** @private */
                 this._subObjects = new Map();
                 Object.defineProperty(this, '_subObjects', {
                     enumerable: false
@@ -1325,6 +1329,7 @@ class DataObject extends EventEmitter {
         nodeId = nodeId || 0;
 
         if (this._subObjects) {
+            /** @private */
             this._nodeId = nodeId;
             for (const sub of this._subObjects.values())
                 sub._setNodeId(nodeId);
@@ -1429,6 +1434,10 @@ class ObjectDictionary extends EventEmitter {
         if (!isModel(source))
             throw new TypeError('source must be an Eds or a model object');
 
+        /**
+         * @type {function(DataObject): void}
+         * @private
+         */
         this._updateListener = (obj) => this._emitUpdate(obj);
         this._loadModel(source);
     }
@@ -1456,6 +1465,7 @@ class ObjectDictionary extends EventEmitter {
     }
 
     set nodeId(value) {
+        /** @private */
         this._nodeId = value || 0;
         for (const entry of this.values())
             entry._setNodeId(this._nodeId);
@@ -1620,21 +1630,22 @@ class ObjectDictionary extends EventEmitter {
         /**
          * The FileInfo section of the model.
          *
-         * @type {Record<string, *>}
+         * @type {EdsFileInfo}
          */
         this.fileInfo = model.fileInfo || {};
 
         /**
          * The DeviceInfo section of the model.
          *
-         * @type {Record<string, *>}
+         * @type {EdsDeviceInfo}
          */
         this.deviceInfo = model.deviceInfo || {};
 
         /**
-         * The DummyUsage section of the model.
+         * The DummyUsage section of the model, by key, for example
+         * { Dummy0005: true }. The XDD parser gives 1 or 0 as the value.
          *
-         * @type {Record<string, *>}
+         * @type {Record<string, (boolean | number)>}
          */
         this.dummyUsage = model.dummyUsage || {};
 
@@ -1649,17 +1660,21 @@ class ObjectDictionary extends EventEmitter {
          * The DeviceComissioning section of a DCF file, or undefined for an
          * EDS file. Its node-ID replaces $NODEID in the values.
          *
-         * @type {Record<string, *> | undefined}
+         * @type {EdsDeviceComissioning | undefined}
          * @see CiA306 "Device Commissioning" (§5.3.3)
          * @since 7.0.0
          */
         this.deviceComissioning = model.deviceComissioning;
 
         // Keep the model entries for the fields that DataObject does not use.
+        /** @private */
         this._modelObjects = model.objects || {};
 
+        /** @private */
         this._dataObjects = new Map();
+        /** @private */
         this._sortedKeys = null;
+        /** @private */
         this._nameLookup = new Map();
 
         const nodeId = this.deviceComissioning

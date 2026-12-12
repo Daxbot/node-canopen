@@ -103,12 +103,19 @@ class Device extends EventEmitter {
      */
     constructor(args = {}) {
         super();
+        /** @private */
         this._stateListener = null;
+        /** @private */
         this._resetListener = null;
+        /** @private */
         this._lssEnabled = false;
+        /** @private */
         this._pendingId = null;
+        /** @private */
         this._faults = new Map();
+        /** @private */
         this._send = null;
+        /** @private */
         this._noTransport = false;
 
         if (args.eds !== undefined)
@@ -138,6 +145,7 @@ class Device extends EventEmitter {
          */
         this.od = args.od || new ObjectDictionary();
 
+        /** @private */
         this._protocol = {
             emcy: new Emcy(this.od),
             lss: new Lss(this.od),
@@ -231,6 +239,7 @@ class Device extends EventEmitter {
     }
 
     set nodeId(value) {
+        /** @private */
         this._nodeId = value;
         this.od.nodeId = value;
         this.nmt.nodeId = value;

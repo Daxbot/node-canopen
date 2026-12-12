@@ -4,7 +4,7 @@
  * @copyright 2024 Daxbot
  */
 
-const Protocol = require('./protocol');
+const { Protocol } = require('./protocol');
 const { AccessType, dataTypeSize } = require('canopen-eds');
 const { ObjectDictionary } = require('../object_dictionary');
 const {
@@ -55,7 +55,9 @@ class SdoServer extends Protocol {
     constructor(od) {
         super(od);
         this.transfers = {};
+        /** @private */
         this._blockSize = 127;
+        /** @private */
         this._blockInterval = null;
     }
 

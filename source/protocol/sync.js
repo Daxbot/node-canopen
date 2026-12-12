@@ -4,7 +4,7 @@
  * @copyright 2024 Daxbot
  */
 
-const Protocol = require('./protocol');
+const { Protocol } = require('./protocol');
 const { codedError } = require('../errors');
 const { ObjectDictionary } = require('../object_dictionary');
 
@@ -49,8 +49,11 @@ class Sync extends Protocol {
 
         this.syncCounter = 0;
         this.syncTimer = null;
+        /** @private */
         this._overflow = 0;
+        /** @private */
         this._cobId = null;
+        /** @private */
         this._generate = false;
     }
 

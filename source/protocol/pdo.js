@@ -4,7 +4,7 @@
  * @copyright 2024 Daxbot
  */
 
-const Protocol = require('./protocol');
+const { Protocol } = require('./protocol');
 const { EmcyCode } = require('./emcy');
 const { EdsError } = require('canopen-eds');
 const { codedError } = require('../errors');
@@ -128,11 +128,13 @@ class Pdo extends Protocol {
         this.transmitMap = {};
         this.eventTimers = {};
         this.inhibitTimers = {};
+        /** @private */
         this.events = [];
         this.syncTpdo = {};
         this.syncRpdo = {};
         this.syncData = {};
         this.rtrData = {};
+        /** @private */
         this.syncCobId = null;
         this.updateFlags = {};
         this.pendingWrites = {};
