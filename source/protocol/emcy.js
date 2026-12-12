@@ -4,9 +4,11 @@
  * @copyright 2024 Daxbot
  */
 
-const Protocol = require('./protocol');
-const { DataObject, Eds, EdsError } = require('../eds');
-const { deprecate } = require('util');
+const { Protocol } = require('./protocol');
+const { codedError } = require('../errors');
+const { DataObject, ObjectDictionary } = require('../object_dictionary');
+
+/** @import { CanFrame } from './protocol' */
 
 /**
  * CANopen emergency error code classes.
@@ -135,31 +137,51 @@ const EmcyCode = {
 /**
  * Structure for storing and parsing CANopen emergency objects.
  *
- * @param {object} args - arguments.
- * @param {EmcyCode} args.code - error code.
- * @param {number} args.register - error register (Object 0x1001).
- * @param {Buffer} args.info - error info.
  */
 class EmcyMessage {
-    constructor(...args) {
-        if(typeof args[0] === 'object') {
-            args = args[0];
-        }
-        else {
-            args = {
-                code: args[0],
-                register: args[1],
-                info: args[2],
-            };
+    /**
+     * @param {object} args - arguments.
+     * @param {number} args.code - emergency error code [0-0xFFFF], for
+     * example a value of EmcyCode or EmcyType.
+     * @param {number} [args.register] - error register (Object 0x1001). The
+     * default is 0.
+     * @param {Buffer} [args.info] - manufacturer specific error field (up
+     * to 5 bytes).
+     */
+    constructor(args) {
+        if (args === null || typeof args !== 'object') {
+            throw new TypeError(
+                'args must be an object { code, register, info }');
         }
 
+        if (!Number.isInteger(args.code)
+            || args.code < 0 || args.code > 0xFFFF)
+            throw new TypeError('code must be an integer in [0-0xFFFF]');
+
+        /**
+         * Emergency error code.
+         *
+         * @type {number}
+         */
         this.code = args.code;
+
+        /**
+         * Error register (Object 0x1001).
+         *
+         * @type {number}
+         */
         this.register = args.register || 0;
+
+        /**
+         * Manufacturer specific error field (5 bytes).
+         *
+         * @type {Buffer}
+         */
         this.info = Buffer.alloc(5);
 
         if (args.info) {
             if (!Buffer.isBuffer(args.info) || args.info.length > 5)
-                throw TypeError('info must be a Buffer of length [0-5]');
+                throw new TypeError('info must be a Buffer of length [0-5]');
 
             args.info.copy(this.info);
         }
@@ -223,6 +245,8 @@ class EmcyMessage {
                 return 'Temperature error';
             case EmcyType.TEMPERATURE_AMBIENT:
                 return 'Ambient temperature';
+            case EmcyType.TEMPERATURE_DEVICE:
+                return 'CANopen device temperature';
             case EmcyType.HARDWARE:
                 return 'CANopen device hardware';
             case EmcyType.SOFTWARE_GENERAL:
@@ -258,7 +282,7 @@ class EmcyMessage {
      * @returns {Buffer} encoded data.
      */
     toBuffer() {
-        let data = Buffer.alloc(8);
+        const data = Buffer.alloc(8);
         data.writeUInt16LE(this.code);
         data.writeUInt8(this.register, 2);
         this.info.copy(data, 3);
@@ -269,13 +293,31 @@ class EmcyMessage {
     /**
      * Returns true if the object is an instance of EmcyMessage.
      *
-     * @param {object} obj - object to test.
+     * @param {*} obj - object to test.
      * @returns {boolean} true if obj is an EmcyMessage.
      */
     static isMessage(obj) {
         return obj instanceof EmcyMessage;
     }
 }
+
+/**
+ * The events of Emcy. Each property gives the arguments of the
+ * listener of one event.
+ *
+ * @typedef {object} EmcyEvents
+ * @property {Parameters<function(): void>} start - Protocol#start.
+ * @property {Parameters<function(): void>} stop - Protocol#stop.
+ * @property {Parameters<function(CanFrame): void>} message -
+ * Protocol#message.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
+ * - Protocol#fault.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
+ * - Protocol#faultCleared.
+ * @property {Parameters<function(Error): void>} warning - Protocol#warning.
+ * @property {Parameters<function({ cobId: number, em: EmcyMessage }): void>} emergency
+ * - Emcy#emergency.
+ */
 
 /**
  * CANopen EMCY protocol handler.
@@ -286,134 +328,109 @@ class EmcyMessage {
  *
  * This class implements the EMCY write service for producing emergency objects.
  *
- * @param {Eds} eds - Eds object.
  * @see CiA301 "Emergency object" (§7.2.7)
- * @implements {Protocol}
+ * @augments {Protocol<EmcyEvents>}
+ * @implements {Protocol<EmcyEvents>}
  */
 class Emcy extends Protocol {
-    constructor(eds) {
-        super(eds);
+    /**
+     * @param {ObjectDictionary} od - ObjectDictionary object.
+     */
+    constructor(od) {
+        super(od);
 
+        /** @private */
         this.sendQueue = [];
+        /** @private */
         this.sendTimer = null;
+        /** @private */
+        this._inhibitTime = 0;
+        /** @private */
         this.consumers = [];
+        /** @private */
         this._valid = false;
+        /** @private */
         this._cobId = null;
-    }
-
-    /**
-     * Get object 0x1001 - Error register.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#getErrorRegister} instead.
-     */
-    get register() {
-        return this.eds.getErrorRegister();
-    }
-
-    /**
-     * Set object 0x1001 - Error register.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#setErrorRegister} instead.
-     */
-    set register(flags) {
-        this.eds.setErrorRegister(flags);
-    }
-
-    /**
-     * Get object 0x1014 [bit 31] - EMCY valid.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link Eds#getEmcyValid} instead.
-     */
-    get valid() {
-        return this.eds.getEmcyValid();
-    }
-
-    /**
-     * Set object 0x1014 [bit 31] - EMCY valid.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link Eds#setEmcyValid} instead.
-     */
-    set valid(valid) {
-        this.eds.setEmcyValid(valid);
-    }
-
-    /**
-     * Get object 0x1014 - COB-ID EMCY.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#getEmcyCobId} instead.
-     */
-    get cobId() {
-        return this.eds.getEmcyCobId();
-    }
-
-    /**
-     * Set object 0x1014 - COB-ID EMCY.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#setEmcyCobId} instead.
-     */
-    set cobId(value) {
-        this.eds.setEmcyCobId(value);
-    }
-
-    /**
-     * Get object 0x1015 - Inhibit time EMCY.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#getEmcyInhibitTime} instead.
-     */
-    get inhibitTime() {
-        return this.eds.getEmcyInhibitTime();
-    }
-
-    /**
-     * Set object 0x1015 - Inhibit time EMCY.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#setEmcyInhibitTime} instead.
-     */
-    set inhibitTime(value) {
-        this.eds.setEmcyInhibitTime(value);
     }
 
     /**
      * Service: EMCY write.
      *
-     * @param {object} args - arguments.
-     * @param {number} args.code - error code.
-     * @param {Buffer} [args.info] - error info.
+     * The error is also added to object 0x1003 (Pre-defined error field),
+     * if the object exists. The first 2 bytes of the error info are the
+     * additional information of that entry.
+     *
+     * The error register of the emergency object is the value of object
+     * 0x1001 (Error register).
+     *
+     * @param {number} code - emergency error code.
+     * @param {object} [options] - optional arguments.
+     * @param {Buffer} [options.info] - manufacturer specific error field
+     * (up to 5 bytes).
+     * @throws {Error} with the code ERR_EMCY_DISABLED if the device does
+     * not produce emergency objects.
+     * @fires Protocol#message
+     * @see CiA301 "Service EMCY write" (§7.2.7.2.2)
      */
-    write(...args) {
-        if(!this._valid)
-            throw new EdsError('EMCY production is disabled');
+    write(code, options = {}) {
+        if (typeof code !== 'number') {
+            throw new TypeError(
+                'code must be a number (call write(code, { info }))');
+        }
+
+        if (options === null || typeof options !== 'object'
+            || Buffer.isBuffer(options)) {
+            throw new TypeError(
+                'options must be an object (call write(code, { info }))');
+        }
+
+        if(!this._valid) {
+            throw codedError('ERR_EMCY_DISABLED',
+                'EMCY production is disabled');
+        }
 
         if (!this._cobId)
-            throw new EdsError('COB-ID EMCY may not be 0');
+            throw codedError('ERR_EMCY_DISABLED', 'COB-ID EMCY may not be 0');
 
-        let code, info;
-        if(typeof args[0] === 'object') {
-            // write({ code, info })
-            code = args.code;
-            info = args.info;
-        }
-        else {
-            // write(code, info)
-            code = args[0];
-            info = args[1];
-        }
-
-        const register = this.eds.getErrorRegister();
+        const info = options.info;
+        const register = this.od.getErrorRegister();
         const em = new EmcyMessage({ code, register, info });
 
-        if(this.sendTimer)
-            this.sendQueue.push([ this._cobId, em.toBuffer() ]);
-        else
-            this.send(this._cobId, em.toBuffer());
+        // An error reset is not an error.
+        if (em.code && this.od.getEntry(0x1003))
+            this.od.pushErrorHistory(em.code, em.info.subarray(0, 2));
+
+        this.sendQueue.push([ this._cobId, em.toBuffer() ]);
+        this._sendQueued();
+    }
+
+    /**
+     * Send the emergency objects that wait in the queue.
+     *
+     * The inhibit time is the minimum time between two emergency objects.
+     * An emergency object does not wait if the time since the last one is
+     * longer than the inhibit time.
+     *
+     * @fires Protocol#message
+     * @see CiA301 "Communication protocol sequences" (§4.4.1)
+     * @private
+     */
+    _sendQueued() {
+        if (!this.started || !this._valid)
+            return;
+
+        while (this.sendTimer === null && this.sendQueue.length > 0) {
+            const [ id, data ] = this.sendQueue.shift();
+            this.send(id, data);
+
+            if (this._inhibitTime > 0) {
+                // Do not send again before the inhibit time ends.
+                this.sendTimer = setTimeout(() => {
+                    this.sendTimer = null;
+                    this._sendQueued();
+                }, this._inhibitTime);
+            }
+        }
     }
 
     /**
@@ -423,22 +440,25 @@ class Emcy extends Protocol {
      */
     start() {
         if(!this.started) {
-            const obj1014 = this.eds.getEntry(0x1014);
+            const obj1014 = this.od.getEntry(0x1014);
             if(obj1014)
                 this._addEntry(obj1014);
 
-            const obj1015 = this.eds.getEntry(0x1015);
+            const obj1015 = this.od.getEntry(0x1015);
             if(obj1015)
                 this._addEntry(obj1015);
 
-            const obj1028 = this.eds.getEntry(0x1028);
+            const obj1028 = this.od.getEntry(0x1028);
             if(obj1028)
                 this._addEntry(obj1028);
 
-            this.addEdsCallback('newEntry', (obj) => this._addEntry(obj));
-            this.addEdsCallback('removeEntry', (obj) => this._removeEntry(obj));
+            this.addOdCallback('newEntry', (obj) => this._addEntry(obj));
+            this.addOdCallback('removeEntry', (obj) => this._removeEntry(obj));
 
             super.start();
+
+            // Send the emergency objects that were waiting at the last stop.
+            this._sendQueued();
         }
     }
 
@@ -449,18 +469,18 @@ class Emcy extends Protocol {
      */
     stop() {
         if(this.started) {
-            this.removeEdsCallback('newEntry');
-            this.removeEdsCallback('removeEntry');
+            this.removeOdCallback('newEntry');
+            this.removeOdCallback('removeEntry');
 
-            const obj1014 = this.eds.getEntry(0x1014);
+            const obj1014 = this.od.getEntry(0x1014);
             if(obj1014)
                 this._removeEntry(obj1014);
 
-            const obj1015 = this.eds.getEntry(0x1015);
+            const obj1015 = this.od.getEntry(0x1015);
             if(obj1015)
                 this._removeEntry(obj1015);
 
-            const obj1028 = this.eds.getEntry(0x1028);
+            const obj1028 = this.od.getEntry(0x1028);
             if(obj1028)
                 this._removeEntry(obj1028);
 
@@ -472,17 +492,22 @@ class Emcy extends Protocol {
     /**
      * Call when a new CAN message is received.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data;
+     * @param {CanFrame} message - CAN frame.
      * @fires Emcy#emergency
+     * @fires Protocol#warning
      * @override
      */
     receive({ id, data }) {
-        if (data.length != 8)
+        if (!this.consumers.includes(id))
             return;
 
-        for (let cobId of this.consumers) {
+        if (data.length !== 8) {
+            this.reportWarning('ERR_FRAME_LENGTH',
+                `EMCY 0x${id.toString(16)} has ${data.length} bytes, not 8`);
+            return;
+        }
+
+        for (const cobId of this.consumers) {
             if (id === cobId) {
                 /**
                  * An emergency message was received.
@@ -506,7 +531,7 @@ class Emcy extends Protocol {
     }
 
     /**
-     * Listens for new Eds entries.
+     * Listens for new ObjectDictionary entries.
      *
      * @param {DataObject} entry - new entry.
      * @private
@@ -529,7 +554,7 @@ class Emcy extends Protocol {
     }
 
     /**
-     * Listens for removed Eds entries.
+     * Listens for removed ObjectDictionary entries.
      *
      * @param {DataObject} entry - removed entry.
      * @private
@@ -543,6 +568,7 @@ class Emcy extends Protocol {
             case 0x1015:
                 this.removeUpdateCallback(entry);
                 this._clear1015();
+                this._sendQueued();
                 break;
             case 0x1028:
                 this.removeUpdateCallback(entry);
@@ -564,7 +590,7 @@ class Emcy extends Protocol {
         const rtr = (value >> 29) & 0x1;
         const cobId = value & 0x7FF;
 
-        if(rtr != 0x1) {
+        if(rtr !== 0x1) {
             this._valid = !valid;
             this._cobId = cobId;
         }
@@ -591,25 +617,20 @@ class Emcy extends Protocol {
      * @private
      */
     _parse1015(entry) {
-        // Clear the old timer
+        const inhibited = (this.sendTimer !== null);
         this._clear1015();
 
-        const inhibitTime = entry.value;
-        if(inhibitTime) {
-            const delay = inhibitTime / 10; // 100 μs
-            this.sendTimer = setInterval(() => {
-                if(this.sendQueue.length > 0) {
-                    const [ id, data ] = this.sendQueue.shift();
-                    this.send(id, data);
-                }
-            }, delay);
+        this._inhibitTime = entry.value / 10; // 100 μs
+        if (inhibited && this._inhibitTime > 0) {
+            // An emergency object was sent a short time ago. Wait for the
+            // new inhibit time.
+            this.sendTimer = setTimeout(() => {
+                this.sendTimer = null;
+                this._sendQueued();
+            }, this._inhibitTime);
         }
         else {
-            // If the inhibitTime is 0, then send all queued messages
-            while(this.sendQueue.length > 0) {
-                const [ id, data ] = this.sendQueue.shift();
-                this.send(id, data);
-            }
+            this._sendQueued();
         }
     }
 
@@ -619,8 +640,9 @@ class Emcy extends Protocol {
      * @private
      */
     _clear1015() {
-        clearInterval(this.sendTimer);
+        clearTimeout(this.sendTimer);
         this.sendTimer = null;
+        this._inhibitTime = 0;
     }
 
     /**
@@ -630,7 +652,7 @@ class Emcy extends Protocol {
      * @private
      */
     _parse1028() {
-        this.consumers = this.eds.getEmcyConsumers();
+        this.consumers = this.od.getEmcyConsumers();
     }
 
     /**
@@ -643,56 +665,4 @@ class Emcy extends Protocol {
     }
 }
 
-////////////////////////////////// Deprecated //////////////////////////////////
-
-/**
- * Initialize the device and audit the object dictionary.
- *
- * @deprecated Use {@link Emcy#start} instead.
- * @function
- */
-Emcy.prototype.init = deprecate(
-    function() {
-        const { ObjectType, DataType } = require('../types');
-
-        this.register = 0;
-
-        let obj1014 = this.eds.getEntry(0x1014);
-        if(obj1014 === undefined) {
-            obj1014 = this.eds.addEntry(0x1014, {
-                parameterName:  'COB-ID EMCY',
-                objectType:     ObjectType.VAR,
-                dataType:       DataType.UNSIGNED32,
-            });
-        }
-
-        let obj1015 = this.eds.getEntry(0x1015);
-        if(obj1015 === undefined) {
-            obj1015 = this.eds.addEntry(0x1015, {
-                parameterName:  'Inhibit time EMCY',
-                objectType:     ObjectType.VAR,
-                dataType:       DataType.UNSIGNED16,
-            });
-        }
-
-        if((this.cobId & 0xF) == 0)
-            this.cobId |= this.deviceId;
-
-        this.eds.addEmcyConsumer(this.cobId);
-
-        this.start();
-    }, 'Emcy.init() is deprecated. Use Emcy.start() instead.');
-
-/**
- * Configures the number of sub-entries for 0x1003 (Pre-defined error field).
- *
- * @param {number} length - how many historical error events should be kept.
- * @deprecated Use {@link Eds#setHistoryLength} instead.
- * @function
- */
-Emcy.prototype.setHistoryLength = deprecate(
-    function (length) {
-        this.eds.setErrorHistoryLength(length);
-    }, 'Emcy.setHistoryLength is deprecated. Use Eds.setHistoryLength() instead.');
-
-module.exports = exports = { EmcyType, EmcyCode, EmcyMessage, Emcy };
+module.exports = { EmcyType, EmcyCode, EmcyMessage, Emcy };

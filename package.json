@@ -1,14 +1,25 @@
 {
   "name": "canopen",
-  "version": "6.2.1",
+  "version": "7.0.0",
   "description": "CANopen implementation for Javascript",
   "main": "index.js",
+  "types": "types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "scripts": {
-    "test": "mocha ./test/test*.js ./test/protocol/test*.js",
+    "test": "mocha ./test/test*.js ./test/functions/test*.js ./test/protocol/test*.js",
     "test:examples": "mocha ./test/examples/test*.js",
+    "test:types": "npm run types && tsc -p test/types/tsconfig.json",
     "jsdoc": "jsdoc -c .jsdoc.json -R README.md source",
     "lint": "eslint index.js examples source test",
-    "lint:fix": "npm run lint -- --fix"
+    "lint:fix": "npm run lint -- --fix",
+    "types": "tsc -p tsconfig.json",
+    "prepack": "npm run types"
   },
   "author": "Wilkins White <ww@novadynamics.com>",
   "license": "MIT",
@@ -25,24 +36,36 @@
     "can-bus"
   ],
   "dependencies": {
-    "ini": "^3.0.1",
-    "node-crc": "^1.3.2"
+    "canopen-eds": "^0.8.0",
+    "canopen-xdd": "^0.4.7"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^18.19.130",
     "chai": "^4.3.10",
     "chai-as-promised": "^7.1.1",
     "docdash": "^2.0.2",
-    "eslint": "^8.55.0",
-    "eslint-plugin-import": "^2.29.1",
-    "eslint-plugin-jsdoc": "^38.1.6",
-    "eslint-plugin-mocha": "^9.0.0",
-    "eslint-plugin-node": "^11.1.0",
-    "eslint-plugin-promise": "^6.1.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-jsdoc": "^62.9.0",
+    "eslint-plugin-mocha": "^11.3.0",
+    "globals": "^17.15.0",
     "jsdoc": "^4.0.2",
-    "mocha": "^9.2.2",
-    "socketcan": "^3.0.0"
+    "mocha": "^12.0.3",
+    "socketcan": "^3.0.0",
+    "typescript": "~5.9.3"
   },
   "engines": {
-    "node": ">=12"
-  }
+    "node": ">=18"
+  },
+  "overrides": {
+    "mocha": {
+      "glob": "^14.0.9",
+      "minimatch": "^11.0.12"
+    }
+  },
+  "files": [
+    "index.js",
+    "source",
+    "types"
+  ]
 }

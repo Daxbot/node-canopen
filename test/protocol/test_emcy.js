@@ -1,126 +1,122 @@
-const chai = require('chai');
-const chaiAsPromised = require('chai-as-promised');
-const { Device, EdsError } = require('../../index');
-
-const expect = chai.expect;
-chai.use(chaiAsPromised);
+const { EmcyCode, EmcyMessage, EmcyType } = require('../../index');
+const {
+    expect, createBus, stopAll, waitFor, settle, record,
+} = require('../helpers');
 
 describe('Emcy', function () {
-    it('should emit start once', function (done) {
-        const device = new Device({ id: 0xA});
+    let producer;
+    let consumer;
 
-        device.emcy.on('start', () => done());
-        device.emcy.start();
-        device.emcy.start();
+    beforeEach(function () {
+        [producer, consumer] = createBus(0xA, 0xB);
+        producer.od.setEmcyCobId(0x8A);
+        consumer.od.addEmcyConsumer(0x8A);
+
+        producer.start();
+        consumer.start();
     });
 
-    it('should emit stop once', function (done) {
-        const device = new Device({ id: 0xA});
-        device.emcy.start();
+    afterEach(stopAll);
 
-        device.emcy.on('stop', () => done());
-        device.emcy.stop();
-        device.emcy.stop();
+    it('should deliver an emergency to its consumer', async function () {
+        producer.od.setErrorRegister({ generic: true, voltage: true });
+
+        const received = waitFor(consumer.emcy, 'emergency');
+        producer.emcy.write(
+            EmcyType.VOLTAGE_MAINS, { info: Buffer.from([1, 2, 3]) });
+
+        const { cobId, em } = await received;
+        expect(cobId).to.equal(0x8A);
+        expect(em).to.be.an.instanceof(EmcyMessage);
+        expect(em.code).to.equal(EmcyType.VOLTAGE_MAINS);
+        expect(em.register).to.equal(producer.od.getErrorRegister());
+        expect([...em.info]).to.deep.equal([1, 2, 3, 0, 0]);
     });
 
-    it('should produce an emergency object', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.eds.setEmcyCobId(0x8A);
-        device.eds.addEmcyConsumer(0x8A);
-        device.emcy.start();
+    it('should add the error to the history (0x1003)', function () {
+        producer.od.setErrorHistoryLength(2);
 
-        const code = 0x1000;
-        device.emcy.addListener('emergency', ({ em }) => {
-            expect(em.code).to.equal(code);
-            device.emcy.stop();
-            done();
-        });
+        producer.emcy.write(0x1000, { info: Buffer.from([1, 2, 3, 4, 5]) });
+        producer.emcy.write(0x2000);
 
-        device.emcy.write(code);
+        // An error reset is not an error.
+        producer.emcy.write(0x0000);
+
+        expect(producer.od.getErrorHistory()).to.deep.equal([
+            { code: 0x2000, info: 0 },
+            { code: 0x1000, info: 0x0201 },
+        ]);
     });
 
-    it('should inhibit send', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.eds.setEmcyCobId(0x8A);
-        device.eds.setEmcyInhibitTime(1000); // 0.1 seconds
-        device.eds.addEmcyConsumer(0x8A);
-        device.emcy.start();
-
-        const code = 0x1000;
-
-        let sendCount = 0;
-        let timeoutFlag = false;
-        setTimeout(() => timeoutFlag = true, 50);
-
-        device.emcy.addListener('emergency', ({ em }) => {
-            expect(em.code).to.equal(code);
-            if(++sendCount == 2) {
-                device.emcy.stop();
-
-                if(timeoutFlag)
-                    done();
-                else
-                    done(new Error('too fast!'));
-            }
-        });
-
-        device.emcy.write(code);
-        device.emcy.write(code);
+    it('should take the error code, then the options', function () {
+        // The error code is the argument of the service. One call form
+        // only.
+        expect(() => producer.emcy.write({ code: EmcyCode.HEARTBEAT }))
+            .to.throw(TypeError);
+        expect(() => producer.emcy.write(0x1000, Buffer.from([1])))
+            .to.throw(TypeError);
+        expect(() => producer.emcy.write()).to.throw(TypeError);
     });
 
-    it('should throw if cobId is 0', function () {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.emcy.start();
+    it('should ignore a producer that is not in 0x1028', async function () {
+        producer.od.setEmcyCobId(0x8C);
 
-        expect(() => device.emcy.write(0x1000)).to.throw(EdsError);
+        const received = record(consumer.emcy, 'emergency');
+        producer.emcy.write(EmcyType.GENERIC_ERROR);
+        await settle();
+
+        expect(received).to.be.empty;
     });
 
-    it('should listen to Eds#newEntry', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.emcy.start();
+    it('should not write if production is not configured', function () {
+        producer.od.removeEntry(0x1014);
+        expect(() => producer.emcy.write(EmcyType.GENERIC_ERROR))
+            .to.throw().with.property('code', 'ERR_EMCY_DISABLED');
 
-        expect(device.eds.getEmcyCobId()).to.be.null;
-        expect(device.eds.getEmcyConsumers()).to.be.an('array').that.is.empty;
-
-        device.emcy.addListener('emergency', () => done());
-
-        device.eds.setEmcyCobId(0x8A);
-        device.eds.addEmcyConsumer(0x8A);
-        device.emcy.write(0x1000);
+        producer.od.setEmcyCobId(0x8A);
+        producer.od.setEmcyValid(false);
+        expect(() => producer.emcy.write(EmcyType.GENERIC_ERROR))
+            .to.throw().with.property('code', 'ERR_EMCY_DISABLED');
     });
 
-    it('should listen to Eds#removeEntry', function () {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.eds.setEmcyCobId(0x8A);
-        device.eds.addEmcyConsumer(0x8A);
-        device.emcy.start();
-
-        device.eds.removeEntry(0x1014);
-        device.eds.removeEntry(0x1028);
-
-        expect(device.eds.getEmcyCobId()).to.be.null;
-        expect(device.eds.getEmcyConsumers()).to.be.an('array').that.is.empty;
+    it('should reject info that does not fit the message', function () {
+        expect(() => producer.emcy.write(0x1000, { info: Buffer.alloc(6) }))
+            .to.throw(TypeError);
     });
 
-    it('should listen to DataObject#update', function (done) {
-        const device = new Device({ id: 0xA, loopback: true });
-        device.emcy.start();
+    it('should hold back messages for the inhibit time', async function () {
+        producer.od.setEmcyInhibitTime(500); // 50 ms
 
-        device.emcy.once('emergency', ({ cobId }) => {
-            if (cobId === 0x8A) {
-                device.emcy.once('emergency', ({ cobId }) => {
-                    if(cobId === 0x8B)
-                        done();
-                });
-            }
-        });
+        const codes = [];
+        consumer.emcy.on('emergency', ({ em }) => codes.push(em.code));
 
-        device.eds.setEmcyCobId(0x8A);
-        device.eds.addEmcyConsumer(0x8A);
-        device.emcy.write(0x1000);
+        const second = waitFor(
+            consumer.emcy, 'emergency', ({ em }) => em.code === 0x2000);
 
-        device.eds.setEmcyCobId(0x8B);
-        device.eds.addEmcyConsumer(0x8B);
-        device.emcy.write(0x1000);
+        producer.emcy.write(0x1000);
+        producer.emcy.write(0x2000);
+
+        // The first message does not wait. The second message is not on
+        // the bus yet.
+        await settle();
+        expect(codes).to.deep.equal([0x1000]);
+
+        await second;
+        expect(codes).to.deep.equal([0x1000, 0x2000]);
+    });
+
+    it('should follow object dictionary changes while it runs', async function () {
+        // Move the producer to a new COB-ID and add the matching consumer.
+        producer.od.setEmcyCobId(0x9A);
+        consumer.od.addEmcyConsumer(0x9A);
+
+        const received = waitFor(consumer.emcy, 'emergency');
+        producer.emcy.write(EmcyType.GENERIC_ERROR);
+
+        expect((await received).cobId).to.equal(0x9A);
+    });
+
+    it('should require an object for a new EmcyMessage', function () {
+        expect(() => new EmcyMessage(0x1000)).to.throw(TypeError);
     });
 });

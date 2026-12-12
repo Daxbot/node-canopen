@@ -4,9 +4,30 @@
  * @copyright 2024 Daxbot
  */
 
-const Protocol = require('./protocol');
-const { Eds, EdsError } = require('../eds');
-const { deprecate } = require('util');
+const { Protocol } = require('./protocol');
+const { codedError } = require('../errors');
+const { ObjectDictionary } = require('../object_dictionary');
+
+/** @import { CanFrame } from './protocol' */
+/** @import { DataObject } from '../object_dictionary' */
+
+/**
+ * The events of Sync. Each property gives the arguments of the
+ * listener of one event.
+ *
+ * @typedef {object} SyncEvents
+ * @property {Parameters<function(): void>} start - Protocol#start.
+ * @property {Parameters<function(): void>} stop - Protocol#stop.
+ * @property {Parameters<function(CanFrame): void>} message -
+ * Protocol#message.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
+ * - Protocol#fault.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
+ * - Protocol#faultCleared.
+ * @property {Parameters<function(Error): void>} warning - Protocol#warning.
+ * @property {Parameters<function((number | undefined)): void>} sync -
+ * Sync#sync.
+ */
 
 /**
  * CANopen SYNC protocol handler.
@@ -15,115 +36,47 @@ const { deprecate } = require('util');
  * that provides a basic network synchronization mechanism. There should be
  * at most one sync producer on the network at a time.
  *
- * @param {Eds} eds - Eds object.
  * @see CiA301 "Synchronization object (SYNC)" (§7.2.5)
- * @implements {Protocol}
+ * @augments {Protocol<SyncEvents>}
+ * @implements {Protocol<SyncEvents>}
  */
 class Sync extends Protocol {
-    constructor(eds) {
-        super(eds);
+    /**
+     * @param {ObjectDictionary} od - ObjectDictionary object.
+     */
+    constructor(od) {
+        super(od);
 
         this.syncCounter = 0;
         this.syncTimer = null;
+        /** @private */
         this._overflow = 0;
+        /** @private */
         this._cobId = null;
+        /** @private */
         this._generate = false;
-    }
-
-    /**
-     * Get object 0x1005 [bit 30] - Sync generation enable.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link Eds#getSyncGenerationEnable} instead.
-     */
-    get generate() {
-        return this.eds.getSyncGenerationEnable();
-    }
-
-    /**
-     * Set object 0x1005 [bit 30] - Sync generation enable.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link Eds#setSyncGenerationEnable} instead.
-     */
-    set generate(enable) {
-        this.eds.setSyncGenerationEnable(enable);
-    }
-
-    /**
-     * Get object 0x1005 - COB-ID SYNC.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#getSyncCobId} instead.
-     */
-    get cobId() {
-        return this.eds.getSyncCobId();
-    }
-
-    /**
-     * Set object 0x1005 - COB-ID SYNC.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#setSyncCobId} instead.
-     */
-    set cobId(cobId) {
-        this.eds.setSyncCobId(cobId);
-    }
-
-    /**
-     * Get object 0x1006 - Communication cycle period.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#getSyncCyclePeriod} instead.
-     */
-    get cyclePeriod() {
-        return this.eds.getSyncCyclePeriod();
-    }
-
-    /**
-     * Set object 0x1006 - Communication cycle period.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#setSyncCyclePeriod} instead.
-     */
-    set cyclePeriod(period) {
-        this.eds.setSyncCyclePeriod(period);
-    }
-
-    /**
-     * Get object 0x1019 - Synchronous counter overflow value.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#getSyncOverflow} instead.
-     */
-    get overflow() {
-        return this.eds.getSyncOverflow();
-    }
-
-    /**
-     * Set object 0x1019 - Synchronous counter overflow value.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#setSyncOverflow} instead.
-     */
-    set overflow(overflow) {
-        this.eds.setSyncOverflow(overflow);
     }
 
     /**
      * Service: SYNC write.
      *
-     * @param {number | null} counter - sync counter;
+     * @param {number | null} [counter] - sync counter [1-240]. The default
+     * is a SYNC object that has no counter.
+     * @throws {Error} with the code ERR_SYNC_DISABLED if the device does
+     * not generate SYNC objects.
      * @fires Protocol#message
+     * @see CiA301 "Service SYNC write" (§7.2.5.2.2)
      */
-    write(counter = null) {
-        if(!this._generate)
-            throw new EdsError('SYNC generation is disabled');
+    write(counter) {
+        if(!this._generate) {
+            throw codedError('ERR_SYNC_DISABLED',
+                'SYNC generation is disabled');
+        }
 
         if (!this._cobId)
-            throw new EdsError('COB-ID SYNC may not be 0');
+            throw codedError('ERR_SYNC_DISABLED', 'COB-ID SYNC may not be 0');
 
-        if(counter !== null)
+        if(counter !== undefined && counter !== null)
             this.send(this._cobId, Buffer.from([counter]));
         else
             this.send(this._cobId);
@@ -136,20 +89,20 @@ class Sync extends Protocol {
      */
     start() {
         if(!this.started) {
-            const obj1005 = this.eds.getEntry(0x1005);
+            const obj1005 = this.od.getEntry(0x1005);
             if(obj1005)
                 this._addEntry(obj1005);
 
-            const obj1006 = this.eds.getEntry(0x1006);
+            const obj1006 = this.od.getEntry(0x1006);
             if(obj1006)
                 this._addEntry(obj1006);
 
-            const obj1019 = this.eds.getEntry(0x1019);
+            const obj1019 = this.od.getEntry(0x1019);
             if(obj1019)
                 this._addEntry(obj1019);
 
-            this.addEdsCallback('newEntry', (obj) => this._addEntry(obj));
-            this.addEdsCallback('removeEntry', (obj) => this._removeEntry(obj));
+            this.addOdCallback('newEntry', (obj) => this._addEntry(obj));
+            this.addOdCallback('removeEntry', (obj) => this._removeEntry(obj));
 
             super.start();
         }
@@ -162,18 +115,18 @@ class Sync extends Protocol {
      */
     stop() {
         if(this.started) {
-            this.removeEdsCallback('newEntry');
-            this.removeEdsCallback('removeEntry');
+            this.removeOdCallback('newEntry');
+            this.removeOdCallback('removeEntry');
 
-            const obj1005 = this.eds.getEntry(0x1005);
+            const obj1005 = this.od.getEntry(0x1005);
             if(obj1005)
                 this._removeEntry(obj1005);
 
-            const obj1006 = this.eds.getEntry(0x1006);
+            const obj1006 = this.od.getEntry(0x1006);
             if(obj1006)
                 this._removeEntry(obj1006);
 
-            const obj1019 = this.eds.getEntry(0x1019);
+            const obj1019 = this.od.getEntry(0x1019);
             if(obj1019)
                 this._removeEntry(obj1019);
 
@@ -184,9 +137,7 @@ class Sync extends Protocol {
     /**
      * Call when a new CAN message is received.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data;
+     * @param {CanFrame} message - CAN frame.
      * @fires Sync#sync
      * @override
      */
@@ -196,20 +147,21 @@ class Sync extends Protocol {
                 data = data[0];
 
             /**
-             * A Sync object was received.
+             * A Sync object was received. The value is the counter, or
+             * undefined if the Sync object has no counter.
              *
              * @event Sync#sync
-             * @type {number}
+             * @type {number | undefined}
              */
             this.emit('sync', data);
         }
     }
 
     /**
-     * Listens for new Eds entries.
+     * Listens for new ObjectDictionary entries.
      *
      * @param {DataObject} entry - new entry.
-     * @listens Eds#newEntry
+     * @listens ObjectDictionary#newEntry
      * @private
      */
     _addEntry(entry) {
@@ -230,10 +182,10 @@ class Sync extends Protocol {
     }
 
     /**
-     * Listens for removed Eds entries.
+     * Listens for removed ObjectDictionary entries.
      *
      * @param {DataObject} entry - removed entry.
-     * @listens Eds#newEntry
+     * @listens ObjectDictionary#removeEntry
      * @private
      */
     _removeEntry(entry) {
@@ -265,7 +217,7 @@ class Sync extends Protocol {
         const rtr = (value >> 29) & 0x1;
         const cobId = value & 0x7FF;
 
-        if(rtr != 0x1) {
+        if(rtr !== 0x1) {
             this._generate = !!gen;
             this._cobId = cobId;
         }
@@ -344,47 +296,4 @@ class Sync extends Protocol {
     }
 }
 
-////////////////////////////////// Deprecated //////////////////////////////////
-
-/**
- * Initialize the device and audit the object dictionary.
- *
- * @deprecated Use {@link Sync#start} instead.
- * @function
- */
-Sync.prototype.init = deprecate(
-    function () {
-        const { ObjectType, DataType } = require('../types');
-
-        let obj1005 = this.eds.getEntry(0x1005);
-        if(obj1005 === undefined) {
-            obj1005 = this.eds.addEntry(0x1005, {
-                parameterName:  'COB-ID SYNC',
-                objectType:     ObjectType.VAR,
-                dataType:       DataType.UNSIGNED32,
-            });
-        }
-
-        let obj1006 = this.eds.getEntry(0x1006);
-        if(obj1006 === undefined) {
-            obj1006 = this.eds.addEntry(0x1006, {
-                parameterName:  'Communication cycle period',
-                objectType:     ObjectType.VAR,
-                dataType:       DataType.UNSIGNED32,
-            });
-        }
-
-        let obj1019 = this.eds.getEntry(0x1019);
-        if(obj1019 === undefined) {
-            obj1019 = this.eds.addEntry(0x1019, {
-                parameterName:  'Synchronous counter overflow value',
-                objectType:     ObjectType.VAR,
-                dataType:       DataType.UNSIGNED8,
-            });
-        }
-
-        this.start();
-    }, 'Sync.init() is deprecated. Use Sync.start() instead.');
-
-
-module.exports = exports = { Sync };
+module.exports = { Sync };

@@ -4,12 +4,32 @@
  * @copyright 2024 Daxbot
  */
 
-const Protocol = require('./protocol');
-const { Eds, EdsError } = require('../eds');
-const { DataType } = require('../types');
+const { Protocol } = require('./protocol');
+const { ObjectDictionary } = require('../object_dictionary');
+const { DataType } = require('canopen-eds');
+const { codedError } = require('../errors');
 const rawToType = require('../functions/raw_to_type');
 const typeToRaw = require('../functions/type_to_raw');
-const { deprecate } = require('util');
+
+/** @import { CanFrame } from './protocol' */
+/** @import { DataObject } from '../object_dictionary' */
+
+/**
+ * The events of Time. Each property gives the arguments of the
+ * listener of one event.
+ *
+ * @typedef {object} TimeEvents
+ * @property {Parameters<function(): void>} start - Protocol#start.
+ * @property {Parameters<function(): void>} stop - Protocol#stop.
+ * @property {Parameters<function(CanFrame): void>} message -
+ * Protocol#message.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
+ * - Protocol#fault.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
+ * - Protocol#faultCleared.
+ * @property {Parameters<function(Error): void>} warning - Protocol#warning.
+ * @property {Parameters<function(Date): void>} time - Time#time.
+ */
 
 /**
  * CANopen TIME protocol handler.
@@ -18,90 +38,41 @@ const { deprecate } = require('util');
  * provides a simple network clock. There should be at most one time stamp
  * producer on the network.
  *
- * @param {Eds} eds - Eds object.
  * @see CiA301 "Time stamp object (TIME)" (§7.2.6)
- * @implements {Protocol}
+ * @augments {Protocol<TimeEvents>}
+ * @implements {Protocol<TimeEvents>}
  */
 class Time extends Protocol {
-    constructor(eds) {
-        super(eds);
+    /**
+     * @param {ObjectDictionary} od - ObjectDictionary object.
+     */
+    constructor(od) {
+        super(od);
+        /** @private */
         this._consume = false;
+        /** @private */
         this._produce = false;
+        /** @private */
         this._cobId = null;
-    }
-
-    /**
-     * Get object 0x1012 [bit 30] - Time producer enable.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link Eds#getTimeProducerEnable} instead.
-     */
-    get produce() {
-        return this.eds.getTimeProducerEnable();
-    }
-
-    /**
-     * Set object 0x1012 [bit 30] - Time producer enable.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link Eds#setTimeProducerEnable} instead.
-     */
-    set produce(enable) {
-        this.eds.setTimeProducerEnable(enable);
-    }
-
-    /**
-     * Get object 0x1012 [bit 31] - Time consumer enable.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link Eds#getTimeConsumerEnable} instead.
-     */
-    get consume() {
-        return this.eds.getTimeConsumerEnable();
-    }
-
-    /**
-     * Set object 0x1012 [bit 31] - Time consumer enable.
-     *
-     * @type {boolean}
-     * @deprecated Use {@link Eds#setTimeConsumerEnable} instead.
-     */
-    set consume(enable) {
-        this.eds.setTimeConsumerEnable(enable);
-    }
-
-    /**
-     * Get object 0x1012 - COB-ID TIME.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#getTimeCobId} instead.
-     */
-    get cobId() {
-        return this.eds.getTimeCobId();
-    }
-
-    /**
-     * Set object 0x1012 - COB-ID TIME.
-     *
-     * @type {number}
-     * @deprecated Use {@link Eds#setTimeCobId} instead.
-     */
-    set cobId(cobId) {
-        this.eds.setTimeCobId(cobId);
     }
 
     /**
      * Service: TIME write.
      *
-     * @param {Date} date - date to write.
+     * @param {Date} [date] - date to write (default now).
+     * @throws {Error} with the code ERR_TIME_DISABLED if the device does
+     * not produce TIME objects.
      * @fires Protocol#message
+     * @see CiA301 "Service TIME write" (§7.2.6.2.2)
      */
     write(date) {
-        if (!this._produce)
-            throw new EdsError('TIME production is disabled');
+        if (!this._produce) {
+            throw codedError('ERR_TIME_DISABLED',
+                'TIME production is disabled');
+        }
 
         if(!this._cobId)
-            throw new EdsError('COB-ID TIME may not be 0');
+            throw codedError('ERR_TIME_DISABLED', 'COB-ID TIME may not be 0');
 
         if(!date)
             date = new Date();
@@ -116,12 +87,12 @@ class Time extends Protocol {
      */
     start() {
         if(!this.started) {
-            const obj1012 = this.eds.getEntry(0x1012);
+            const obj1012 = this.od.getEntry(0x1012);
             if(obj1012)
                 this._addEntry(obj1012);
 
-            this.addEdsCallback('newEntry', (obj) => this._addEntry(obj));
-            this.addEdsCallback('removeEntry', (obj) => this._removeEntry(obj));
+            this.addOdCallback('newEntry', (obj) => this._addEntry(obj));
+            this.addOdCallback('removeEntry', (obj) => this._removeEntry(obj));
 
             super.start();
         }
@@ -134,10 +105,10 @@ class Time extends Protocol {
      */
     stop() {
         if(this.started) {
-            this.removeEdsCallback('newEntry');
-            this.removeEdsCallback('removeEntry');
+            this.removeOdCallback('newEntry');
+            this.removeOdCallback('removeEntry');
 
-            const obj1012 = this.eds.getEntry(0x1012);
+            const obj1012 = this.od.getEntry(0x1012);
             if(obj1012)
                 this._removeEntry(obj1012);
 
@@ -148,14 +119,18 @@ class Time extends Protocol {
     /**
      * Call when a new CAN message is received.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data;
+     * @param {CanFrame} message - CAN frame.
      * @fires Time#time
+     * @fires Protocol#warning
      * @override
      */
     receive({ id, data }) {
         if (this._consume && this._cobId === id) {
+            if (data.length < 6) {
+                this.reportWarning('ERR_FRAME_LENGTH',
+                    `TIME has ${data.length} bytes, not 6`);
+                return;
+            }
             const date = rawToType(data, DataType.TIME_OF_DAY);
 
             /**
@@ -169,7 +144,7 @@ class Time extends Protocol {
     }
 
     /**
-     * Listens for new Eds entries.
+     * Listens for new ObjectDictionary entries.
      *
      * @param {DataObject} entry - new entry.
      * @private
@@ -182,7 +157,7 @@ class Time extends Protocol {
     }
 
     /**
-     * Listens for removed Eds entries.
+     * Listens for removed ObjectDictionary entries.
      *
      * @param {DataObject} entry - removed entry.
      * @private
@@ -207,7 +182,7 @@ class Time extends Protocol {
         const rtr = (value >> 29) & 0x1;
         const cobId = value & 0x7FF;
 
-        if(rtr != 0x1) {
+        if(rtr !== 0x1) {
             this._consume = !!consume;
             this._produce = !!produce;
             this._cobId = cobId;
@@ -229,28 +204,4 @@ class Time extends Protocol {
     }
 }
 
-////////////////////////////////// Deprecated //////////////////////////////////
-
-/**
- * Initialize the device and audit the object dictionary.
- *
- * @deprecated Use {@link Time#start} instead.
- * @function
- */
-Time.prototype.init = deprecate(
-    function () {
-        const { ObjectType, DataType } = require('../types');
-
-        let obj1012 = this.eds.getEntry(0x1012);
-        if(obj1012 === undefined) {
-            obj1012 = this.eds.addEntry(0x1012, {
-                parameterName:  'COB-ID TIME',
-                objectType:     ObjectType.VAR,
-                dataType:       DataType.UNSIGNED32,
-            });
-        }
-
-        this.start();
-    }, 'Time.init() is deprecated. Use Time.start() instead.');
-
-module.exports = exports = { Time };
+module.exports = { Time };

@@ -1,10 +1,10 @@
-const Protocol = require('./protocol');
+const { Protocol } = require('./protocol');
 const { EmcyType, EmcyCode, EmcyMessage } = require('./emcy');
 const { LssError, LssMode } = require('./lss');
-const { NmtState } = require('./nmt');
+const { NmtCommand, NmtState } = require('./nmt');
 const { SdoCode, SdoError } = require('./sdo');
 
-module.exports = exports = {
+module.exports = {
     Protocol,
     SdoError,
     SdoCode,
@@ -13,5 +13,6 @@ module.exports = exports = {
     EmcyType,
     LssError,
     LssMode,
+    NmtCommand,
     NmtState,
 };

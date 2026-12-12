@@ -20,7 +20,7 @@ async function main(device) {
             resolve();
         });
 
-        device.eds.addEmcyConsumer(0x8A);
+        device.od.addEmcyConsumer(0x8A);
         device.start();
     });
 }
@@ -29,13 +29,15 @@ if (require.main === module) {
     // Connect the Device with a socketcan RawChannel object.
     const can = require('socketcan');
     const channel = can.createRawChannel('can0');
-    const device = new Device({ id: 0xA });
+    const device = new Device({
+        nodeId: 0xA,
+        send: (m) => channel.send(m),
+    });
 
-    device.addListener('message', (m) => channel.send(m));
     channel.addListener('onMessage', (m) => device.receive(m));
     channel.start();
 
     main(device).then(() => channel.stop());
 }
 
-module.exports = exports = main;
+module.exports = main;

@@ -15,7 +15,7 @@ const { Device } = require('../../index.js');
 async function main(device) {
     await new Promise((resolve) => {
         // Consume Sync messages with ID 0x80
-        device.eds.setSyncCobId(0x80, false);
+        device.od.setSyncCobId(0x80, false);
         device.start();
 
         let timer = null;
@@ -39,13 +39,15 @@ if (require.main === module) {
     // Connect the Device with a socketcan RawChannel object.
     const can = require('socketcan');
     const channel = can.createRawChannel('can0');
-    const device = new Device({ id: 0xA });
+    const device = new Device({
+        nodeId: 0xA,
+        send: (m) => channel.send(m),
+    });
 
-    device.addListener('message', (m) => channel.send(m));
     channel.addListener('onMessage', (m) => device.receive(m));
     channel.start();
 
     main(device).then(() => channel.stop());
 }
 
-module.exports = exports = main;
+module.exports = main;

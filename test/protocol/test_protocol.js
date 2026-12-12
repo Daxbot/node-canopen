@@ -1,104 +1,75 @@
-const chai = require('chai');
-const chaiAsPromised = require('chai-as-promised');
-const Protocol = require('../../source/protocol/protocol');
-const { DataType, Eds } = require('../../index');
-
-const expect = chai.expect;
-chai.use(chaiAsPromised);
+const { expect } = require('chai');
+const { Device, ObjectDictionary } = require('../../index');
+const { Protocol } = require('../../source/protocol/protocol');
 
 describe('Protocol', function () {
-    it('should add Eds callbacks', function (done) {
-        const eds = new Eds();
-        expect(eds.listenerCount('newEntry')).to.equal(0);
+    it('should report a fault as an event', function () {
+        const protocol = new Protocol(new ObjectDictionary());
 
-        const protocol = new Protocol(eds);
-        protocol.addEdsCallback('newEntry', () => done());
-        expect(eds.listenerCount('newEntry')).to.equal(1);
+        // A fault with no listener is not an error.
+        protocol.reportFault(0x1000);
 
-        eds.addEntry(0x2000, {
-            parameterName: 'DataObject',
-            dataType: DataType.UNSIGNED8,
-        });
+        const faults = [];
+        protocol.addListener('fault', (fault) => faults.push(fault));
+        protocol.reportFault(0x8210, Buffer.from([1]));
+
+        expect(faults).to.deep.equal([
+            { code: 0x8210, info: Buffer.from([1]) },
+        ]);
+
+        const cleared = [];
+        protocol.addListener('faultCleared', (fault) => cleared.push(fault));
+        protocol.clearFault(0x8210, Buffer.from([1]));
+        expect(cleared).to.deep.equal(faults);
     });
 
-    it('should remove Eds callbacks', function (done) {
-        const eds = new Eds();
-        expect(eds.listenerCount('newEntry')).to.equal(0);
+    it('should report a warning as an event', function () {
+        const protocol = new Protocol(new ObjectDictionary());
+        const cause = new Error('cause');
 
-        const callback = () => {
-            done(new Error('should not be called'));
-        };
+        // A warning with no listener is not an error.
+        protocol.reportWarning('ERR_TEST', 'test');
 
-        const protocol = new Protocol(eds);
-        protocol.addEdsCallback('newEntry', callback);
-        expect(eds.listenerCount('newEntry')).to.equal(1);
+        const warnings = [];
+        protocol.addListener('warning', (warning) => warnings.push(warning));
+        protocol.reportWarning('ERR_TEST', 'test', cause);
 
-        protocol.removeEdsCallback('newEntry');
-        expect(eds.listenerCount('newEntry')).to.equal(0);
-
-        // Should not invoke callback
-        eds.addEntry(0x2000, {
-            parameterName: 'DataObject',
-            dataType: DataType.UNSIGNED8,
-        });
-
-        done();
+        expect(warnings).to.have.lengthOf(1);
+        expect(warnings[0]).to.be.an.instanceof(Error);
+        expect(warnings[0].message).to.equal('test');
+        expect(warnings[0].code).to.equal('ERR_TEST');
+        expect(warnings[0].module).to.equal('Protocol');
+        expect(warnings[0].cause).to.equal(cause);
     });
 
-    it('should add DataObject callbacks', function (done) {
-        const eds = new Eds();
-        const protocol = new Protocol(eds);
-
-        const obj2000 = eds.addEntry(0x2000, {
-            parameterName: 'DataObject',
-            dataType: DataType.UNSIGNED8,
-        });
-
-        expect(obj2000.listenerCount('update')).to.equal(0);
-        protocol.addUpdateCallback(obj2000, () => done());
-        expect(obj2000.listenerCount('update')).to.equal(1);
-
-        obj2000.value++;
+    it('should require an ObjectDictionary', function () {
+        expect(() => new Protocol({})).to.throw(TypeError);
+        expect(() => new Protocol(new ObjectDictionary())).to.not.throw();
     });
 
-    it('should remove DataObject callbacks', function (done) {
-        const eds = new Eds();
-        const protocol = new Protocol(eds);
+    const modules = [
+        'emcy', 'lss', 'nmt', 'pdo', 'sdoClient', 'sdoServer', 'sync', 'time',
+    ];
 
-        const obj2000 = eds.addEntry(0x2000, {
-            parameterName: 'DataObject',
-            dataType: DataType.UNSIGNED8,
+    for (const name of modules) {
+        it(`should start and stop ${name} only once`, function () {
+            const module = new Device({ nodeId: 0xA })[name];
+
+            const events = [];
+            module.on('start', () => events.push('start'));
+            module.on('stop', () => events.push('stop'));
+
+            expect(module.started).to.equal(false);
+
+            module.start();
+            module.start();
+            expect(module.started).to.equal(true);
+
+            module.stop();
+            module.stop();
+            expect(module.started).to.equal(false);
+
+            expect(events).to.deep.equal(['start', 'stop']);
         });
-
-        const callback = () => {
-            done(new Error('should not be called'));
-        };
-
-        expect(obj2000.listenerCount('update')).to.equal(0);
-        protocol.addUpdateCallback(obj2000, callback);
-        expect(obj2000.listenerCount('update')).to.equal(1);
-        protocol.removeUpdateCallback(obj2000);
-        expect(obj2000.listenerCount('update')).to.equal(0);
-
-        obj2000.value++;
-        done();
-    });
-
-    it('should throw on repeated add', function (done) {
-        const eds = new Eds();
-        const protocol = new Protocol(eds);
-
-        const obj2000 = eds.addEntry(0x2000, {
-            parameterName: 'DataObject',
-            dataType: DataType.UNSIGNED8,
-        });
-
-        protocol.addEdsCallback('newEntry', () => { });
-        expect(() => protocol.addEdsCallback('newEntry', () => { })).to.throw();
-
-        protocol.addUpdateCallback(obj2000, () => { });
-        expect(() => protocol.addUpdateCallback(obj2000, () => { })).to.throw();
-
-        done();
-    });
+    }
 });

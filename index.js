@@ -1,6 +1,6 @@
 const Device = require('./source/device');
-const { EdsError, DataObject, Eds } = require('./source/eds');
-const { ObjectType, AccessType, DataType } = require('./source/types');
+const { DataObject, ObjectDictionary } = require('./source/object_dictionary');
+const { ObjectType, AccessType, DataType, EdsError } = require('canopen-eds');
 
 const {
     EmcyType,
@@ -8,6 +8,7 @@ const {
     EmcyMessage,
     LssError,
     LssMode,
+    NmtCommand,
     NmtState,
     SdoCode,
     SdoError
@@ -21,10 +22,10 @@ const {
     timeToDate
 } = require('./source/functions');
 
-module.exports = exports = {
+module.exports = {
     Device,
     DataObject,
-    Eds,
+    ObjectDictionary,
     EdsError,
     SdoError,
     SdoCode,
@@ -35,6 +36,7 @@ module.exports = exports = {
     DataType,
     LssError,
     LssMode,
+    NmtCommand,
     NmtState,
     ObjectType,
     calculateCrc,

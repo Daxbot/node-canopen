@@ -5,44 +5,9 @@ can be found on the [CiA site](http://www.can-cia.org/)
 
 This library allows the manipulation of CANopen devices as defined in CiA 301.
 
-## Porting Guide (Version 5 -> 6)
+## Migration Guide
 
-When updating from version 5 to version 6 be aware of the following changes:
-
-1. Modifying the Eds via the protocol modules has been deprecated and the
-preferred method is to use the new dedicated methods in the Eds class itself.
-This change was made to allow configuration without needing to create
-a Device object first. The following table is non-exhaustive and serves only
-to illustrate the change:
-
-  Old method                      | New method
-  ------------------------------- | --------------------------------
-  `device.emcy.cobId = 0x8A`      | `device.eds.setEmcyCobId(0x8A)`
-  `device.nmt.producerTime = 500` | `device.eds.setHeartbeatProducerTime(500)`
-  `device.sdo.addServer(0x8B)`    | `device.eds.addSdoClientParameter(0x8B)`
-  `device.sync.generate = true`   | `device.eds.setSyncGenerationEnable(true)`
-
-2. NMT state now matters. Prior to version 6 the NMT state was available, but
-not used internally. The Device object is now aware of the NMT state and will
-bring up and shutdown protocol objects as the state changes. If your PDOs are
-not firing after the update make sure you are calling Nmt#startNode to switch
-to NmtState.OPERATIONAL. This new behavior should only take effect upon calling
-Device#start().
-
-3. Events have been refactored and moved to their respective protocol modules.
-Old events are still available, but will only fire if the Device#init() method
-has been called.
-
-4. The internal Eds array of DataObjects is now keyed from the hex index rather
-than the decimal index to make debug printing less confusing. A getter with the
-old indexing is provided so that iterating directly on Eds.dataObjects will
-still work as expected, however you should switch to using the new iterator
-methods (Eds.values(), Eds.entries(), Eds.keys()).
-
-5. SDO client/server parameters will no longer assume you want to add the
-node ID if you choose 0x580/0x600 for the SDO COB-IDs. As far as I can tell this
-is not officially in the standard, but was a convienence added to some other
-libraries.
+To update from an earlier major version, read [MIGRATION.md](MIGRATION.md).
 
 ## Documentation
 
@@ -51,10 +16,45 @@ Pre-built documentation for the latest release is available
 
 Examples for each protocol are also available in the `examples` folder.
 
+## TypeScript
+
+The package includes TypeScript declarations. The TypeScript compiler makes
+them from the JSDoc comments in the source when npm packs the package, so they
+always agree with the code. The repository does not contain them.
+
+To make the declarations in a clone of the repository, run `npm run types`.
+The compiler writes them to the `types` folder. To make the declarations and
+compile a test file against them, run `npm run test:types`.
+
 ## Device
 The Device class represents a CANopen device and provides context for the
 protocol objects as well as access methods for the manufacturer data fields.
-It contains the Eds and protocol objects.
+It contains the ObjectDictionary and protocol objects.
+
+The Device does not open a CAN interface. Give it a `send` function that
+writes a CAN frame to the bus, and call `device.receive()` for each frame
+that arrives. This example uses the
+[socketcan](https://www.npmjs.com/package/socketcan) package:
+
+```js
+const can = require('socketcan');
+const { Device, NmtCommand } = require('canopen');
+
+const channel = can.createRawChannel('can0');
+const device = new Device({
+    nodeId: 0xA,
+    send: (message) => channel.send(message),
+});
+
+channel.addListener('onMessage', (message) => device.receive(message));
+channel.start();
+
+// Send the boot-up message and enter NMT state pre-operational.
+device.start();
+
+// Enter NMT state operational.
+device.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+```
 
  OD Entry | Description                   | Supported
  -------- | ----------------------------- | ------------------------
@@ -63,18 +63,29 @@ It contains the Eds and protocol objects.
   0x1008  | Manufacturer device name      | :heavy_check_mark:
   0x1009  | Manufacturer hardware version | :heavy_check_mark:
   0x100A  | Manufacturer software version | :heavy_check_mark:
-  0x1010  | Store parameters              | :x:
-  0x1011  | Restore default parameters    | :x:
+  0x1010  | Store parameters              | :heavy_check_mark:
+  0x1011  | Restore default parameters    | :heavy_check_mark:
 
-## Eds
-The Eds class represents a CANopen electronic datasheet file and can be used to
-load and save the eds file format as defined in CiA 306. Device configuration
-files (DCF) are not currently supported.
+## ObjectDictionary
+The ObjectDictionary class holds the entries of a CANopen device. It can load
+an electronic data sheet (EDS) file as defined in CiA 306, or an XML device
+description (XDD) file as defined in CiA 311. To write a file, give the output
+of ObjectDictionary.toModel() to serializeEds() from
+[canopen-eds](https://www.npmjs.com/package/canopen-eds) or to serializeXdd()
+from [canopen-xdd](https://www.npmjs.com/package/canopen-xdd). A device
+configuration file (DCF) loads in the same way: each object starts with its
+ParameterValue, and the node-ID comes from the DeviceComissioning section.
+To write each ParameterValue of a DCF file to a remote node with SDO, call
+Device.configureRemoteNode().
 
-Eds provides setters for many of the communication profile objects
-that are defined in CiA 301. Most of the protocol objects require one or more
-entries in the Eds before they can function. Typically the user will want to
-create or set those entries before calling [Device.start()][1].
+To create or edit an EDS file, you can use the online editor here:
+[node-canopen-editor](https://daxbot.github.io/node-canopen-editor/)
+
+ObjectDictionary provides setters for many of the communication profile
+objects that are defined in CiA 301. Most of the protocol objects require one
+or more entries in the ObjectDictionary before they can function. Typically
+the user will want to create or set those entries before calling
+[Device.start()][1].
 
 [1]: https://daxbot.github.io/node-canopen/Device.html#start
 
@@ -93,36 +104,78 @@ valid 'Emergency consumer object entry' is present, the Emcy module will emit
   0x1014  | COB_ID EMCY               | :heavy_check_mark:
   0x1015  | Inhibit time EMCY         | :heavy_check_mark:
   0x1028  | Emergency consumer object | :heavy_check_mark:
-  0x1029  | Error behavior object     | :x:
+  0x1029  | Error behavior object     | :heavy_check_mark:
+
+The Device uses only sub-index 1 (communication error) of object 0x1029. On
+a heartbeat time-out or a life guarding error, the value selects the NMT
+state that the device enters. If the object does not exist, a device in NMT
+state operational enters NMT state pre-operational.
 
 [2]: https://daxbot.github.io/node-canopen/Emcy.html#write
 [3]: https://daxbot.github.io/node-canopen/Emcy.html#event:emergency
 
 ### Layer Setting Services - LSS
-The CANopen layer setting services protocol allows the CAN-ID and bitrate of
-an LSS consumer device to be modified. This allows for setting up a network of
-identical devices without relying on physical dip switches or non-volatile
-storage to distinguish between them.
+The CANopen layer setting services protocol lets an LSS master change the
+node-ID and the bit rate of an LSS slave. You can then set up a network of
+identical devices without DIP switches. The LSS master finds each LSS slave
+by its LSS address, which is the content of the identity object (0x1018).
+
+An LSS slave that has no node-ID starts only LSS when you call
+[Device.start()][1]. Call [Lss.fastscan()][13] on the LSS master to find an
+LSS slave that has no node-ID, then call [Lss.configureNodeId()][14].
+When the LSS master switches the LSS slave back to the waiting state, the
+device starts NMT with the new node-ID and sends the boot-up message.
+
+The application owns the CAN channel and the storage. So the LSS slave
+reports the bit timing and the store configuration services as the events
+`changeBitTiming`, `activateBitTiming` and `storeConfiguration`. If an
+event has no listener, the LSS slave answers that it does not support the
+service.
 
  OD Entry | Description             | Supported
  -------- | ----------------------- | ------------------------
   0x1018  | Identity object         | :heavy_check_mark:
 
 Supported Features:
- - LSS producer :heavy_check_mark:
- - LSS consumer :heavy_check_mark:
+ - LSS master :heavy_check_mark:
+ - LSS slave :heavy_check_mark:
+   - Switch mode global and selective :heavy_check_mark:
+   - Configure node-ID :heavy_check_mark:
+   - Configure and activate bit timing :heavy_check_mark:
+   - Store configuration :heavy_check_mark:
+   - Inquire LSS address and node-ID :heavy_check_mark:
+   - LSS identify remote slave :heavy_check_mark:
+   - LSS identify non-configured remote slave :heavy_check_mark:
+   - LSS Fastscan :heavy_check_mark:
+
+[13]: https://daxbot.github.io/node-canopen/Lss.html#fastscan
+[14]: https://daxbot.github.io/node-canopen/Lss.html#configureNodeId
 
 ### Network Management - NMT
 The CANopen network management protocol is used to manipulate the state of
 NMT consumer devices on the network and is responsible for the device heartbeat.
 Heartbeat generation will begin automatically when 'Producer heartbeat time'
 is set. If a 'Consumer heartbeat time' entry is present, then the Nmt module
-will emit [event:timeout][5] if the consumer heartbeat is lost.
+emits [event:heartbeatEvent][5] when the NMT state of the heartbeat producer
+changes, and when its heartbeat is lost.
+
+The node control services, for example `Nmt.startNode(nodeId)`, command the
+node with that node-ID. The node-ID 0 commands all nodes. To change only the
+state of the device itself, call `Nmt.sendInternalCommand()`.
+
+The device also supports node guarding, which some old devices use instead of
+the heartbeat. The device answers each node guarding request (a remote frame
+on 0x700 + node-ID) while 'Producer heartbeat time' is 0. If 'Guard time' and 'Life time factor' are not 0, the
+Nmt module emits [event:lifeGuardingEvent][15] when the requests stop. To
+guard a remote node, call [Nmt.startNodeGuarding()][16]. The Nmt module then
+emits [event:nodeGuardingEvent][17]. Node guarding needs remote frames, so
+the send function and the receive() calls must keep the `rtr` property of a
+CAN frame.
 
  OD Entry | Description             | Supported
  -------- | ----------------------- | ------------------------
-  0x100C  | Guard time              | :x:
-  0x100D  | Life time factor        | :x:
+  0x100C  | Guard time              | :heavy_check_mark:
+  0x100D  | Life time factor        | :heavy_check_mark:
   0x1016  | Consumer heartbeat time | :heavy_check_mark:
   0x1017  | Producer heartbeat time | :heavy_check_mark:
 
@@ -131,13 +184,19 @@ Supported Features:
  - Heartbeat
    - Generation :heavy_check_mark:
    - Monitoring :heavy_check_mark:
+ - Node guarding
+   - Slave, with life guarding :heavy_check_mark:
+   - Master :heavy_check_mark:
  - Command processing
     - State changes :heavy_check_mark:
     - Reset node :heavy_check_mark:
     - Reset communications :heavy_check_mark:
 
 [4]: https://daxbot.github.io/node-canopen/Nmt.html#event:changeState
-[5]: https://daxbot.github.io/node-canopen/Nmt.html#event:timeout
+[5]: https://daxbot.github.io/node-canopen/Nmt.html#event:heartbeatEvent
+[15]: https://daxbot.github.io/node-canopen/Nmt.html#event:lifeGuardingEvent
+[16]: https://daxbot.github.io/node-canopen/Nmt.html#startNodeGuarding
+[17]: https://daxbot.github.io/node-canopen/Nmt.html#event:nodeGuardingEvent
 
 ### Process Data Object - PDO
 The CANopen process data object protocol is used for broadcasting data changes
@@ -158,8 +217,16 @@ module will emit [event:pdo][7] when a mapped RPDO is consumed.
 
 ### Service Data Object - SDO
 The CANopen service data object protocol provides direct access to a device's
-object dictionary. Call the [SdoClient.upload()][7] or [SdoClient.download()][8]
-methods to initate a transfer.
+object dictionary. Call the [SdoClient.upload()][8] or [SdoClient.download()][9]
+methods to initiate a transfer.
+
+An SDO client stores the parameters of a device with a download of the
+signature "save" to object 0x1010. A download of the signature "load" to
+object 0x1011 restores the default values. The application owns the
+storage, so the SDO server reports the commands as the events
+`storeParameters` and `restoreDefaultParameters`. If an event has no
+listener, the SDO server rejects the download. The `examples/storage`
+folder has a device that stores its parameters in a DCF file.
 
  OD Entry        | Description          | Supported
  --------------- | -------------------- | --------------------
@@ -196,3 +263,18 @@ The CANopen time protocol is used to provide a simple network clock. Call
 
 [11]: https://daxbot.github.io/node-canopen/Time.html#write
 [12]: https://daxbot.github.io/node-canopen/Time.html#event:time
+
+## AI-Assisted Code
+
+Version 6 and earlier contain only code that a person wrote. The `6.x` branch
+keeps that code, and a person writes each fix that goes into it.
+
+Version 7 and later can contain code that a person wrote with help from an AI
+coding assistant. Each of those commits names the assistant in an
+`Assisted-by:` or `Co-Authored-By:` trailer. A person reviewed each commit and
+signed it off with a `Signed-off-by:` trailer. To list the assisted commits,
+run this command:
+
+```
+git log -i -E --grep='^(Assisted-by|Co-Authored-By):'
+```

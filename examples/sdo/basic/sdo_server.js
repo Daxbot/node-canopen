@@ -11,18 +11,19 @@ const { Device, DataType } = require('../../../index.js');
  * Object Dictionary using the SDO protocol.
  *
  * @param {Device} device - Device object.
- * @param {number} clientId - device id of the SDO client.
+ * @param {number} clientId - node-ID of the SDO client.
  */
 async function main(device, clientId) {
     await new Promise((resolve) => {
-        // Add the SDO server parameters.
-        const cobIdTx = 0x580 | clientId; // client to server
-        const cobIdRx = 0x600 | clientId; // server to client
-        device.eds.addSdoServerParameter(clientId, cobIdTx, cobIdRx);
+        // Add the SDO server parameters. The COB-IDs of the default SDO
+        // contain the node-ID of the server.
+        const cobIdTx = 0x580 | device.nodeId; // server to client
+        const cobIdRx = 0x600 | device.nodeId; // client to server
+        device.od.addSdoServerParameter(clientId, cobIdTx, cobIdRx);
         device.start();
 
         // Create an additional entry to be accessed by the SDO client.
-        const obj2000 = device.eds.addEntry(0x2000, {
+        const obj2000 = device.od.addEntry(0x2000, {
             parameterName: 'Test string',
             dataType: DataType.VISIBLE_STRING,
         });
@@ -48,13 +49,15 @@ if (require.main === module) {
     // Connect the Device with a socketcan RawChannel object.
     const can = require('socketcan');
     const channel = can.createRawChannel('can0');
-    const device = new Device({ id: 0xA });
+    const device = new Device({
+        nodeId: 0xA,
+        send: (m) => channel.send(m),
+    });
 
-    device.addListener('message', (m) => channel.send(m));
     channel.addListener('onMessage', (m) => device.receive(m));
     channel.start();
 
     main(device, 0xB).then(() => channel.stop());
 }
 
-module.exports = exports = main;
+module.exports = main;

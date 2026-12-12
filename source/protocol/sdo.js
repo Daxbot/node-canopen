@@ -9,7 +9,7 @@ const EventEmitter = require('events');
 /**
  * CANopen abort codes.
  *
- * @enum {string}
+ * @enum {number}
  * @see CiA301 'Protocol SDO abort transfer' (§7.2.4.3.17)
  * @memberof SdoError
  */
@@ -227,12 +227,13 @@ function codeToString(code) {
 
 /**
  * Represents an SDO transfer error.
- *
- * @param {SdoCode} code - error code.
- * @param {number} index - object index.
- * @param {number} subIndex - object subIndex.
  */
 class SdoError extends Error {
+    /**
+     * @param {SdoCode} code - SDO abort code.
+     * @param {number} index - object index.
+     * @param {number | null} [subIndex] - object subIndex.
+     */
     constructor(code, index, subIndex = null) {
         const message = codeToString(code);
 
@@ -244,6 +245,11 @@ class SdoError extends Error {
 
         super(`${message} [${tag}]`);
 
+        /**
+         * SDO abort code.
+         *
+         * @type {SdoCode}
+         */
         this.code = code;
         this.name = this.constructor.name;
         Error.captureStackTrace(this, this.constructor);
@@ -256,6 +262,21 @@ class SdoError extends Error {
  * @private
  */
 class SdoTransfer extends EventEmitter {
+    /**
+     * @param {object} args - arguments.
+     * @param {number} args.cobId - COB-ID of the messages to send.
+     * @param {function((Buffer | undefined)): void} [args.resolve] -
+     * function to call when the transfer is complete.
+     * @param {function(Error): void} [args.reject] - function to call when
+     * the transfer fails.
+     * @param {number} [args.index] - object index.
+     * @param {number} [args.subIndex] - object subIndex.
+     * @param {number} [args.timeout] - time in ms before the transfer is
+     * aborted. The value 0 means no time-out.
+     * @param {Buffer} [args.data] - data to download.
+     * @param {number} [args.blockInterval] - minimum time between data
+     * blocks in ms.
+     */
     constructor(args) {
         super();
 
@@ -272,24 +293,40 @@ class SdoTransfer extends EventEmitter {
         this.active = false;
         this.toggle = 0;
         this.timer = null;
+        this.sizeIndicated = false;
+        this.expedited = false;
         this.blockTimer = null;
-        this.blockDownload = false;
+        this.blockImmediate = null;
+        this.blockTransfer = false;
+        this.blockUpload = false;
         this.blockFinished = false;
         this.blockSequence = 0;
+        this.blockOffset = 0;
         this.blockCrc = false;
     }
 
     /** Reset internal values. */
     reset() {
         clearTimeout(this.timer);
-        clearInterval(this.blockTimer);
+        this.cancelBlock();
         this.active = false;
         this.timer = null;
-        this.blockTimer = null;
+        this.toggle = 0;
+        this.sizeIndicated = false;
         this.blockTransfer = false;
+        this.blockUpload = false;
         this.blockFinished = false;
         this.blockSequence = 0;
+        this.blockOffset = 0;
         this.blockCrc = false;
+    }
+
+    /** Cancel the next scheduled segment of a block. */
+    cancelBlock() {
+        clearTimeout(this.blockTimer);
+        clearImmediate(this.blockImmediate);
+        this.blockTimer = null;
+        this.blockImmediate = null;
     }
 
     /** Begin the transfer timeout. */
@@ -312,7 +349,7 @@ class SdoTransfer extends EventEmitter {
     /**
      * Complete the transfer and resolve its promise.
      *
-     * @param {Buffer | undefined} data - return data.
+     * @param {Buffer} [data] - return data.
      */
     resolve(data) {
         this.reset();
@@ -323,12 +360,16 @@ class SdoTransfer extends EventEmitter {
     /**
      * Complete the transfer and reject its promise.
      *
-     * @param {SdoCode} code - SDO abort code.
+     * @param {SdoCode} [code] - SDO abort code.
+     * @param {Error} [reason] - error to reject with. The default is an
+     * SdoError with the abort code.
      */
-    reject(code) {
+    reject(code, reason) {
         this.reset();
-        if (this._reject)
-            this._reject(new SdoError(code, this.index, this.subIndex));
+        if (this._reject) {
+            this._reject(reason
+                || new SdoError(code, this.index, this.subIndex));
+        }
     }
 
     /**
@@ -341,7 +382,7 @@ class SdoTransfer extends EventEmitter {
     }
 }
 
-module.exports = exports = {
+module.exports = {
     ClientCommand,
     ServerCommand,
     SdoCode,

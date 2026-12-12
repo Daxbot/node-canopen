@@ -12,63 +12,67 @@ const fs = require('fs/promises');
  * from an SDO server.
  *
  * @param {Device} device - Device object.
- * @param {number} serverId - device id of the SDO server.
+ * @param {number} nodeId - node-ID of the SDO server.
  * @param {string} infile - path on the server to read from.
  * @param {string} outfile - path on the client to write to.
  */
-async function main(device, serverId, infile, outfile) {
-    // Add the SDO client parameters.
-    const cobIdTx = 0x600 | device.id; // client to server
-    const cobIdRx = 0x580 | device.id; // server to client
-    device.eds.addSdoClientParameter(serverId, cobIdTx, cobIdRx);
+async function main(device, nodeId, infile, outfile) {
+    // Add the SDO client parameters. These are the COB-IDs of the default
+    // SDO of the server, which contain the node-ID of the server.
+    const cobIdTx = 0x600 | nodeId; // client to server
+    const cobIdRx = 0x580 | nodeId; // server to client
+    device.od.addSdoClientParameter(nodeId, cobIdTx, cobIdRx);
     device.start();
 
     // First write the path to 0x2000
-    await device.sdo.download({
-        serverId: serverId,
+    await device.sdoClient.download({
+        nodeId,
         data: infile,
         dataType: DataType.VISIBLE_STRING,
         index: 0x2000,
     });
 
     // Wait until data is available by reading the length
-    await new Promise((resolve, reject) => {
-        let interval = null;
-        let timeout = null;
+    let length = 0;
+    for (let i = 0; i < 100 && length === 0; ++i) {
+        length = await device.sdoClient.upload({
+            nodeId,
+            dataType: DataType.UNSIGNED32,
+            index: 0x2001,
+        });
 
-        timeout = setTimeout(() => {
-            reject(new Error('Timeout waiting for file transfer'));
-            clearInterval(interval);
-        }, 1000);
-
-        interval = setInterval(() => {
-            device.sdo.upload({
-                serverId: serverId,
-                dataType: DataType.UNSIGNED32,
-                index: 0x2001,
-                blockTransfer: true,
-                timeout: 100,
-            }).then((len) => {
-                if(len > 0) {
-                    console.log('The file is', len, 'bytes');
-                    clearTimeout(timeout);
-                    clearInterval(interval);
-                    resolve();
-                }
+        if (length === 0) {
+            await new Promise((resolve) => {
+                setTimeout(resolve, 10);
             });
-        }, 10);
-    });
+        }
+    }
+
+    if (length === 0) {
+        device.stop();
+        throw new Error('Timeout waiting for file transfer');
+    }
+
+    console.log('The file is', length, 'bytes');
 
     // Read the file
-    const data = await device.sdo.upload({
-        serverId: serverId,
+    const data = await device.sdoClient.upload({
+        nodeId,
         dataType: DataType.DOMAIN,
         index: 0x2002,
     });
 
     console.log('Got', data.length, 'bytes');
 
-    await fs.writeFile(outfile, data)
+    // Write an empty path to close the file on the server.
+    await device.sdoClient.download({
+        nodeId,
+        data: '',
+        dataType: DataType.VISIBLE_STRING,
+        index: 0x2000,
+    });
+
+    await fs.writeFile(outfile, data);
 
     device.stop();
 }
@@ -82,13 +86,15 @@ if (require.main === module) {
     // Connect the Device with a socketcan RawChannel object.
     const can = require('socketcan');
     const channel = can.createRawChannel('can0');
-    const device = new Device({ id: 0xB });
+    const device = new Device({
+        nodeId: 0xB,
+        send: (m) => channel.send(m),
+    });
 
-    device.addListener('message', (m) => channel.send(m));
     channel.addListener('onMessage', (m) => device.receive(m));
     channel.start();
 
     main(device, 0xA, infile, outfile).then(() => channel.stop());
 }
 
-module.exports = exports = main;
+module.exports = main;

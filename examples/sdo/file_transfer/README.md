@@ -3,6 +3,17 @@
 This example shows a simple file transfer between a client and server using a
 DOMAIN object.
 
+The server has three objects:
+
+ Index  | Name      | Use
+ ------ | --------- | -------------------------------------------------
+ 0x2000 | File path | The client writes the path of the file here.
+ 0x2001 | File size | The size of the file in bytes, or 0 if no file is ready.
+ 0x2002 | File data | The client reads or writes the content of the file.
+
+When the transfer is complete, the client writes an empty path to 0x2000 to
+close the file.
+
 # Usage
 
 1. (Optional) Generate a test file using `file_generate.js`
