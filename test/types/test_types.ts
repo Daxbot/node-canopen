@@ -1,13 +1,13 @@
 /*
  * Compile-only test of the generated declarations in the types folder. It
- * uses the package through the "types" field in package.json, as a
- * TypeScript user does. Run it with "npm run test:types".
+ * imports the package by its name, through the "exports" field in
+ * package.json, as a TypeScript user does. Run it with "npm run test:types".
  */
 import {
     Device, ObjectDictionary, DataObject, DataType, AccessType, ObjectType,
     NmtState, NmtCommand, SdoCode, SdoError, EmcyMessage, EmcyCode, LssMode,
     LssError, calculateCrc, rawToType, typeToRaw, dateToTime,
-} from '../..';
+} from 'canopen';
 
 const od: ObjectDictionary = ObjectDictionary.fromFile('device.eds');
 const device = new Device({
