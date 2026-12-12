@@ -62,6 +62,35 @@ const NmtCommand = {
 };
 
 /**
+ * The events of Nmt. Each property gives the arguments of the
+ * listener of one event.
+ *
+ * @typedef {object} NmtEvents
+ * @property {Parameters<function(): void>} start - Protocol#start.
+ * @property {Parameters<function(): void>} stop - Protocol#stop.
+ * @property {Parameters<function(CanFrame): void>} message -
+ * Protocol#message.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
+ * - Protocol#fault.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
+ * - Protocol#faultCleared.
+ * @property {Parameters<function(Error): void>} warning - Protocol#warning.
+ * @property {Parameters<function(NmtState): void>} changeState -
+ * Nmt#changeState.
+ * @property {Parameters<function(boolean): void>} reset - Nmt#reset.
+ * @property {Parameters<function({ nodeId: number }): void>} bootUp -
+ * Nmt#bootUp.
+ * @property {Parameters<function({ nodeId: number, state: ('occurred' | 'resolved'),
+ *     reason: ('timeout' | 'stateChange'), nmtState: (NmtState | null) }): void>} heartbeatEvent
+ * - Nmt#heartbeatEvent.
+ * @property {Parameters<function({ nodeId: number, state: ('occurred' | 'resolved'),
+ *     reason: ('timeout' | 'stateChange'), nmtState: (NmtState | null) }): void>} nodeGuardingEvent
+ * - Nmt#nodeGuardingEvent.
+ * @property {Parameters<function({ state: ('occurred' | 'resolved') }): void>} lifeGuardingEvent
+ * - Nmt#lifeGuardingEvent.
+ */
+
+/**
  * CANopen NMT protocol handler.
  *
  * The network management (NMT) protocol follows a producer-consumer structure
@@ -75,7 +104,8 @@ const NmtCommand = {
  * guarding, and the node guarding master.
  *
  * @see CiA301 "Network management" (§7.2.8)
- * @implements {Protocol}
+ * @augments {Protocol<NmtEvents>}
+ * @implements {Protocol<NmtEvents>}
  */
 class Nmt extends Protocol {
     /**

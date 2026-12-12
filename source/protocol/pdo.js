@@ -89,6 +89,23 @@ function copyBits(source, sourceBit, target, targetBit, length) {
 }
 
 /**
+ * The events of Pdo. Each property gives the arguments of the
+ * listener of one event.
+ *
+ * @typedef {object} PdoEvents
+ * @property {Parameters<function(): void>} start - Protocol#start.
+ * @property {Parameters<function(): void>} stop - Protocol#stop.
+ * @property {Parameters<function(CanFrame): void>} message -
+ * Protocol#message.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
+ * - Protocol#fault.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
+ * - Protocol#faultCleared.
+ * @property {Parameters<function(Error): void>} warning - Protocol#warning.
+ * @property {Parameters<function(PdoParameter): void>} pdo - Pdo#pdo.
+ */
+
+/**
  * CANopen PDO protocol handler.
  *
  * The process data object (PDO) protocol follows a producer-consumer structure
@@ -97,7 +114,8 @@ function copyBits(source, sourceBit, target, targetBit, length) {
  * protocol overhead.
  *
  * @see CiA301 "Process data objects (PDO)" (§7.2.2)
- * @implements {Protocol}
+ * @augments {Protocol<PdoEvents>}
+ * @implements {Protocol<PdoEvents>}
  */
 class Pdo extends Protocol {
     /**

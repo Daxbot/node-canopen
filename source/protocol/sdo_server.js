@@ -17,6 +17,26 @@ const rawToType = require('../functions/raw_to_type');
 /** @import { DataObject } from '../object_dictionary' */
 
 /**
+ * The events of SdoServer. Each property gives the arguments of the
+ * listener of one event.
+ *
+ * @typedef {object} SdoServerEvents
+ * @property {Parameters<function(): void>} start - Protocol#start.
+ * @property {Parameters<function(): void>} stop - Protocol#stop.
+ * @property {Parameters<function(CanFrame): void>} message -
+ * Protocol#message.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
+ * - Protocol#fault.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
+ * - Protocol#faultCleared.
+ * @property {Parameters<function(Error): void>} warning - Protocol#warning.
+ * @property {Parameters<function({ subIndex: number }): void>} storeParameters
+ * - SdoServer#storeParameters.
+ * @property {Parameters<function({ subIndex: number }): void>} restoreDefaultParameters
+ * - SdoServer#restoreDefaultParameters.
+ */
+
+/**
  * CANopen SDO protocol handler (Server).
  *
  * The service data object (SDO) protocol uses a client-server structure where
@@ -25,7 +45,8 @@ const rawToType = require('../functions/raw_to_type');
  * error checking.
  *
  * @see CiA301 'Service data object (SDO)' (§7.2.4)
- * @implements {Protocol}
+ * @augments {Protocol<SdoServerEvents>}
+ * @implements {Protocol<SdoServerEvents>}
  */
 class SdoServer extends Protocol {
     /**

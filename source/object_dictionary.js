@@ -653,6 +653,15 @@ function loadSubIndex0(sub0, entry) {
 }
 
 /**
+ * The events of DataObject. Each property gives the arguments of the
+ * listener of one event.
+ *
+ * @typedef {object} DataObjectEvents
+ * @property {Parameters<function(DataObject): void>} update -
+ * DataObject#update.
+ */
+
+/**
  * A CANopen Data Object.
  *
  * DataObjects should not be created directly, use {@link ObjectDictionary#addEntry} or
@@ -660,6 +669,7 @@ function loadSubIndex0(sub0, entry) {
  *
  * @fires DataObject#update
  * @see CiA306 "Object descriptions" (§4.6.3)
+ * @augments {EventEmitter<DataObjectEvents>}
  */
 class DataObject extends EventEmitter {
     /**
@@ -1359,6 +1369,35 @@ class DataObject extends EventEmitter {
 }
 
 /**
+ * The events of ObjectDictionary. Each property gives the arguments of the
+ * listener of one event.
+ *
+ * @typedef {object} ObjectDictionaryEvents
+ * @property {Parameters<function(DataObject): void>} newEntry -
+ * ObjectDictionary#newEntry.
+ * @property {Parameters<function(DataObject): void>} removeEntry -
+ * ObjectDictionary#removeEntry.
+ * @property {Parameters<function(DataObject): void>} update -
+ * ObjectDictionary#update.
+ * @property {Parameters<function(SdoParameter): void>} newSdoServerParameter
+ * - ObjectDictionary#newSdoServerParameter.
+ * @property {Parameters<function(SdoParameter): void>} removeSdoServerParameter
+ * - ObjectDictionary#removeSdoServerParameter.
+ * @property {Parameters<function(SdoParameter): void>} newSdoClientParameter
+ * - ObjectDictionary#newSdoClientParameter.
+ * @property {Parameters<function(SdoParameter): void>} removeSdoClientParameter
+ * - ObjectDictionary#removeSdoClientParameter.
+ * @property {Parameters<function(PdoParameter): void>} newRpdo -
+ * ObjectDictionary#newRpdo.
+ * @property {Parameters<function(PdoParameter): void>} removeRpdo -
+ * ObjectDictionary#removeRpdo.
+ * @property {Parameters<function(PdoParameter): void>} newTpdo -
+ * ObjectDictionary#newTpdo.
+ * @property {Parameters<function(PdoParameter): void>} removeTpdo -
+ * ObjectDictionary#removeTpdo.
+ */
+
+/**
  * A CANopen Object Dictionary.
  *
  * This class holds the {@link DataObject} entries of a device. Use
@@ -1366,6 +1405,7 @@ class DataObject extends EventEmitter {
  * or {@link ObjectDictionary.fromFile} to read one directly.
  *
  * @see CiA306 "Electronic data sheet specification for CANopen"
+ * @augments {EventEmitter<ObjectDictionaryEvents>}
  */
 class ObjectDictionary extends EventEmitter {
     /**

@@ -58,6 +58,21 @@ function variablesOf(entry) {
 }
 
 /**
+ * The events of Device. Each property gives the arguments of the
+ * listener of one event.
+ *
+ * @typedef {object} DeviceEvents
+ * @property {Parameters<function(CanFrame): void>} message -
+ * Device#message.
+ * @property {Parameters<function(Error): void>} warning - Device#warning.
+ * @property {Parameters<function(Error): void>} error - Device#error.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
+ * - Device#fault.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
+ * - Device#faultCleared.
+ */
+
+/**
  * A CANopen device.
  *
  * This class represents a single addressable device (or node) on the bus.
@@ -67,6 +82,7 @@ function variablesOf(entry) {
  * bus.
  *
  * @fires Device#message
+ * @augments {EventEmitter<DeviceEvents>}
  */
 class Device extends EventEmitter {
     /**

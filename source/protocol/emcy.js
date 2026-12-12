@@ -302,6 +302,24 @@ class EmcyMessage {
 }
 
 /**
+ * The events of Emcy. Each property gives the arguments of the
+ * listener of one event.
+ *
+ * @typedef {object} EmcyEvents
+ * @property {Parameters<function(): void>} start - Protocol#start.
+ * @property {Parameters<function(): void>} stop - Protocol#stop.
+ * @property {Parameters<function(CanFrame): void>} message -
+ * Protocol#message.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
+ * - Protocol#fault.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
+ * - Protocol#faultCleared.
+ * @property {Parameters<function(Error): void>} warning - Protocol#warning.
+ * @property {Parameters<function({ cobId: number, em: EmcyMessage }): void>} emergency
+ * - Emcy#emergency.
+ */
+
+/**
  * CANopen EMCY protocol handler.
  *
  * The emergency (EMCY) protocol follows a producer-consumer structure where
@@ -311,7 +329,8 @@ class EmcyMessage {
  * This class implements the EMCY write service for producing emergency objects.
  *
  * @see CiA301 "Emergency object" (§7.2.7)
- * @implements {Protocol}
+ * @augments {Protocol<EmcyEvents>}
+ * @implements {Protocol<EmcyEvents>}
  */
 class Emcy extends Protocol {
     /**

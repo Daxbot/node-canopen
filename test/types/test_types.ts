@@ -85,4 +85,13 @@ od.setErrorRegister({ generik: true });
 // @ts-expect-error vendorId cannot be skipped.
 device.lss.fastscan({ skip: ['vendorId'] });
 
+// Each class has an event map, and a module map has the Protocol events.
+device.nmt.on('heartbeatEvent', (e) => { const n: number = e.nodeId; });
+device.pdo.on('warning', (w: Error) => w.message);
+od.on('newRpdo', (pdo) => { const c: number = pdo.cobId; });
+// @ts-expect-error The payload of changeState is an NmtState.
+device.nmt.on('changeState', (s: string) => s);
+// @ts-expect-error Device has no event of this name.
+device.on('changeState', () => {});
+
 export { operational, index, name, sub, vendor, cob, mapped, v, sdo, isError, le, em, crc, raw, d2, rawToType };

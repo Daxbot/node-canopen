@@ -12,6 +12,24 @@ const { ObjectDictionary } = require('../object_dictionary');
 /** @import { DataObject } from '../object_dictionary' */
 
 /**
+ * The events of Sync. Each property gives the arguments of the
+ * listener of one event.
+ *
+ * @typedef {object} SyncEvents
+ * @property {Parameters<function(): void>} start - Protocol#start.
+ * @property {Parameters<function(): void>} stop - Protocol#stop.
+ * @property {Parameters<function(CanFrame): void>} message -
+ * Protocol#message.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
+ * - Protocol#fault.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
+ * - Protocol#faultCleared.
+ * @property {Parameters<function(Error): void>} warning - Protocol#warning.
+ * @property {Parameters<function((number | undefined)): void>} sync -
+ * Sync#sync.
+ */
+
+/**
  * CANopen SYNC protocol handler.
  *
  * The synchronization (SYNC) protocol follows a producer-consumer structure
@@ -19,7 +37,8 @@ const { ObjectDictionary } = require('../object_dictionary');
  * at most one sync producer on the network at a time.
  *
  * @see CiA301 "Synchronization object (SYNC)" (§7.2.5)
- * @implements {Protocol}
+ * @augments {Protocol<SyncEvents>}
+ * @implements {Protocol<SyncEvents>}
  */
 class Sync extends Protocol {
     /**

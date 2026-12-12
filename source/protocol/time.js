@@ -15,6 +15,23 @@ const typeToRaw = require('../functions/type_to_raw');
 /** @import { DataObject } from '../object_dictionary' */
 
 /**
+ * The events of Time. Each property gives the arguments of the
+ * listener of one event.
+ *
+ * @typedef {object} TimeEvents
+ * @property {Parameters<function(): void>} start - Protocol#start.
+ * @property {Parameters<function(): void>} stop - Protocol#stop.
+ * @property {Parameters<function(CanFrame): void>} message -
+ * Protocol#message.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
+ * - Protocol#fault.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
+ * - Protocol#faultCleared.
+ * @property {Parameters<function(Error): void>} warning - Protocol#warning.
+ * @property {Parameters<function(Date): void>} time - Time#time.
+ */
+
+/**
  * CANopen TIME protocol handler.
  *
  * The time stamp (TIME) protocol follows a producer-consumer structure that
@@ -22,7 +39,8 @@ const typeToRaw = require('../functions/type_to_raw');
  * producer on the network.
  *
  * @see CiA301 "Time stamp object (TIME)" (§7.2.6)
- * @implements {Protocol}
+ * @augments {Protocol<TimeEvents>}
+ * @implements {Protocol<TimeEvents>}
  */
 class Time extends Protocol {
     /**

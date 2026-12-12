@@ -23,9 +23,31 @@ const { ObjectDictionary } = require('../object_dictionary');
  */
 
 /**
+ * The events of a protocol module. Each property gives the arguments of
+ * the listener of one event.
+ *
+ * A subclass that emits more events has its own map. That map must also
+ * have all the properties of this map.
+ *
+ * @typedef {object} ProtocolEvents
+ * @property {Parameters<function(): void>} start - Protocol#start.
+ * @property {Parameters<function(): void>} stop - Protocol#stop.
+ * @property {Parameters<function(CanFrame): void>} message -
+ * Protocol#message.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
+ * - Protocol#fault.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
+ * - Protocol#faultCleared.
+ * @property {Parameters<function(Error): void>} warning - Protocol#warning.
+ */
+
+/**
  * A base class extended by the protocol modules.
  *
  * @interface
+ * @template {Record<string, Array<*>>} [T=ProtocolEvents] - the events of
+ * the module, for example NmtEvents.
+ * @augments {EventEmitter<T>}
  * @since 6.0.0
  */
 class Protocol extends EventEmitter {

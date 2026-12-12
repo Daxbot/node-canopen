@@ -249,13 +249,40 @@ class LssError extends Error {
 }
 
 /**
+ * The events of Lss. Each property gives the arguments of the
+ * listener of one event.
+ *
+ * @typedef {object} LssEvents
+ * @property {Parameters<function(): void>} start - Protocol#start.
+ * @property {Parameters<function(): void>} stop - Protocol#stop.
+ * @property {Parameters<function(CanFrame): void>} message -
+ * Protocol#message.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
+ * - Protocol#fault.
+ * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
+ * - Protocol#faultCleared.
+ * @property {Parameters<function(Error): void>} warning - Protocol#warning.
+ * @property {Parameters<function(LssMode): void>} changeMode -
+ * Lss#changeMode.
+ * @property {Parameters<function(number): void>} changeNodeId -
+ * Lss#changeNodeId.
+ * @property {Parameters<function({ tableSelector: number, tableIndex: number,
+ *     bitRate: number }): void>} changeBitTiming - Lss#changeBitTiming.
+ * @property {Parameters<function({ switchDelay: number, bitRate: number }): void>} activateBitTiming
+ * - Lss#activateBitTiming.
+ * @property {Parameters<function({ nodeId: number, bitRate: (number | undefined) }): void>} storeConfiguration
+ * - Lss#storeConfiguration.
+ */
+
+/**
  * CANopen LSS protocol handler.
  *
  * The class has the services of an LSS master and the behavior of an LSS
  * slave. Only one device in a network may use the LSS master services.
  *
  * @see CiA DSP 305 v1.1.1 "Layer Setting Services and Protocol (LSS)"
- * @implements {Protocol}
+ * @augments {Protocol<LssEvents>}
+ * @implements {Protocol<LssEvents>}
  */
 class Lss extends Protocol {
     /**
