@@ -352,7 +352,7 @@ class Emcy extends Protocol {
         this._valid = false;
         /** @private */
         this._cobId = null;
-        // The active faults, by code and info.
+        // The active faults, by emergency error code.
         /** @private */
         this._faults = new Map();
     }
@@ -442,9 +442,9 @@ class Emcy extends Protocol {
      * Add a fault to the table of active faults.
      *
      * The module sets the error register and sends the fault as an
-     * emergency object, if it can. A fault that is active is not sent again.
-     * The key of a fault is the code and the info, so the same code with
-     * different info is a second fault.
+     * emergency object, if it can. The code identifies the fault, and the
+     * info is only data. While a fault is active, a fault with the same
+     * code is not added and not sent, whatever its info.
      *
      * @param {object} fault - fault data.
      * @param {number} fault.code - emergency error code.
@@ -459,8 +459,7 @@ class Emcy extends Protocol {
      * @private
      */
     _reportError({ code, info, register = {} }, module = false) {
-        const key = this._faultKey(code, info);
-        if (this._faults.has(key))
+        if (this._faults.has(code))
             return false;
 
         // The error register flags of the emergency error code. The
@@ -489,7 +488,7 @@ class Emcy extends Protocol {
                 flags[name] = true;
         }
 
-        this._faults.set(key, { code, info, flags, module });
+        this._faults.set(code, { code, info, flags, module });
         this._updateErrorRegister();
         this._sendEmcy(code, info);
         return true;
@@ -502,59 +501,28 @@ class Emcy extends Protocol {
      * emergency object with the error reset code. The error register of
      * that object shows the errors that stay.
      *
-     * @param {object} fault - fault data.
-     * @param {number} fault.code - emergency error code of the fault.
-     * @param {Buffer} [fault.info] - error info of the fault.
-     * @returns {boolean} true if the fault was active.
+     * A fault of the application and a fault that a module found are kept
+     * apart. The application cannot end a fault of a module, and a module
+     * cannot end a fault of the application.
+     *
+     * @param {number} code - emergency error code of the fault.
+     * @param {boolean} [module] - true for a fault that a module found.
+     * @returns {{code: number, info: (Buffer | undefined)} | null} the fault
+     * that ended, or null if no such fault was active.
      * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
      * @see CiA301 "Object 1001h: Error register" (§7.5.2.2)
      * @since 8.0.0
      * @private
      */
-    _resetError({ code, info }) {
-        const key = this._faultKey(code, info);
-        const fault = this._faults.get(key);
-        if (!fault)
-            return false;
+    _resetError(code, module = false) {
+        const fault = this._faults.get(code);
+        if (!fault || fault.module !== module)
+            return null;
 
-        this._faults.delete(key);
+        this._faults.delete(code);
         this._updateErrorRegister(fault.flags);
         this._sendEmcy(EmcyType.ERROR_RESET);
-        return true;
-    }
-
-    /**
-     * Get the key of a fault in the table of active faults.
-     *
-     * @param {number} code - emergency error code.
-     * @param {Buffer} [info] - error info.
-     * @returns {string} the key.
-     * @since 8.0.0
-     * @private
-     */
-    _faultKey(code, info) {
-        return code + ':' + (info ? info.toString('hex') : '');
-    }
-
-    /**
-     * Get the active faults that clearFault() ends when it has no info: the
-     * faults of the application that have the code, and a fault of a
-     * module that has the code and no info.
-     *
-     * @param {number} code - emergency error code.
-     * @returns {Array<{code: number, info: (Buffer | undefined)}>} the
-     * faults.
-     * @since 8.0.0
-     * @private
-     */
-    _findErrors(code) {
-        const faults = [];
-        for (const fault of this._faults.values()) {
-            if (fault.code === code && (!fault.module || !fault.info))
-                faults.push({ code, info: fault.info });
-        }
-
-        return faults;
+        return { code, info: fault.info };
     }
 
     /**
@@ -567,10 +535,10 @@ class Emcy extends Protocol {
      */
     _resetModuleErrors() {
         const ended = {};
-        for (const [key, fault] of this._faults) {
+        for (const [code, fault] of this._faults) {
             if (fault.module) {
                 Object.assign(ended, fault.flags);
-                this._faults.delete(key);
+                this._faults.delete(code);
             }
         }
 

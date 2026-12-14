@@ -81,6 +81,11 @@ class Protocol extends EventEmitter {
          * @protected
          */
         this.callbacks = {};
+
+        // The active instances of each fault code, by the info of the
+        // instance, for example the node-ID of a lost heartbeat.
+        /** @private */
+        this._faultInstances = new Map();
     }
 
     /**
@@ -109,6 +114,10 @@ class Protocol extends EventEmitter {
      */
     stop() {
         this.started = false;
+
+        // A stopped module does not watch for faults. The owner of the
+        // module removes the faults that stay.
+        this._faultInstances.clear();
 
         /**
          * The module has been stopped.
@@ -165,6 +174,13 @@ class Protocol extends EventEmitter {
      * sets the error register and sends the fault as an emergency object.
      * Call clearFault() when the fault ends.
      *
+     * The emergency error code identifies the fault. The info is data
+     * about the fault. A module can report one code for different
+     * instances, for example a lost heartbeat of two nodes, with a
+     * different info for each instance. The module then emits one fault
+     * event, for the first instance, and one faultCleared event, when the
+     * last instance ends.
+     *
      * @param {number} code - emergency error code.
      * @param {Buffer} [info] - error info (up to 5 bytes).
      * @fires Protocol#fault
@@ -172,6 +188,16 @@ class Protocol extends EventEmitter {
      * @since 7.0.0
      */
     reportFault(code, info) {
+        let instances = this._faultInstances.get(code);
+        if (instances === undefined) {
+            instances = new Set();
+            this._faultInstances.set(code, instances);
+        }
+
+        instances.add(info ? info.toString('hex') : '');
+        if (instances.size > 1)
+            return;
+
         /**
          * The module found a fault.
          *
@@ -185,10 +211,10 @@ class Protocol extends EventEmitter {
     }
 
     /**
-     * Report that a fault ended.
+     * Report that an instance of a fault ended.
      *
-     * Use the code and the info of the reportFault() call, so that the
-     * owner of the module can find the fault.
+     * Use the code and the info of the reportFault() call. The fault ends
+     * when its last instance ends.
      *
      * @param {number} code - emergency error code of the fault.
      * @param {Buffer} [info] - error info of the fault.
@@ -197,6 +223,15 @@ class Protocol extends EventEmitter {
      * @since 7.0.0
      */
     clearFault(code, info) {
+        const instances = this._faultInstances.get(code);
+        if (!instances || !instances.delete(info ? info.toString('hex') : ''))
+            return;
+
+        if (instances.size > 0)
+            return;
+
+        this._faultInstances.delete(code);
+
         /**
          * A fault that the module found ended.
          *

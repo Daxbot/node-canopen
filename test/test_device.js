@@ -282,8 +282,9 @@ describe('Device', function () {
             const info = Buffer.from([7]);
             const faults = record(device, 'fault');
 
+            // The code identifies the fault. The info is only data.
             device.raiseFault(0xFF01, { info });
-            device.raiseFault(0xFF01, { info });
+            device.raiseFault(0xFF01, { info: Buffer.from([8]) });
             await settle();
 
             expect(faults).to.deep.equal([{ code: 0xFF01, info }]);
@@ -293,15 +294,14 @@ describe('Device', function () {
             expect(emergencies[0].info[0]).to.equal(7);
         });
 
-        it('should clear each fault of a code when no info is given', function () {
+        it('should clear a fault with its code only', function () {
             device.raiseFault(0xFF01, { info: Buffer.from([1]) });
-            device.raiseFault(0xFF01, { info: Buffer.from([2]) });
 
             const cleared = record(device, 'faultCleared');
             device.clearFault(0xFF01);
 
-            expect(cleared.map((fault) => fault.info[0]))
-                .to.have.members([1, 2]);
+            expect(cleared).to.have.lengthOf(1);
+            expect(cleared[0].info[0]).to.equal(1);
             expect(device.od.getErrorRegister()).to.equal(0);
         });
 
