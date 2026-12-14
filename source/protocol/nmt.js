@@ -6,6 +6,7 @@
 
 const { Protocol } = require('./protocol');
 const { EmcyCode } = require('./emcy');
+const { NodeGuardingMaster, NodeGuardingSlave } = require('./node_guarding');
 const { DataObject, ObjectDictionary } = require('../od');
 const { codedError } = require('../errors');
 
@@ -129,17 +130,11 @@ class Nmt extends Protocol {
 
         // Node guarding slave (life guarding).
         /** @private */
-        this._guardToggle = 0;
+        this._guardingSlave = new NodeGuardingSlave(this);
+        // Node guarding master.
         /** @private */
-        this._lifeTime = 0;
-        /** @private */
-        this._lifeTimer = null;
-        /** @private */
-        this._lifeFault = false;
-
-        // Node guarding master: the guarded nodes by node-ID.
-        /** @private */
-        this._guards = new Map();
+        this._guardingMaster = new NodeGuardingMaster(this,
+            (...args) => this._emitNodeGuardingEvent(...args));
     }
 
     /**
@@ -232,7 +227,7 @@ class Nmt extends Protocol {
             return this.state;
 
         const interval = this.getConsumerTime(nodeId);
-        const guard = this._guards.get(nodeId);
+        const guard = this._guardingMaster.guards.get(nodeId);
         if (interval === undefined && guard === undefined) {
             throw codedError('ERR_NMT_NO_CONSUMER',
                 `heartbeat consumer for node ${nodeId} does not exist, `
@@ -415,9 +410,9 @@ class Nmt extends Protocol {
             lifeTimer: null,
         };
 
-        this._guards.set(nodeId, guard);
+        this._guardingMaster.guards.set(nodeId, guard);
         if (this.started)
-            this._startGuard(nodeId, guard);
+            this._guardingMaster.startGuard(nodeId, guard);
     }
 
     /**
@@ -430,12 +425,12 @@ class Nmt extends Protocol {
      * @since 7.0.0
      */
     stopNodeGuarding(nodeId) {
-        const guard = this._guards.get(nodeId);
+        const guard = this._guardingMaster.guards.get(nodeId);
         if (guard === undefined)
             return;
 
-        this._guards.delete(nodeId);
-        this._stopGuard(nodeId, guard);
+        this._guardingMaster.guards.delete(nodeId);
+        this._guardingMaster.stopGuard(nodeId, guard);
     }
 
     /**
@@ -465,18 +460,17 @@ class Nmt extends Protocol {
                     this._addEntry(obj);
             }
 
-            this._parseLifeTime();
+            this._guardingSlave.parseLifeTime();
 
             // The toggle bit starts at 0 after reset communication.
-            this._guardToggle = 0;
+            this._guardingSlave.toggle = 0;
 
             this.addOdCallback('newEntry', (obj) => this._addEntry(obj));
             this.addOdCallback('removeEntry', (obj) => this._removeEntry(obj));
 
             super.start();
 
-            for (const [nodeId, guard] of this._guards)
-                this._startGuard(nodeId, guard);
+            this._guardingMaster.start();
 
             // Initialization is complete. Send the boot-up object.
             // See CiA301 "Protocol boot-up" (§7.2.8.3.3).
@@ -511,10 +505,8 @@ class Nmt extends Protocol {
                     this.removeUpdateCallback(obj);
             }
 
-            this._stopLifeGuarding();
-
-            for (const [nodeId, guard] of this._guards)
-                this._stopGuard(nodeId, guard);
+            this._guardingSlave.stop();
+            this._guardingMaster.stop();
 
             this.setState(NmtState.INITIALIZING);
 
@@ -541,7 +533,7 @@ class Nmt extends Protocol {
         if (rtr) {
             // Node guarding request for this node.
             if (this.nodeId && id === 0x700 + this.nodeId)
-                this._handleGuardRequest();
+                this._guardingSlave.receive();
 
             return;
         }
@@ -563,8 +555,8 @@ class Nmt extends Protocol {
             if (nodeId === 0)
                 return;
 
-            if (this._guards.has(nodeId))
-                this._handleGuardResponse(nodeId, data[0]);
+            if (this._guardingMaster.guards.has(nodeId))
+                this._guardingMaster.receive(nodeId, data[0]);
 
             // Bit 7 is reserved
             const state = data[0] & 0x7F;
@@ -683,8 +675,9 @@ class Nmt extends Protocol {
                 break;
             case 0x100C:
             case 0x100D:
-                this.addUpdateCallback(entry, () => this._parseLifeTime());
-                this._parseLifeTime();
+                this.addUpdateCallback(entry,
+                    () => this._guardingSlave.parseLifeTime());
+                this._guardingSlave.parseLifeTime();
                 break;
         }
     }
@@ -709,7 +702,7 @@ class Nmt extends Protocol {
             case 0x100C:
             case 0x100D:
                 this.removeUpdateCallback(entry);
-                this._parseLifeTime();
+                this._guardingSlave.parseLifeTime();
                 break;
         }
     }
@@ -821,8 +814,8 @@ class Nmt extends Protocol {
 
             // A node that produces the heartbeat is not a node guarding
             // slave.
-            this._stopLifeGuarding();
-            this._guardToggle = 0;
+            this._guardingSlave.stop();
+            this._guardingSlave.toggle = 0;
         }
     }
 
@@ -834,239 +827,6 @@ class Nmt extends Protocol {
     _clear1017() {
         clearInterval(this.heartbeatTimer);
         this.heartbeatTimer = null;
-    }
-
-    /**
-     * Called when 0x100C (Guard time) or 0x100D (Life time factor) is
-     * added, updated or removed.
-     *
-     * @since 7.0.0
-     * @private
-     */
-    _parseLifeTime() {
-        const guardTime = this.od.getGuardTime() || 0;
-        const lifeTimeFactor = this.od.getLifeTimeFactor() || 0;
-        this._lifeTime = guardTime * lifeTimeFactor;
-
-        if (this._lifeTimer === null)
-            return;
-
-        // Guarding is active: use the new life time.
-        clearTimeout(this._lifeTimer);
-        this._lifeTimer = null;
-        if (this._lifeTime > 0)
-            this._startLifeTimer();
-        else
-            this._stopLifeGuarding();
-    }
-
-    /**
-     * Start the life guarding timer of the node guarding slave.
-     *
-     * @since 7.0.0
-     * @private
-     */
-    _startLifeTimer() {
-        this._lifeTimer = setTimeout(() => {
-            this._lifeTimer = null;
-            this._lifeFault = true;
-
-            /**
-             * A life guarding error occurred or was resolved. The node
-             * guarding slave was not guarded within its life time, or a
-             * guarding request arrived after the error.
-             *
-             * @event Nmt#lifeGuardingEvent
-             * @type {object}
-             * @property {'occurred' | 'resolved'} state - event state.
-             * @see CiA301 "Service life guarding event" (§7.2.8.2.2.2)
-             * @since 7.0.0
-             */
-            this.emit('lifeGuardingEvent', { state: 'occurred' });
-            this.reportFault(EmcyCode.HEARTBEAT);
-        }, this._lifeTime);
-    }
-
-    /**
-     * Stop life guarding, and clear its fault.
-     *
-     * @fires Protocol#faultCleared
-     * @since 7.0.0
-     * @private
-     */
-    _stopLifeGuarding() {
-        clearTimeout(this._lifeTimer);
-        this._lifeTimer = null;
-
-        if (this._lifeFault) {
-            this._lifeFault = false;
-            this.clearFault(EmcyCode.HEARTBEAT);
-        }
-    }
-
-    /**
-     * Answer a node guarding request (node guarding slave). The node does
-     * not answer while it produces the heartbeat.
-     *
-     * @fires Protocol#message
-     * @fires Nmt#lifeGuardingEvent
-     * @fires Protocol#faultCleared
-     * @see CiA301 "Protocol node guarding" (§7.2.8.3.2.1)
-     * @since 7.0.0
-     * @private
-     */
-    _handleGuardRequest() {
-        if (!this.started)
-            return;
-
-        // A node must not use node guarding and the heartbeat together. If
-        // the producer heartbeat time is not 0, the heartbeat is used.
-        if (this.heartbeatTimer !== null)
-            return;
-
-        this.send(0x700 + this.nodeId,
-            Buffer.from([this.state | this._guardToggle]));
-
-        this._guardToggle ^= 0x80;
-
-        // Life guarding starts with the first request.
-        if (this._lifeTime > 0) {
-            if (this._lifeTimer === null)
-                this._startLifeTimer();
-            else
-                this._lifeTimer.refresh();
-        }
-
-        if (this._lifeFault) {
-            this._lifeFault = false;
-            this.emit('lifeGuardingEvent', { state: 'resolved' });
-            this.clearFault(EmcyCode.HEARTBEAT);
-        }
-    }
-
-    /**
-     * Start to guard a node (node guarding master).
-     *
-     * @param {number} nodeId - node-ID of the NMT slave.
-     * @param {object} guard - guarding data.
-     * @fires Protocol#message
-     * @since 7.0.0
-     * @private
-     */
-    _startGuard(nodeId, guard) {
-        const request = () => {
-            this.send(0x700 + nodeId, Buffer.alloc(1), { rtr: true });
-        };
-
-        guard.guardTimer = setInterval(request, guard.guardTime);
-        guard.lifeTimer = setTimeout(
-            () => this._guardTimeout(nodeId, guard), guard.lifeTime);
-
-        request();
-    }
-
-    /**
-     * Stop to guard a node (node guarding master).
-     *
-     * @param {number} nodeId - node-ID of the NMT slave.
-     * @param {object} guard - guarding data.
-     * @fires Protocol#faultCleared
-     * @since 7.0.0
-     * @private
-     */
-    _stopGuard(nodeId, guard) {
-        clearInterval(guard.guardTimer);
-        clearTimeout(guard.lifeTimer);
-        guard.guardTimer = null;
-        guard.lifeTimer = null;
-        guard.state = null;
-        guard.toggle = null;
-
-        // A node that is not guarded has no fault.
-        if (guard.fault) {
-            guard.fault = false;
-            this.clearFault(EmcyCode.HEARTBEAT, Buffer.from([nodeId]));
-        }
-    }
-
-    /**
-     * Called when a guarded node did not answer within its life time.
-     *
-     * @param {number} nodeId - node-ID of the NMT slave.
-     * @param {object} guard - guarding data.
-     * @fires Nmt#nodeGuardingEvent
-     * @fires Protocol#fault
-     * @since 7.0.0
-     * @private
-     */
-    _guardTimeout(nodeId, guard) {
-        guard.lifeTimer = null;
-        guard.state = null;
-        guard.toggle = null;
-        guard.fault = true;
-
-        this._emitNodeGuardingEvent(nodeId, 'occurred', 'timeout', null);
-        this.reportFault(EmcyCode.HEARTBEAT, Buffer.from([nodeId]));
-    }
-
-    /**
-     * Handle a frame from a guarded node (node guarding master).
-     *
-     * @param {number} nodeId - node-ID of the NMT slave.
-     * @param {number} value - first data byte: the toggle bit and the NMT
-     * state.
-     * @fires Nmt#nodeGuardingEvent
-     * @fires Protocol#faultCleared
-     * @since 7.0.0
-     * @private
-     */
-    _handleGuardResponse(nodeId, value) {
-        const guard = this._guards.get(nodeId);
-        if (!guard || guard.guardTimer === null)
-            return;
-
-        // A boot-up message is not a response. The node starts again with
-        // the toggle bit 0.
-        if (value === NmtState.INITIALIZING) {
-            guard.toggle = null;
-            return;
-        }
-
-        // A response with the same toggle bit as the one before is handled
-        // as if it was not received.
-        const toggle = value & 0x80;
-        if (guard.toggle !== null && toggle !== guard.toggle)
-            return;
-
-        guard.toggle = toggle ^ 0x80;
-
-        if (guard.lifeTimer === null) {
-            guard.lifeTimer = setTimeout(
-                () => this._guardTimeout(nodeId, guard), guard.lifeTime);
-        }
-        else {
-            guard.lifeTimer.refresh();
-        }
-
-        const state = value & 0x7F;
-        if (guard.fault) {
-            guard.fault = false;
-            this._emitNodeGuardingEvent(nodeId, 'resolved', 'timeout', state);
-            this.clearFault(EmcyCode.HEARTBEAT, Buffer.from([nodeId]));
-        }
-
-        if (state !== guard.state) {
-            guard.state = state;
-            this._emitNodeGuardingEvent(
-                nodeId, 'occurred', 'stateChange', state);
-        }
-
-        const waiters = this._waiters.get(nodeId);
-        if (waiters !== undefined) {
-            this._waiters.delete(nodeId);
-            for (const waiter of waiters)
-                waiter(state);
-        }
     }
 
     /**
