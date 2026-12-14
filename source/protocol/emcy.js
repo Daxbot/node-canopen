@@ -459,7 +459,7 @@ class Emcy extends Protocol {
      * @private
      */
     _reportError({ code, info, register = {} }, module = false) {
-        const key = code + ':' + (info ? info.toString('hex') : '');
+        const key = this._faultKey(code, info);
         if (this._faults.has(key))
             return false;
 
@@ -512,7 +512,7 @@ class Emcy extends Protocol {
      * @private
      */
     _resetError({ code, info }) {
-        const key = code + ':' + (info ? info.toString('hex') : '');
+        const key = this._faultKey(code, info);
         const fault = this._faults.get(key);
         if (!fault)
             return false;
@@ -521,6 +521,19 @@ class Emcy extends Protocol {
         this._updateErrorRegister(fault.flags);
         this._sendEmcy(EmcyType.ERROR_RESET);
         return true;
+    }
+
+    /**
+     * Get the key of a fault in the table of active faults.
+     *
+     * @param {number} code - emergency error code.
+     * @param {Buffer} [info] - error info.
+     * @returns {string} the key.
+     * @since 8.0.0
+     * @private
+     */
+    _faultKey(code, info) {
+        return code + ':' + (info ? info.toString('hex') : '');
     }
 
     /**

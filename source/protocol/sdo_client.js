@@ -344,6 +344,14 @@ class SdoClient extends Protocol {
                     return;
                 }
 
+                // The module stopped, or the server was removed, while the
+                // transfer waited in the queue.
+                if (!this.started || !this.sdoServers.includes(server)) {
+                    reject(new SdoError(SdoCode.DEVICE_STATE,
+                        options.index, options.subIndex));
+                    return;
+                }
+
                 let onAbort = null;
                 const transfer = new SdoTransfer({
                     resolve: (data) => {

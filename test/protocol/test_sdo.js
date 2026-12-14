@@ -980,6 +980,19 @@ describe('Sdo', function () {
                 .and.eventually.include({ code: SdoCode.DEVICE_STATE });
         });
 
+        it('should reject the queued transfers when it stops', async function () {
+            const args = { nodeId: server.nodeId, index: 0x2000 };
+            const first = sdoUpload(client, args);
+            const second = sdoUpload(client, args);
+
+            client.nmt.sendInternalCommand(NmtCommand.ENTER_STOPPED);
+
+            await expect(first).to.be.rejectedWith(SdoError)
+                .and.eventually.include({ code: SdoCode.DEVICE_STATE });
+            await expect(second).to.be.rejectedWith(SdoError)
+                .and.eventually.include({ code: SdoCode.DEVICE_STATE });
+        });
+
         it('should select an SDO with the SDO number', async function () {
             // The SDO number is the argument of the SDO services
             // (CiA 301). SDO 1 has the parameter object 0x1280.
