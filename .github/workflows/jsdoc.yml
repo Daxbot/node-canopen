@@ -4,25 +4,43 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Do not cancel a deployment that runs, but skip the ones that wait.
+concurrency:
+  group: pages
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
-      - name: Build
-        uses: andstor/jsdoc-action@v1
+      - uses: actions/setup-node@v4
         with:
-          source_dir: ./source
-          front_page: README.md
-          config_file: .jsdoc.json
-          template: docdash
-          recurse: true
+          node-version: 22
 
-      - name: Deploy
-        uses: peaceiris/actions-gh-pages@v3
+      - run: npm ci
+
+      - name: Build the documentation
+        run: npm run jsdoc
+
+      - uses: actions/upload-pages-artifact@v3
         with:
-          deploy_key: ${{ secrets.ACTIONS_DEPLOY_KEY }}
-          publish_dir: ./docs
+          path: docs
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
