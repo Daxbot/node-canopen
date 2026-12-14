@@ -5,9 +5,9 @@
  */
 
 const EventEmitter = require('events');
-const { ObjectDictionary } = require('../object_dictionary');
+const { ObjectDictionary } = require('../od');
 
-/** @import { DataObject } from '../object_dictionary' */
+/** @import { DataObject } from '../od' */
 
 /**
  * A CAN frame with an 11-bit identifier.

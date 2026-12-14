@@ -6,10 +6,10 @@
 
 const { Protocol } = require('./protocol');
 const { codedError } = require('../errors');
-const { ObjectDictionary } = require('../object_dictionary');
+const { ObjectDictionary } = require('../od');
 
 /** @import { CanFrame } from './protocol' */
-/** @import { DataObject } from '../object_dictionary' */
+/** @import { DataObject } from '../od' */
 
 /**
  * The events of Sync. Each property gives the arguments of the

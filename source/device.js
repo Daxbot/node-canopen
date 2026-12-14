@@ -14,12 +14,12 @@ const { SdoServer } = require('./protocol/sdo_server');
 const { Sync } = require('./protocol/sync');
 const { Time } = require('./protocol/time');
 const { EdsError } = require('canopen-eds');
-const { ObjectDictionary } = require('./object_dictionary');
+const { ObjectDictionary } = require('./od');
 const { ConfigurationManager } = require('./cmt');
 const { codedError } = require('./errors');
 
 /** @import { CanFrame } from './protocol/protocol' */
-/** @import { DataValue, ErrorRegisterFlags } from './object_dictionary' */
+/** @import { DataValue, ErrorRegisterFlags } from './od' */
 
 /**
  * The events of Device. Each property gives the arguments of the

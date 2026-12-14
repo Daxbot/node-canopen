@@ -5,10 +5,10 @@
  */
 
 const { Protocol } = require('./protocol');
-const { ObjectDictionary } = require('../object_dictionary');
+const { ObjectDictionary } = require('../od');
 
 /** @import { CanFrame } from './protocol' */
-/** @import { DataObject, Identity } from '../object_dictionary' */
+/** @import { DataObject, Identity } from '../od' */
 
 /**
  * Check an Lss address against the device address.

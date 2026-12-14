@@ -5,14 +5,14 @@
  */
 
 const { Protocol } = require('./protocol');
-const { ObjectDictionary } = require('../object_dictionary');
+const { ObjectDictionary } = require('../od');
 const { DataType } = require('canopen-eds');
 const { codedError } = require('../errors');
 const rawToType = require('../functions/raw_to_type');
 const typeToRaw = require('../functions/type_to_raw');
 
 /** @import { CanFrame } from './protocol' */
-/** @import { DataObject } from '../object_dictionary' */
+/** @import { DataObject } from '../od' */
 
 /**
  * The events of Time. Each property gives the arguments of the

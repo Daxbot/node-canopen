@@ -6,7 +6,7 @@
 
 const { Protocol } = require('./protocol');
 const { codedError } = require('../errors');
-const { DataObject, ObjectDictionary } = require('../object_dictionary');
+const { DataObject, ObjectDictionary } = require('../od');
 
 /** @import { CanFrame } from './protocol' */
 

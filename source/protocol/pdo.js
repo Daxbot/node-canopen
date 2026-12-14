@@ -8,10 +8,10 @@ const { Protocol } = require('./protocol');
 const { EmcyCode } = require('./emcy');
 const { EdsError } = require('canopen-eds');
 const { codedError } = require('../errors');
-const { DataObject, ObjectDictionary } = require('../object_dictionary');
+const { DataObject, ObjectDictionary } = require('../od');
 
 /** @import { CanFrame } from './protocol' */
-/** @import { PdoParameter } from '../object_dictionary' */
+/** @import { PdoParameter } from '../od' */
 
 /**
  * Test for a TPDO communication parameter index.

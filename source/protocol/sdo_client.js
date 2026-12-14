@@ -5,7 +5,7 @@
  */
 
 const { Protocol } = require('./protocol');
-const { DataObject, ObjectDictionary } = require('../object_dictionary');
+const { DataObject, ObjectDictionary } = require('../od');
 const { DataType } = require('canopen-eds');
 const { SdoCode, SdoTransfer, ClientCommand, ServerCommand } = require('./sdo');
 const calculateCrc = require('../functions/crc');
@@ -14,7 +14,7 @@ const typeToRaw = require('../functions/type_to_raw');
 const { codedError } = require('../errors');
 
 /** @import { CanFrame } from './protocol' */
-/** @import { DataValue } from '../object_dictionary' */
+/** @import { DataValue } from '../od' */
 
 /**
  * Queue of pending transfers.

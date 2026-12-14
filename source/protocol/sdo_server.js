@@ -6,7 +6,7 @@
 
 const { Protocol } = require('./protocol');
 const { AccessType, dataTypeSize } = require('canopen-eds');
-const { ObjectDictionary } = require('../object_dictionary');
+const { ObjectDictionary } = require('../od');
 const {
     SdoCode, SdoError, SdoTransfer, ClientCommand, ServerCommand,
 } = require('./sdo');
@@ -14,7 +14,7 @@ const calculateCrc = require('../functions/crc');
 const rawToType = require('../functions/raw_to_type');
 
 /** @import { CanFrame } from './protocol' */
-/** @import { DataObject } from '../object_dictionary' */
+/** @import { DataObject } from '../od' */
 
 /**
  * The events of SdoServer. Each property gives the arguments of the

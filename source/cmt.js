@@ -5,9 +5,9 @@
  */
 
 const { AccessType, ObjectType } = require('canopen-eds');
-const { ObjectDictionary } = require('./object_dictionary');
+const { ObjectDictionary } = require('./od');
 
-/** @import { DataObject } from './object_dictionary' */
+/** @import { DataObject } from './od' */
 /** @import { SdoClient } from './protocol/sdo_client' */
 
 /**
