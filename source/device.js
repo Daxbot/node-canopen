@@ -25,6 +25,7 @@ const { codedError } = require('./errors');
  *
  * @param {DataObject} obj - data object.
  * @returns {boolean} true if the access type permits a write.
+ * @since 7.0.0
  * @private
  */
 function isWritable(obj) {
@@ -38,6 +39,7 @@ function isWritable(obj) {
  * @param {DataObject | undefined} entry - entry of the object dictionary.
  * @returns {Array<DataObject>} the entry if it is a VAR, or its sub-objects
  * in the sequence of the sub-index.
+ * @since 7.0.0
  * @private
  */
 function variablesOf(entry) {
@@ -400,6 +402,7 @@ class Device extends EventEmitter {
      * @param {CanFrame} message - CAN frame.
      * @fires Device#message
      * @fires Device#warning
+     * @since 7.0.0
      * @private
      */
     _sendMessage(message) {
@@ -952,6 +955,7 @@ class Device extends EventEmitter {
      * application can set flags too.
      *
      * @param {ErrorRegisterFlags} [ended] - flags of a fault that ended.
+     * @since 7.0.0
      * @private
      */
     _updateErrorRegister(ended = {}) {
@@ -982,6 +986,7 @@ class Device extends EventEmitter {
      *
      * @param {number} code - emergency error code.
      * @param {Buffer} [info] - error info.
+     * @since 7.0.0
      * @private
      */
     _sendEmcy(code, info) {
@@ -1006,6 +1011,7 @@ class Device extends EventEmitter {
      *
      * @param {Error} warning - warning to emit.
      * @fires Device#warning
+     * @since 7.0.0
      * @private
      */
     _emitWarning(warning) {
@@ -1032,6 +1038,7 @@ class Device extends EventEmitter {
      * @param {Error} error - error to emit.
      * @param {string} module - class name of the source.
      * @fires Device#error
+     * @since 7.0.0
      * @private
      */
     _emitError(error, module) {
@@ -1073,6 +1080,7 @@ class Device extends EventEmitter {
      * @fires Device#fault
      * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
      * @see CiA301 "Object 1029h: Error behavior object" (§7.5.2.32)
+     * @since 7.0.0
      * @private
      */
     _handleFault({ code, info, register = {} }, module = false) {
@@ -1156,6 +1164,7 @@ class Device extends EventEmitter {
      * @listens Protocol#faultCleared
      * @fires Device#faultCleared
      * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
+     * @since 7.0.0
      * @private
      */
     _handleFaultCleared({ code, info }) {

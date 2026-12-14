@@ -258,6 +258,7 @@ class SdoServer extends Protocol {
      * @param {SdoTransfer} client - SDO context.
      * @returns {DataObject | null} the entry, or null after an abort.
      * @fires Protocol#message
+     * @since 7.0.0
      * @private
      */
     _findEntry(client) {
@@ -290,6 +291,7 @@ class SdoServer extends Protocol {
      * @param {SdoTransfer} client - SDO context.
      * @returns {DataObject | null} the entry, or null after an abort.
      * @fires Protocol#message
+     * @since 7.0.0
      * @private
      */
     _findWriteEntry(client) {
@@ -319,6 +321,7 @@ class SdoServer extends Protocol {
      * @param {SdoTransfer} client - SDO context.
      * @returns {Buffer | null} the data, or null after an abort.
      * @fires Protocol#message
+     * @since 7.0.0
      * @private
      */
     _readEntry(client) {
@@ -361,6 +364,7 @@ class SdoServer extends Protocol {
      * @param {Buffer} raw - downloaded data.
      * @returns {boolean} true if the data was written.
      * @fires Protocol#message
+     * @since 7.0.0
      * @private
      */
     _writeEntry(client, raw) {
@@ -428,6 +432,7 @@ class SdoServer extends Protocol {
      * @fires Protocol#warning
      * @see CiA301 "Object 1010h: Store parameters" (§7.5.2.13)
      * @see CiA301 "Object 1011h: Restore default parameters" (§7.5.2.14)
+     * @since 7.0.0
      * @private
      */
     _writeStorage(client, raw) {
@@ -897,6 +902,7 @@ class SdoServer extends Protocol {
      * @param {Buffer} data - message data.
      * @fires Protocol#message
      * @see CiA301 "Protocol SDO block download initiate" (§7.2.4.3.9)
+     * @since 7.0.0
      * @private
      */
     _blockDownloadInitiate(client, data) {
@@ -936,6 +942,7 @@ class SdoServer extends Protocol {
      * @param {Buffer} data - message data.
      * @fires Protocol#message
      * @see CiA301 "Protocol SDO block download sub-block" (§7.2.4.3.10)
+     * @since 7.0.0
      * @private
      */
     _blockDownloadSegment(client, data) {
@@ -988,6 +995,7 @@ class SdoServer extends Protocol {
      * @param {Buffer} data - message data.
      * @fires Protocol#message
      * @see CiA301 "Protocol SDO block download end" (§7.2.4.3.11)
+     * @since 7.0.0
      * @private
      */
     _blockDownloadEnd(client, data) {
@@ -1069,6 +1077,7 @@ class SdoServer extends Protocol {
      * @param {SdoCode} code - SDO abort code.
      * @param {string} source - who aborted, 'server' or 'client'.
      * @fires Protocol#warning
+     * @since 7.0.0
      * @private
      */
     _reportAbort(transfer, code, source) {

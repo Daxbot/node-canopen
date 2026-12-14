@@ -413,6 +413,7 @@ class Emcy extends Protocol {
      *
      * @fires Protocol#message
      * @see CiA301 "Communication protocol sequences" (§4.4.1)
+     * @since 7.0.0
      * @private
      */
     _sendQueued() {

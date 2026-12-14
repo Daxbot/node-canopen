@@ -642,6 +642,7 @@ class Nmt extends Protocol {
      * @param {'timeout' | 'stateChange'} reason - event reason.
      * @param {NmtState | null} nmtState - NMT state of the producer.
      * @fires Nmt#heartbeatEvent
+     * @since 7.0.0
      * @private
      */
     _emitHeartbeatEvent(nodeId, state, reason, nmtState) {
@@ -787,6 +788,7 @@ class Nmt extends Protocol {
      * @param {{ timer: *, fault: (boolean | undefined) }} consumer -
      * consumer data.
      * @fires Protocol#faultCleared
+     * @since 7.0.0
      * @private
      */
     _removeConsumer(nodeId, consumer) {
@@ -838,6 +840,7 @@ class Nmt extends Protocol {
      * Called when 0x100C (Guard time) or 0x100D (Life time factor) is
      * added, updated or removed.
      *
+     * @since 7.0.0
      * @private
      */
     _parseLifeTime() {
@@ -860,6 +863,7 @@ class Nmt extends Protocol {
     /**
      * Start the life guarding timer of the node guarding slave.
      *
+     * @since 7.0.0
      * @private
      */
     _startLifeTimer() {
@@ -887,6 +891,7 @@ class Nmt extends Protocol {
      * Stop life guarding, and clear its fault.
      *
      * @fires Protocol#faultCleared
+     * @since 7.0.0
      * @private
      */
     _stopLifeGuarding() {
@@ -907,6 +912,7 @@ class Nmt extends Protocol {
      * @fires Nmt#lifeGuardingEvent
      * @fires Protocol#faultCleared
      * @see CiA301 "Protocol node guarding" (§7.2.8.3.2.1)
+     * @since 7.0.0
      * @private
      */
     _handleGuardRequest() {
@@ -944,6 +950,7 @@ class Nmt extends Protocol {
      * @param {number} nodeId - node-ID of the NMT slave.
      * @param {object} guard - guarding data.
      * @fires Protocol#message
+     * @since 7.0.0
      * @private
      */
     _startGuard(nodeId, guard) {
@@ -964,6 +971,7 @@ class Nmt extends Protocol {
      * @param {number} nodeId - node-ID of the NMT slave.
      * @param {object} guard - guarding data.
      * @fires Protocol#faultCleared
+     * @since 7.0.0
      * @private
      */
     _stopGuard(nodeId, guard) {
@@ -988,6 +996,7 @@ class Nmt extends Protocol {
      * @param {object} guard - guarding data.
      * @fires Nmt#nodeGuardingEvent
      * @fires Protocol#fault
+     * @since 7.0.0
      * @private
      */
     _guardTimeout(nodeId, guard) {
@@ -1008,6 +1017,7 @@ class Nmt extends Protocol {
      * state.
      * @fires Nmt#nodeGuardingEvent
      * @fires Protocol#faultCleared
+     * @since 7.0.0
      * @private
      */
     _handleGuardResponse(nodeId, value) {
@@ -1067,6 +1077,7 @@ class Nmt extends Protocol {
      * @param {'timeout' | 'stateChange'} reason - event reason.
      * @param {NmtState | null} nmtState - NMT state of the slave.
      * @fires Nmt#nodeGuardingEvent
+     * @since 7.0.0
      * @private
      */
     _emitNodeGuardingEvent(nodeId, state, reason, nmtState) {

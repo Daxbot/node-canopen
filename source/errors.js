@@ -14,6 +14,7 @@
  * @param {function(new:Error, string)} [Type] - error class to create
  * (default Error).
  * @returns {Error} the error. It has the code in the property code.
+ * @since 7.0.0
  * @private
  */
 function codedError(code, message, Type = Error) {

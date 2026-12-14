@@ -226,6 +226,7 @@ class SdoClient extends Protocol {
      *
      * @param {object} args - the arguments of the service.
      * @returns {object} server object.
+     * @since 7.0.0
      * @private
      */
     _findServer(args) {
@@ -268,6 +269,7 @@ class SdoClient extends Protocol {
      *
      * @param {object} args - the arguments of the service.
      * @returns {object} { index, subIndex, timeout, blockInterval, signal }
+     * @since 7.0.0
      * @private
      */
     _transferOptions(args) {
@@ -296,6 +298,7 @@ class SdoClient extends Protocol {
      * @param {function(SdoTransfer): void} start - function that sends the
      * first message.
      * @returns {Promise<Buffer | undefined>} the data of an upload.
+     * @since 7.0.0
      * @private
      */
     _transfer(server, options, start) {
@@ -921,6 +924,7 @@ class SdoClient extends Protocol {
      * @param {Buffer} data - message data.
      * @fires Protocol#message
      * @see CiA301 "Protocol SDO block upload initiate" (§7.2.4.3.13)
+     * @since 7.0.0
      * @private
      */
     _blockUploadInitiate(transfer, data) {
@@ -951,6 +955,7 @@ class SdoClient extends Protocol {
      * @param {Buffer} data - message data.
      * @fires Protocol#message
      * @see CiA301 "Protocol SDO block upload sub-block" (§7.2.4.3.14)
+     * @since 7.0.0
      * @private
      */
     _blockUploadSegment(transfer, data) {
@@ -1004,6 +1009,7 @@ class SdoClient extends Protocol {
      * @param {Buffer} data - message data.
      * @fires Protocol#message
      * @see CiA301 "Protocol SDO block upload end" (§7.2.4.3.15)
+     * @since 7.0.0
      * @private
      */
     _blockUploadEnd(transfer, data) {

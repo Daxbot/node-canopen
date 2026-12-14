@@ -43,6 +43,7 @@ function checkLssAddress(identity, address) {
  * part that is missing does not match.
  * @returns {boolean} true if the address is in the selection.
  * @see CiA DSP 305 v1.1.1 "LSS Identify Remote Slaves" (§5.6.1)
+ * @since 7.0.0
  * @private
  */
 function checkLssAddressSel(identity, sel) {
@@ -121,6 +122,7 @@ const LssCommand = {
 /**
  * The parts of the LSS address, in the order of the Fastscan service.
  *
+ * @since 7.0.0
  * @private
  */
 const LSS_ADDRESS_PARTS = [
@@ -134,6 +136,7 @@ const LSS_ADDRESS_PARTS = [
  * rate 0, as in CANopenNode.
  *
  * @see CiA DSP 305 v1.1.1 "Configure Bit Timing Parameters" (§4.2.2)
+ * @since 7.0.0
  * @private
  */
 const LSS_BIT_TIMING_TABLE = [
@@ -144,6 +147,7 @@ const LSS_BIT_TIMING_TABLE = [
  * The parts of LSS_Address_sel, in the order of the LSS identify remote
  * slave protocol (cs 70 to 75).
  *
+ * @since 7.0.0
  * @private
  */
 const LSS_ADDRESS_SEL_PARTS = [
@@ -888,6 +892,7 @@ class Lss extends Protocol {
      *
      * @param {object} options - the options argument of the service.
      * @returns {number} time-out in ms.
+     * @since 7.0.0
      * @private
      */
     _timeoutOf(options) {
@@ -910,6 +915,7 @@ class Lss extends Protocol {
      * Reserve the LSS master for one service. LSS has one response
      * identifier for all LSS slaves, so only one service can be in progress.
      *
+     * @since 7.0.0
      * @private
      */
     _lock() {
@@ -929,6 +935,7 @@ class Lss extends Protocol {
      * @param {function(): void} send - function that sends the request.
      * @returns {Promise<Buffer>} the 7 bytes that follow the command
      * specifier in the response.
+     * @since 7.0.0
      * @private
      */
     async _request(command, timeout, send) {
@@ -965,6 +972,7 @@ class Lss extends Protocol {
      * @param {LssCommand} command - command specifier.
      * @param {object} options - the options argument of the service.
      * @returns {Promise<Buffer>} response data.
+     * @since 7.0.0
      * @private
      */
     _inquire(command, options) {
@@ -979,6 +987,7 @@ class Lss extends Protocol {
      * @param {Buffer} result - response data.
      * @param {Record<number, string>} messages - message for each error
      * code.
+     * @since 7.0.0
      * @private
      */
     _checkResult(result, messages) {
@@ -1012,6 +1021,7 @@ class Lss extends Protocol {
      * @param {number} lssNext - part of the LSS address of the next message.
      * @param {number} timeout - time in ms to wait.
      * @returns {Promise<boolean>} true if an LSS slave responded.
+     * @since 7.0.0
      * @private
      */
     _fastscanCycle(idNumber, bitCheck, lssSub, lssNext, timeout) {
@@ -1036,6 +1046,7 @@ class Lss extends Protocol {
      * @param {number} timeout - time in ms to wait.
      * @param {function(): void} send - function that sends the request.
      * @returns {Promise<boolean>} true if an LSS slave identified itself.
+     * @since 7.0.0
      * @private
      */
     _identify(timeout, send) {
@@ -1537,6 +1548,7 @@ class Lss extends Protocol {
      *
      * @param {LssCommand} command - LSS command specifier.
      * @param {number} value - 32-bit part of the identity.
+     * @since 7.0.0
      * @private
      */
     _sendLssIdentity(command, value) {

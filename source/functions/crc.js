@@ -7,6 +7,7 @@
 /**
  * Lookup table for the polynomial x^16 + x^12 + x^5 + 1 (0x1021).
  *
+ * @since 7.0.0
  * @private
  */
 const TABLE = new Uint16Array(256);

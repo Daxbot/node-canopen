@@ -18,6 +18,7 @@ const { DataObject, ObjectDictionary } = require('../object_dictionary');
  *
  * @param {number} index - object index.
  * @returns {boolean} true if the index is in 0x1800..0x19FF.
+ * @since 7.0.0
  * @private
  */
 function isTransmitIndex(index) {
@@ -30,6 +31,7 @@ function isTransmitIndex(index) {
  * @param {number} index - object index.
  * @returns {boolean} true if the index is in 0x1400..0x15FF or
  * 0x1800..0x19FF.
+ * @since 7.0.0
  * @private
  */
 function isCommIndex(index) {
@@ -42,6 +44,7 @@ function isCommIndex(index) {
  * @param {PdoParameter} pdo - PDO data.
  * @returns {boolean} true for a synchronous type (0..240), or for a TPDO
  * with the type synchronous RTR-only (252).
+ * @since 7.0.0
  * @private
  */
 function usesSync(pdo) {
@@ -61,6 +64,7 @@ function usesSync(pdo) {
  * @param {number} targetBit - first bit to write.
  * @param {number} length - number of bits to copy. Bits after the end of
  * either Buffer are not copied.
+ * @since 7.0.0
  * @private
  */
 function copyBits(source, sourceBit, target, targetBit, length) {
@@ -244,6 +248,7 @@ class Pdo extends Protocol {
      *
      * @param {PdoParameter} pdo - PDO data.
      * @returns {Buffer} the PDO data.
+     * @since 7.0.0
      * @private
      */
     _readPdo(pdo) {
@@ -264,6 +269,7 @@ class Pdo extends Protocol {
      * @param {Buffer} [data] - the data to send. The default is the data
      * of the mapped objects now.
      * @fires Protocol#message
+     * @since 7.0.0
      * @private
      */
     _writePdo(pdo, data) {
@@ -276,6 +282,7 @@ class Pdo extends Protocol {
      * @param {PdoParameter} pdo - PDO data.
      * @param {Buffer} data - the RPDO data.
      * @fires Pdo#pdo
+     * @since 7.0.0
      * @private
      */
     _applyRpdo(pdo, data) {
@@ -477,6 +484,7 @@ class Pdo extends Protocol {
      *
      * @param {number} cobId - COB-ID of the remote frame.
      * @fires Protocol#message
+     * @since 7.0.0
      * @private
      */
     _receiveRequest(cobId) {
@@ -533,6 +541,7 @@ class Pdo extends Protocol {
      * Listen for writes to a PDO communication parameter.
      *
      * @param {DataObject} entry - PDO communication parameter.
+     * @since 7.0.0
      * @private
      */
     _watchPdo(entry) {
@@ -547,6 +556,7 @@ class Pdo extends Protocol {
      * Stop listening for writes to a PDO communication parameter.
      *
      * @param {DataObject} entry - PDO communication parameter.
+     * @since 7.0.0
      * @private
      */
     _unwatchPdo(entry) {
@@ -563,6 +573,7 @@ class Pdo extends Protocol {
      * stopped until a later write makes it complete.
      *
      * @param {number} index - PDO communication parameter index.
+     * @since 7.0.0
      * @private
      */
     _refreshPdo(index) {
@@ -594,6 +605,7 @@ class Pdo extends Protocol {
      * Start an RPDO or a TPDO.
      *
      * @param {PdoParameter} pdo - PDO data.
+     * @since 7.0.0
      * @private
      */
     _startPdo(pdo) {
@@ -627,6 +639,7 @@ class Pdo extends Protocol {
      * Stop an RPDO or a TPDO.
      *
      * @param {PdoParameter} pdo - PDO data.
+     * @since 7.0.0
      * @private
      */
     _stopPdo(pdo) {
@@ -668,6 +681,7 @@ class Pdo extends Protocol {
      *
      * @param {number} cobId - COB-ID of the PDO.
      * @returns {Buffer} the COB-ID as error info.
+     * @since 7.0.0
      * @private
      */
     _lengthFaultInfo(cobId) {

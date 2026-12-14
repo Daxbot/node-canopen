@@ -158,6 +158,7 @@ const typeToRaw = require('./functions/type_to_raw');
  *
  * @param {*} value - the value to copy.
  * @returns {*} the copy.
+ * @since 7.0.0
  * @private
  */
 function copyModel(value) {
@@ -180,6 +181,7 @@ function copyModel(value) {
  * are bigint.
  *
  * @type {Set<DataType>}
+ * @since 7.0.0
  * @private
  */
 const BIGINT_TYPES = new Set([
@@ -191,6 +193,7 @@ const BIGINT_TYPES = new Set([
  * The integer data types.
  *
  * @type {Set<DataType>}
+ * @since 7.0.0
  * @private
  */
 const INTEGER_TYPES = new Set([
@@ -210,6 +213,7 @@ const INTEGER_TYPES = new Set([
  * @returns {bigint | null} the integer, or null if the text is not an
  * integer.
  * @see CiA306 "Entry value interpretation" (§4.3)
+ * @since 7.0.0
  * @private
  */
 function parseEdsInteger(text) {
@@ -242,6 +246,7 @@ function parseEdsInteger(text) {
  * @param {DataType} dataType - data type of the object.
  * @returns {*} the value, or undefined for empty text.
  * @see CiA306 "Entry value interpretation" (§4.3)
+ * @since 7.0.0
  * @private
  */
 function parseEdsValue(text, dataType) {
@@ -296,6 +301,7 @@ function parseEdsValue(text, dataType) {
  * @param {DataType} dataType - data type of the object.
  * @returns {string} the text.
  * @see CiA306 "Entry value interpretation" (§4.3)
+ * @since 7.0.0
  * @private
  */
 function formatEdsValue(value, dataType) {
@@ -326,6 +332,7 @@ function formatEdsValue(value, dataType) {
  * @param {number} nodeId - node id, or 0 if the node has no id.
  * @returns {*} the default value to convert to raw data.
  * @see CiA306 "Object descriptions" (§4.6.3)
+ * @since 7.0.0
  * @private
  */
 function resolveDefault(value, nodeId) {
@@ -354,6 +361,7 @@ function resolveDefault(value, nodeId) {
  *
  * @param {*} value - value to test.
  * @returns {boolean} true if value has an objects map.
+ * @since 7.0.0
  * @private
  */
 function isModel(value) {
@@ -369,6 +377,7 @@ function isModel(value) {
  *
  * @param {string | number} [limit] - limit from the model.
  * @returns {number | undefined} the limit, or undefined.
+ * @since 7.0.0
  * @private
  */
 function parseLimit(limit) {
@@ -391,6 +400,7 @@ function parseLimit(limit) {
  * @param {string | number} [factor] - factor from the model.
  * @returns {number | undefined} the scale factor, or undefined if there is
  * none or it is not a number that is not 0.
+ * @since 7.0.0
  * @private
  */
 function parseFactor(factor) {
@@ -413,6 +423,7 @@ function parseFactor(factor) {
  *
  * @param {object} entry - model entry.
  * @returns {DataObjectData} DataObject creation data.
+ * @since 7.0.0
  * @private
  */
 function modelToEntry(entry) {
@@ -476,6 +487,7 @@ function modelToEntry(entry) {
  * @param {object} [original] - the model entry that obj was loaded from.
  * @param {boolean} [dcf] - true to write the ParameterValue of a DCF file.
  * @returns {object} model entry.
+ * @since 7.0.0
  * @private
  */
 function entryToModel(obj, original = {}, dcf = false) {
@@ -553,6 +565,7 @@ function entryToModel(obj, original = {}, dcf = false) {
  * @param {DataObject} obj - the data object.
  * @param {number | string} value - the value, or a $NODEID formula.
  * @param {boolean} [saveDefault] - save the value as the default value.
+ * @since 7.0.0
  * @private
  */
 function setInitialValue(obj, value, saveDefault) {
@@ -574,6 +587,7 @@ function setInitialValue(obj, value, saveDefault) {
  * @param {*} value - the ParameterValue, as parseEdsValue gives it.
  * @returns {Buffer | undefined} the raw value, or undefined if there is no
  * ParameterValue.
+ * @since 7.0.0
  * @private
  */
 function parameterRaw(obj, value) {
@@ -597,6 +611,7 @@ function parameterRaw(obj, value) {
  * @param {DataObject} obj - the data object.
  * @param {object} entry - its model entry.
  * @see CiA306 "Parameter value in standard description" (§5.3.1)
+ * @since 7.0.0
  * @private
  */
 function applyParameterValue(obj, entry) {
@@ -621,6 +636,7 @@ function applyParameterValue(obj, entry) {
  *
  * @param {DataObject} sub0 - sub-index 0.
  * @param {object} entry - its model entry.
+ * @since 7.0.0
  * @private
  */
 function loadSubIndex0(sub0, entry) {
@@ -1290,6 +1306,7 @@ class DataObject extends EventEmitter {
      * Get the default value as raw data.
      *
      * @returns {Buffer} raw data.
+     * @since 7.0.0
      * @private
      */
     _defaultRaw() {
@@ -1308,6 +1325,7 @@ class DataObject extends EventEmitter {
      * that was changed is kept.
      *
      * @param {number} nodeId - node id, or 0 if the node has no id.
+     * @since 7.0.0
      * @private
      */
     _setNodeId(nodeId) {
@@ -1607,6 +1625,7 @@ class ObjectDictionary extends EventEmitter {
      *
      * @param {object} model - model object.
      * @throws {EdsError} if an entry of the model is not valid.
+     * @since 7.0.0
      * @private
      */
     _loadModel(model) {
@@ -1715,6 +1734,7 @@ class ObjectDictionary extends EventEmitter {
      * Get the index of each entry, in ascending order.
      *
      * @returns {Array<number>} the indexes.
+     * @since 7.0.0
      * @private
      */
     _keys() {
@@ -1824,6 +1844,7 @@ class ObjectDictionary extends EventEmitter {
      * 0x1FFF), or 3 for the application parameters (0x6000 to 0x9FFF).
      * @param {function(DataObject): void} callback - function to call.
      * @see CiA301 "Object 1010h: Store parameters" (§7.5.2.13)
+     * @since 7.0.0
      * @private
      */
     _eachParameter(subIndex, callback) {
@@ -1865,6 +1886,7 @@ class ObjectDictionary extends EventEmitter {
      *
      * @param {number} subIndex - sub-index of object 0x1010.
      * @see CiA301 "Object 1010h: Store parameters" (§7.5.2.13)
+     * @since 7.0.0
      * @private
      */
     _storeParameters(subIndex) {
@@ -1884,6 +1906,7 @@ class ObjectDictionary extends EventEmitter {
      *
      * @param {number} subIndex - sub-index of object 0x1011.
      * @see CiA301 "Object 1011h: Restore default parameters" (§7.5.2.14)
+     * @since 7.0.0
      * @private
      */
     _restoreDefaultParameters(subIndex) {
@@ -2079,6 +2102,7 @@ class ObjectDictionary extends EventEmitter {
      * @returns {DataObject} the data object.
      * @throws {EdsError} if the data object does not exist.
      * @see CiA301 "SDO services" (§7.2.4.2)
+     * @since 7.0.0
      * @private
      */
     _require(index, subIndex) {
@@ -4260,6 +4284,7 @@ class ObjectDictionary extends EventEmitter {
      * @param {number} [mappingSize] - number of mapping sub-indexes.
      * @returns {number} the number of mapping sub-indexes.
      * @throws {RangeError} if the mapping does not fit.
+     * @since 7.0.0
      * @private
      */
     _checkMappingSize(dataObjects, mappingSize) {
@@ -4293,6 +4318,7 @@ class ObjectDictionary extends EventEmitter {
      * @param {Array<DataObject>} dataObjects - objects to map.
      * @param {object} options - the options of addReceivePdo() or
      * addTransmitPdo().
+     * @since 7.0.0
      * @private
      */
     _addPdoMapping(index, parameterName, dataObjects, options) {
@@ -4331,6 +4357,7 @@ class ObjectDictionary extends EventEmitter {
      * Add object 0x1005 (COB-ID SYNC) with the CiA 301 default 0x80, if the
      * object dictionary does not have it. A synchronous PDO needs it.
      *
+     * @since 7.0.0
      * @private
      */
     _requireSyncCobId() {
@@ -4349,6 +4376,7 @@ class ObjectDictionary extends EventEmitter {
      * @returns {PdoParameter | { index: number, pdoNumber: number } | undefined}
      * removed PDO, or undefined if none matched. A PDO that is not valid
      * gives an object with only its index and its PDO number.
+     * @since 7.0.0
      * @private
      */
     _removePdo(target, first, last, eventName) {
@@ -4584,6 +4612,7 @@ class ObjectDictionary extends EventEmitter {
      * @param {DataObject} entry - entry to parse.
      * @returns {null | SdoParameter} parsed data, or null if the SDO is
      * not valid.
+     * @since 7.0.0
      * @private
      */
     _parseSdoServerParameter(entry) {
@@ -4606,6 +4635,7 @@ class ObjectDictionary extends EventEmitter {
      * @param {DataObject} entry - entry to parse.
      * @returns {null | SdoParameter} parsed data, or null if the SDO is
      * not valid.
+     * @since 7.0.0
      * @private
      */
     _parseSdoClientParameter(entry) {
