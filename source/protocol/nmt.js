@@ -478,8 +478,10 @@ class Nmt extends Protocol {
             for (const [nodeId, guard] of this._guards)
                 this._startGuard(nodeId, guard);
 
-            // Initialization is complete
-            this._sendBootUp();
+            // Initialization is complete. Send the boot-up object.
+            // See CiA301 "Protocol boot-up" (§7.2.8.3.3).
+            if (this.nodeId && this.nodeId < 0x80)
+                this.send(0x700 + this.nodeId, Buffer.from([0]));
             this.setState(NmtState.PRE_OPERATIONAL);
         }
     }
@@ -1108,18 +1110,6 @@ class Nmt extends Protocol {
             this._handleNmt(command);
 
         this.send(0x0, Buffer.from([command, nodeId]));
-    }
-
-    /**
-     * Serve the boot-up object.
-     *
-     * @fires Protocol#message
-     * @see CiA301 "Protocol boot-up" (§7.2.8.3.3)
-     * @private
-     */
-    _sendBootUp() {
-        if (this.nodeId && this.nodeId < 0x80)
-            this.send(0x700 + this.nodeId, Buffer.from([0]));
     }
 
     /**

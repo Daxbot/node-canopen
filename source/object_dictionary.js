@@ -317,21 +317,6 @@ function formatEdsValue(value, dataType) {
 }
 
 /**
- * Return true if two values of a data object are equal.
- *
- * @param {*} a - first value.
- * @param {*} b - second value.
- * @returns {boolean} true if the values are equal.
- * @private
- */
-function sameValue(a, b) {
-    if (Buffer.isBuffer(a) && Buffer.isBuffer(b))
-        return a.equals(b);
-
-    return a === b;
-}
-
-/**
  * Replace the $NODEID term of a default value with the node id.
  *
  * A default value can be a sum of integers and one $NODEID term, for example
@@ -519,7 +504,7 @@ function entryToModel(obj, original = {}, dcf = false) {
         const originalValue = parseEdsValue(
             original.defaultValue, obj.dataType);
 
-        if (rewrite || !sameValue(originalValue, obj.defaultValue)) {
+        if (rewrite || originalValue !== obj.defaultValue) {
             entry.defaultValue = formatEdsValue(
                 obj.defaultValue, obj.dataType);
         }
@@ -4029,18 +4014,6 @@ class ObjectDictionary extends EventEmitter {
      * @since 6.0.0
      */
     removeReceivePdo(target) {
-        const index = this._findPdoIndex(target, 0x1400, 0x15FF);
-        if (index === null)
-            return undefined;
-
-        const pdo = this._tryParsePdo(index);
-        this.removeEntry(index);
-        if (this.getEntry(index + 0x200))
-            this.removeEntry(index + 0x200);
-
-        if (!pdo)
-            return { index, pdoNumber: (index & 0x1FF) + 1 };
-
         /**
          * A receive PDO was removed.
          *
@@ -4048,9 +4021,7 @@ class ObjectDictionary extends EventEmitter {
          * @type {PdoParameter}
          * @since 6.0.0
          */
-        this.emit('removeRpdo', pdo);
-
-        return pdo;
+        return this._removePdo(target, 0x1400, 0x15FF, 'removeRpdo');
     }
 
     /**
@@ -4272,18 +4243,6 @@ class ObjectDictionary extends EventEmitter {
      * @since 6.0.0
      */
     removeTransmitPdo(target) {
-        const index = this._findPdoIndex(target, 0x1800, 0x19FF);
-        if (index === null)
-            return undefined;
-
-        const pdo = this._tryParsePdo(index);
-        this.removeEntry(index);
-        if (this.getEntry(index + 0x200))
-            this.removeEntry(index + 0x200);
-
-        if (!pdo)
-            return { index, pdoNumber: (index & 0x1FF) + 1 };
-
         /**
          * A transmit PDO was removed.
          *
@@ -4291,9 +4250,7 @@ class ObjectDictionary extends EventEmitter {
          * @type {PdoParameter}
          * @since 6.0.0
          */
-        this.emit('removeTpdo', pdo);
-
-        return pdo;
+        return this._removePdo(target, 0x1800, 0x19FF, 'removeTpdo');
     }
 
     /**
@@ -4382,54 +4339,60 @@ class ObjectDictionary extends EventEmitter {
     }
 
     /**
-     * Find the communication parameter index of a PDO to remove.
+     * Remove a PDO and its mapping parameter.
      *
      * @param {number | { index: number }} target - COB-ID, or an object
      * with an index.
      * @param {number} first - first communication parameter index.
      * @param {number} last - last communication parameter index.
-     * @returns {number | null} the index, or null if no PDO matched.
+     * @param {string} eventName - event to emit for a valid PDO.
+     * @returns {PdoParameter | { index: number, pdoNumber: number } | undefined}
+     * removed PDO, or undefined if none matched. A PDO that is not valid
+     * gives an object with only its index and its PDO number.
      * @private
      */
-    _findPdoIndex(target, first, last) {
+    _removePdo(target, first, last, eventName) {
+        let index;
         if (target !== null && typeof target === 'object') {
-            const index = target.index;
-            if (index < first || index > last || !this.getEntry(index))
-                return null;
+            if (target.index >= first && target.index <= last
+                && this.getEntry(target.index))
+                index = target.index;
+        }
+        else {
+            for (const key of this.keys()) {
+                if (key < first || key > last)
+                    continue;
 
-            return index;
+                const pdo = this._parsePdo(key);
+                if (pdo && pdo.cobId === target) {
+                    index = key;
+                    break;
+                }
+            }
         }
 
-        for (const index of this.keys()) {
-            if (index < first || index > last)
-                continue;
+        if (index === undefined)
+            return undefined;
 
-            const pdo = this._parsePdo(index);
-            if (pdo && pdo.cobId === target)
-                return index;
-        }
-
-        return null;
-    }
-
-    /**
-     * Parse a PDO, but give null for a PDO that is not valid or not
-     * supported, instead of an error.
-     *
-     * @param {number} index - PDO communication parameter index.
-     * @returns {PdoParameter | null} parsed PDO data, or null.
-     * @private
-     */
-    _tryParsePdo(index) {
+        // A PDO that is not valid or not supported is still removed.
+        let pdo = null;
         try {
-            return this._parsePdo(index);
+            pdo = this._parsePdo(index);
         }
         catch (e) {
-            if (e instanceof EdsError)
-                return null;
-
-            throw e;
+            if (!(e instanceof EdsError))
+                throw e;
         }
+
+        this.removeEntry(index);
+        if (this.getEntry(index + 0x200))
+            this.removeEntry(index + 0x200);
+
+        if (!pdo)
+            return { index, pdoNumber: (index & 0x1FF) + 1 };
+
+        this.emit(eventName, pdo);
+        return pdo;
     }
 
     /**

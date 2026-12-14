@@ -944,37 +944,6 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Get the error register flags of an emergency error code.
-     *
-     * @param {number} code - emergency error code.
-     * @returns {ErrorRegisterFlags} flags for
-     * ObjectDictionary#setErrorRegister. The generic flag is always set.
-     * @see CiA301 "Object 1001h: Error register" (§7.5.2.2)
-     * @private
-     */
-    _faultFlags(code) {
-        const flags = { generic: true };
-        switch (code & 0xF000) {
-            case 0x2000:
-                flags.current = true;
-                break;
-            case 0x3000:
-                flags.voltage = true;
-                break;
-            case 0x4000:
-                flags.temperature = true;
-                break;
-            case 0x8000:
-                // Communication (0x81xx) and protocol (0x82xx) errors
-                if ((code & 0xFF00) === 0x8100 || (code & 0xFF00) === 0x8200)
-                    flags.communication = true;
-                break;
-        }
-
-        return flags;
-    }
-
-    /**
      * Set the error register (0x1001) for the faults that are active.
      *
      * The device changes only the flags of its own faults. It clears the
@@ -1111,7 +1080,27 @@ class Device extends EventEmitter {
         if (this._faults.has(key))
             return;
 
-        const flags = this._faultFlags(code);
+        // The error register flags of the emergency error code. The
+        // generic flag is always set.
+        // See CiA301 "Object 1001h: Error register" (§7.5.2.2).
+        const flags = { generic: true };
+        switch (code & 0xF000) {
+            case 0x2000:
+                flags.current = true;
+                break;
+            case 0x3000:
+                flags.voltage = true;
+                break;
+            case 0x4000:
+                flags.temperature = true;
+                break;
+            case 0x8000:
+                // Communication (0x81xx) and protocol (0x82xx) errors
+                if ((code & 0xFF00) === 0x8100 || (code & 0xFF00) === 0x8200)
+                    flags.communication = true;
+                break;
+        }
+
         for (const [name, value] of Object.entries(register)) {
             if (value)
                 flags[name] = true;
