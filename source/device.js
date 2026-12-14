@@ -5,7 +5,7 @@
  */
 
 const EventEmitter = require('events');
-const { Emcy, EmcyCode, EmcyType } = require('./protocol/emcy');
+const { Emcy, EmcyCode } = require('./protocol/emcy');
 const { Lss, LssMode } = require('./protocol/lss');
 const { Nmt, NmtState } = require('./protocol/nmt');
 const { Pdo } = require('./protocol/pdo');
@@ -75,8 +75,6 @@ class Device extends EventEmitter {
         this._lssEnabled = false;
         /** @private */
         this._pendingId = null;
-        /** @private */
-        this._faults = new Map();
         /** @private */
         this._send = null;
         /** @private */
@@ -468,15 +466,7 @@ class Device extends EventEmitter {
 
         // The modules do not watch for faults when they are stopped. The
         // faults of the application stay until the application clears them.
-        const ended = {};
-        for (const [key, fault] of this._faults) {
-            if (fault.module) {
-                Object.assign(ended, fault.flags);
-                this._faults.delete(key);
-            }
-        }
-
-        this._updateErrorRegister(ended);
+        this.emcy._resetModuleErrors();
     }
 
     /**
@@ -821,66 +811,6 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Set the error register (0x1001) for the faults that are active.
-     *
-     * The device changes only the flags of its own faults. It clears the
-     * flags of a fault that ended, if no other active fault uses them. The
-     * generic flag stays set while another flag is set, because the
-     * application can set flags too.
-     *
-     * @param {ErrorRegisterFlags} [ended] - flags of a fault that ended.
-     * @since 7.0.0
-     * @private
-     */
-    _updateErrorRegister(ended = {}) {
-        const flags = {};
-        for (const name of Object.keys(ended))
-            flags[name] = false;
-
-        for (const fault of this._faults.values())
-            Object.assign(flags, fault.flags);
-
-        const generic = flags.generic;
-        delete flags.generic;
-        this.od.setErrorRegister(flags);
-
-        if (generic)
-            this.od.setErrorRegister({ generic: true });
-        else if (generic === false && !(this.od.getErrorRegister() & 0xFE))
-            this.od.setErrorRegister({ generic: false });
-    }
-
-    /**
-     * Send an emergency object, if the device produces them.
-     *
-     * A fault can start in a timer, where nothing catches an exception. So
-     * if the send fails, for example because the device does not produce
-     * emergency objects or the 'message' listener throws, the device emits
-     * a warning and continues.
-     *
-     * @param {number} code - emergency error code.
-     * @param {Buffer} [info] - error info.
-     * @since 7.0.0
-     * @private
-     */
-    _sendEmcy(code, info) {
-        try {
-            if (this.emcy.started)
-                this.emcy.write(code, { info });
-        }
-        catch (e) {
-            const warning = new Error(
-                `EMCY 0x${code.toString(16)} was not sent: ${e.message}`);
-
-            warning.name = 'Warning';
-            warning.code = 'ERR_EMCY_NOT_SENT';
-            warning.module = this.constructor.name;
-            warning.cause = e;
-            this._emitWarning(warning);
-        }
-    }
-
-    /**
      * Emit a warning.
      *
      * @param {Error} warning - warning to emit.
@@ -957,40 +887,11 @@ class Device extends EventEmitter {
      * @since 7.0.0
      * @private
      */
-    _handleFault({ code, info, register = {} }, module = false) {
-        const key = code + ':' + (info ? info.toString('hex') : '');
-        if (this._faults.has(key))
+    _handleFault(fault, module = false) {
+        if (!this.emcy._reportError(fault, module))
             return;
 
-        // The error register flags of the emergency error code. The
-        // generic flag is always set.
-        // See CiA301 "Object 1001h: Error register" (§7.5.2.2).
-        const flags = { generic: true };
-        switch (code & 0xF000) {
-            case 0x2000:
-                flags.current = true;
-                break;
-            case 0x3000:
-                flags.voltage = true;
-                break;
-            case 0x4000:
-                flags.temperature = true;
-                break;
-            case 0x8000:
-                // Communication (0x81xx) and protocol (0x82xx) errors
-                if ((code & 0xFF00) === 0x8100 || (code & 0xFF00) === 0x8200)
-                    flags.communication = true;
-                break;
-        }
-
-        for (const [name, value] of Object.entries(register)) {
-            if (value)
-                flags[name] = true;
-        }
-
-        this._faults.set(key, { code, info, flags, module });
-        this._updateErrorRegister();
-        this._sendEmcy(code, info);
+        const { code, info } = fault;
 
         /**
          * A fault started. The fault is from a module or from a call to
@@ -1042,14 +943,8 @@ class Device extends EventEmitter {
      * @private
      */
     _handleFaultCleared({ code, info }) {
-        const key = code + ':' + (info ? info.toString('hex') : '');
-        const fault = this._faults.get(key);
-        if (!fault)
+        if (!this.emcy._resetError({ code, info }))
             return;
-
-        this._faults.delete(key);
-        this._updateErrorRegister(fault.flags);
-        this._sendEmcy(EmcyType.ERROR_RESET);
 
         /**
          * A fault ended.

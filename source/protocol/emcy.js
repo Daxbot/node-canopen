@@ -9,6 +9,7 @@ const { codedError } = require('../errors');
 const { DataObject, ObjectDictionary } = require('../od');
 
 /** @import { CanFrame } from './protocol' */
+/** @import { ErrorRegisterFlags } from '../od' */
 
 /**
  * CANopen emergency error code classes.
@@ -351,6 +352,9 @@ class Emcy extends Protocol {
         this._valid = false;
         /** @private */
         this._cobId = null;
+        // The active faults, by code and info.
+        /** @private */
+        this._faults = new Map();
     }
 
     /**
@@ -431,6 +435,168 @@ class Emcy extends Protocol {
                     this._sendQueued();
                 }, this._inhibitTime);
             }
+        }
+    }
+
+    /**
+     * Add a fault to the table of active faults.
+     *
+     * The module sets the error register and sends the fault as an
+     * emergency object, if it can. A fault that is active is not sent again.
+     * The key of a fault is the code and the info, so the same code with
+     * different info is a second fault.
+     *
+     * @param {object} fault - fault data.
+     * @param {number} fault.code - emergency error code.
+     * @param {Buffer} [fault.info] - error info.
+     * @param {ErrorRegisterFlags} [fault.register] - more error register
+     * flags.
+     * @param {boolean} [module] - true for a fault that a module found.
+     * @returns {boolean} true if the fault was not active before.
+     * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
+     * @see CiA301 "Object 1001h: Error register" (§7.5.2.2)
+     * @since 8.0.0
+     * @private
+     */
+    _reportError({ code, info, register = {} }, module = false) {
+        const key = code + ':' + (info ? info.toString('hex') : '');
+        if (this._faults.has(key))
+            return false;
+
+        // The error register flags of the emergency error code. The
+        // generic flag is always set.
+        // See CiA301 "Object 1001h: Error register" (§7.5.2.2).
+        const flags = { generic: true };
+        switch (code & 0xF000) {
+            case 0x2000:
+                flags.current = true;
+                break;
+            case 0x3000:
+                flags.voltage = true;
+                break;
+            case 0x4000:
+                flags.temperature = true;
+                break;
+            case 0x8000:
+                // Communication (0x81xx) and protocol (0x82xx) errors
+                if ((code & 0xFF00) === 0x8100 || (code & 0xFF00) === 0x8200)
+                    flags.communication = true;
+                break;
+        }
+
+        for (const [name, value] of Object.entries(register)) {
+            if (value)
+                flags[name] = true;
+        }
+
+        this._faults.set(key, { code, info, flags, module });
+        this._updateErrorRegister();
+        this._sendEmcy(code, info);
+        return true;
+    }
+
+    /**
+     * Remove a fault from the table of active faults.
+     *
+     * The module clears the error register flags of the fault and sends an
+     * emergency object with the error reset code. The error register of
+     * that object shows the errors that stay.
+     *
+     * @param {object} fault - fault data.
+     * @param {number} fault.code - emergency error code of the fault.
+     * @param {Buffer} [fault.info] - error info of the fault.
+     * @returns {boolean} true if the fault was active.
+     * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
+     * @see CiA301 "Object 1001h: Error register" (§7.5.2.2)
+     * @since 8.0.0
+     * @private
+     */
+    _resetError({ code, info }) {
+        const key = code + ':' + (info ? info.toString('hex') : '');
+        const fault = this._faults.get(key);
+        if (!fault)
+            return false;
+
+        this._faults.delete(key);
+        this._updateErrorRegister(fault.flags);
+        this._sendEmcy(EmcyType.ERROR_RESET);
+        return true;
+    }
+
+    /**
+     * Remove the faults that the modules found, and keep the faults of the
+     * application. No emergency object is sent.
+     *
+     * @see CiA301 "Object 1001h: Error register" (§7.5.2.2)
+     * @since 8.0.0
+     * @private
+     */
+    _resetModuleErrors() {
+        const ended = {};
+        for (const [key, fault] of this._faults) {
+            if (fault.module) {
+                Object.assign(ended, fault.flags);
+                this._faults.delete(key);
+            }
+        }
+
+        this._updateErrorRegister(ended);
+    }
+
+    /**
+     * Set the error register (0x1001) for the faults that are active.
+     *
+     * The module changes only the flags of its own faults. It clears the
+     * flags of a fault that ended, if no other active fault uses them. The
+     * generic flag stays set while another flag is set, because the
+     * application can set flags too.
+     *
+     * @param {ErrorRegisterFlags} [ended] - flags of a fault that ended.
+     * @see CiA301 "Object 1001h: Error register" (§7.5.2.2)
+     * @since 7.0.0
+     * @private
+     */
+    _updateErrorRegister(ended = {}) {
+        const flags = {};
+        for (const name of Object.keys(ended))
+            flags[name] = false;
+
+        for (const fault of this._faults.values())
+            Object.assign(flags, fault.flags);
+
+        const generic = flags.generic;
+        delete flags.generic;
+        this.od.setErrorRegister(flags);
+
+        if (generic)
+            this.od.setErrorRegister({ generic: true });
+        else if (generic === false && !(this.od.getErrorRegister() & 0xFE))
+            this.od.setErrorRegister({ generic: false });
+    }
+
+    /**
+     * Send an emergency object, if the module is started.
+     *
+     * A fault can start in a timer, where nothing catches an exception. So
+     * if the send fails, for example because the device does not produce
+     * emergency objects or the 'message' listener throws, the module emits
+     * a warning and continues.
+     *
+     * @param {number} code - emergency error code.
+     * @param {Buffer} [info] - error info.
+     * @fires Protocol#warning
+     * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
+     * @since 7.0.0
+     * @private
+     */
+    _sendEmcy(code, info) {
+        try {
+            if (this.started)
+                this.write(code, { info });
+        }
+        catch (e) {
+            this.reportWarning('ERR_EMCY_NOT_SENT',
+                `EMCY 0x${code.toString(16)} was not sent: ${e.message}`, e);
         }
     }
 

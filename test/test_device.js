@@ -493,7 +493,7 @@ describe('Device', function () {
 
             expect(warnings).to.have.lengthOf(1);
             expect(warnings[0].code).to.equal('ERR_EMCY_NOT_SENT');
-            expect(warnings[0].module).to.equal('Device');
+            expect(warnings[0].module).to.equal('Emcy');
         });
 
         it('should emit an exception of a module as an error', function () {
