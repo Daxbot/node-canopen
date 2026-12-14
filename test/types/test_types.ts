@@ -14,6 +14,7 @@ const device = new Device({
     nodeId: 0xA, od, loopback: true,
     send: (frame) => { const id: number = frame.id; const d: Buffer = frame.data; },
 });
+const lssSlave = new Device({ nodeId: null, enableLss: true });
 device.on('message', (m: { id: number, data: Buffer }) => m.id);
 device.receive({ id: 0x80, data: Buffer.alloc(0) });
 device.start();

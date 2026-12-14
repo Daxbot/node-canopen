@@ -970,6 +970,16 @@ describe('Sdo', function () {
                 .to.be.rejectedWith(TypeError);
         });
 
+        it('should reject a transfer in the NMT state stopped', async function () {
+            client.nmt.sendInternalCommand(NmtCommand.ENTER_STOPPED);
+
+            await expect(sdoUpload(client, {
+                nodeId: server.nodeId,
+                index: 0x2000,
+            })).to.be.rejectedWith(SdoError)
+                .and.eventually.include({ code: SdoCode.DEVICE_STATE });
+        });
+
         it('should select an SDO with the SDO number', async function () {
             // The SDO number is the argument of the SDO services
             // (CiA 301). SDO 1 has the parameter object 0x1280.

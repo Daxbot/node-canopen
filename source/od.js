@@ -2162,15 +2162,21 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Set object 0x1006 - Communication cycle period.
      *
-     * @param {number} cyclePeriod - communication cycle period in μs.
+     * @param {number} cyclePeriod - communication cycle period in μs. The
+     * value 0 means that the period is not used, and a SYNC producer stops.
      * @param {object} [options] - DataObject creation options.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
+     * @throws {RangeError} if cyclePeriod is not an UNSIGNED32.
+     * @see CiA301 "Object 1006h: Communication cycle period" (§7.5.2.6)
      * @since 6.0.0
      */
     setSyncCyclePeriod(cyclePeriod, options = {}) {
-        if (!cyclePeriod)
-            throw new EdsError('communication cycle period may not be 0');
+        if (!Number.isInteger(cyclePeriod)
+            || cyclePeriod < 0 || cyclePeriod > 0xFFFFFFFF) {
+            throw new RangeError(
+                'cyclePeriod must be an integer in [0-0xFFFFFFFF]');
+        }
 
         let obj1006 = this.getEntry(0x1006);
         if (!obj1006) {
@@ -3112,8 +3118,13 @@ class ObjectDictionary extends EventEmitter {
      * - bit 30 - Dynamically allocated.
      * - bit 31 - 0 if the SDO exists and is valid, 1 if it does not.
      *
-     * Sub-index 3 (optional):
+     * Sub-index 3 (only 0x1201..0x127F):
      * - bit 0..7 - Node-ID of the SDO client.
+     *
+     * Object 0x1200 is the SDO of the predefined connection set. It has
+     * only sub-index 1 (const) and 2 (read only), and it serves any client.
+     * A parameter that has a client node-ID therefore goes to the first
+     * free index from 0x1201.
      *
      * A COB-ID can be a string with a $NODEID term, for example
      * "$NODEID+0x580". The COB-ID then follows the node-ID of the device,
@@ -3133,6 +3144,9 @@ class ObjectDictionary extends EventEmitter {
      * @param {string} [options.parameterName] - DataObject name.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
+     * @throws {RangeError} if nodeId is not in the range [0-127], or if
+     * options.index is 0x1200 and nodeId is not 0.
+     * @see CiA301 "Object 1200h to 127Fh: SDO server parameter" (§7.5.2.33)
      * @since 6.0.0
      */
     addSdoServerParameter(nodeId, cobIdTx = '$NODEID+0x580',
@@ -3145,9 +3159,14 @@ class ObjectDictionary extends EventEmitter {
         if (index) {
             if (this.getEntry(options.index))
                 throw new EdsError(`index ${options.index} already in use`);
+
+            if (index === 0x1200 && nodeId) {
+                throw new RangeError(
+                    'index 0x1200 has no client node-ID, so nodeId must be 0');
+            }
         }
         else {
-            index = 0x1200;
+            index = (nodeId) ? 0x1201 : 0x1200;
             for (; index <= 0x127F; ++index) {
                 if (this.getEntry(index) === undefined)
                     break;
@@ -3159,27 +3178,35 @@ class ObjectDictionary extends EventEmitter {
             parameterName: options.parameterName || 'SDO server parameter',
         });
 
+        // CiA 301 gives 0x1200 the access types const and read only.
+        const predefined = (index === 0x1200);
+
         const subObj1 = obj.addSubObject(1, {
             parameterName: 'COB-ID client to server',
             dataType: DataType.UNSIGNED32,
-            accessType: options.accessType || AccessType.READ_WRITE,
+            accessType: options.accessType
+                || (predefined ? AccessType.CONSTANT : AccessType.READ_WRITE),
         });
 
         const subObj2 = obj.addSubObject(2, {
             parameterName: 'COB-ID server to client',
             dataType: DataType.UNSIGNED32,
-            accessType: options.accessType || AccessType.READ_WRITE,
-        });
-
-        const subObj3 = obj.addSubObject(3, {
-            parameterName: 'Node-ID of the SDO client',
-            dataType: DataType.UNSIGNED8,
-            accessType: options.accessType || AccessType.READ_WRITE,
+            accessType: options.accessType
+                || (predefined ? AccessType.READ_ONLY : AccessType.READ_WRITE),
         });
 
         setInitialValue(subObj1, cobIdRx, options.saveDefault);
         setInitialValue(subObj2, cobIdTx, options.saveDefault);
-        setInitialValue(subObj3, nodeId, options.saveDefault);
+
+        if (!predefined) {
+            const subObj3 = obj.addSubObject(3, {
+                parameterName: 'Node-ID of the SDO client',
+                dataType: DataType.UNSIGNED8,
+                accessType: options.accessType || AccessType.READ_WRITE,
+            });
+
+            setInitialValue(subObj3, nodeId, options.saveDefault);
+        }
 
         /**
          * An SDO server parameter object was added.

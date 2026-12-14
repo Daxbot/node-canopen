@@ -44,6 +44,12 @@ describe('Sync', function () {
         expect(await syncs).to.deep.equal([1, 2, 3, 1, 2]);
     });
 
+    it('should accept the cycle period 0, which means not used', function () {
+        producer.od.setSyncCyclePeriod(2000);
+        producer.od.setSyncCyclePeriod(0);
+        expect(producer.od.getSyncCyclePeriod()).to.equal(0);
+    });
+
     it('should produce SYNC on request', async function () {
         const syncs = nextSyncs(2);
         producer.sync.write();

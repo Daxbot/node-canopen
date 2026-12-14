@@ -13,12 +13,16 @@ describe('Device', function () {
 
     describe('Construction', function () {
         it('should require nodeId be in range [1-127]', function () {
-            for (const nodeId of [null, 0, 128, 0xFFFF, 1.5, '1'])
+            for (const nodeId of [0, 128, 0xFFFF, 1.5, '1'])
                 expect(() => new Device({ nodeId })).to.throw(RangeError);
 
             expect(new Device({ nodeId: 1 }).nodeId).to.equal(1);
             expect(new Device({ nodeId: 127 }).nodeId).to.equal(127);
             expect(new Device().nodeId).to.equal(undefined);
+
+            // An LSS slave can start with no node-ID (CiA 305).
+            expect(new Device({ nodeId: null }).nodeId).to.equal(undefined);
+            expect(new Device({ nodeId: 0xFF }).nodeId).to.equal(undefined);
         });
 
         it('should not start without a node-ID', function () {
@@ -287,6 +291,18 @@ describe('Device', function () {
             expect(emergencies[0].code).to.equal(0xFF01);
             expect(emergencies[0].register).to.equal(0x01);
             expect(emergencies[0].info[0]).to.equal(7);
+        });
+
+        it('should clear each fault of a code when no info is given', function () {
+            device.raiseFault(0xFF01, { info: Buffer.from([1]) });
+            device.raiseFault(0xFF01, { info: Buffer.from([2]) });
+
+            const cleared = record(device, 'faultCleared');
+            device.clearFault(0xFF01);
+
+            expect(cleared.map((fault) => fault.info[0]))
+                .to.have.members([1, 2]);
+            expect(device.od.getErrorRegister()).to.equal(0);
         });
 
         it('should handle a fault when the emergency send throws', function () {

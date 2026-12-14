@@ -524,6 +524,27 @@ class Emcy extends Protocol {
     }
 
     /**
+     * Get the active faults that clearFault() ends when it has no info: the
+     * faults of the application that have the code, and a fault of a
+     * module that has the code and no info.
+     *
+     * @param {number} code - emergency error code.
+     * @returns {Array<{code: number, info: (Buffer | undefined)}>} the
+     * faults.
+     * @since 8.0.0
+     * @private
+     */
+    _findErrors(code) {
+        const faults = [];
+        for (const fault of this._faults.values()) {
+            if (fault.code === code && (!fault.module || !fault.info))
+                faults.push({ code, info: fault.info });
+        }
+
+        return faults;
+    }
+
+    /**
      * Remove the faults that the modules found, and keep the faults of the
      * application. No emergency object is sent.
      *

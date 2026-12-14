@@ -870,6 +870,11 @@ class Pdo extends Protocol {
          * New Pdo data is available. The device received an RPDO that
          * changed the value of a mapped object.
          *
+         * PDOs exist only in the NMT state operational. In the other
+         * states the device ignores a received RPDO, and this event does
+         * not occur.
+         *
+         * @see CiA301 "NMT state Pre-operational" (§7.3.2.2.2)
          * @event Pdo#pdo
          * @type {PdoParameter}
          */

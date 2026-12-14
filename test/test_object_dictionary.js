@@ -1212,12 +1212,14 @@ describe('ObjectDictionary', function () {
     });
 
     describe('SDO parameters', function () {
+        // A server parameter that has a client node-ID cannot use 0x1200,
+        // so it starts at 0x1201, which is SDO number 2.
         const roles = [
-            ['Server', 0x1200],
-            ['Client', 0x1280],
+            ['Server', 0x1201, 2],
+            ['Client', 0x1280, 1],
         ];
 
-        for (const [role, index] of roles) {
+        for (const [role, index, number] of roles) {
             it(`should manage the SDO ${role} parameters`, function () {
                 const od = new ObjectDictionary();
                 const add = `addSdo${role}Parameter`;
@@ -1241,14 +1243,14 @@ describe('ObjectDictionary', function () {
                 expect(od[get]()).to.deep.equal([
                     {
                         index,
-                        sdoNumber: 1,
+                        sdoNumber: number,
                         nodeId: 0xA,
                         cobIdTx: 0x123,
                         cobIdRx: 0x456,
                     },
                     {
                         index: index + 1,
-                        sdoNumber: 2,
+                        sdoNumber: number + 1,
                         nodeId: 0xB,
                         cobIdTx: 0x321,
                         cobIdRx: 0x654,
@@ -1261,7 +1263,7 @@ describe('ObjectDictionary', function () {
                 od[remove](0xA);
                 expect(od[get]()).to.deep.equal([{
                     index: index + 1,
-                    sdoNumber: 2,
+                    sdoNumber: number + 1,
                     nodeId: 0xB,
                     cobIdTx: 0x321,
                     cobIdRx: 0x654,
@@ -1273,6 +1275,22 @@ describe('ObjectDictionary', function () {
                 expect(() => od[add](128)).to.throw(RangeError);
             });
         }
+
+        it('should give 0x1200 the form of the predefined SDO', function () {
+            const od = new ObjectDictionary();
+            od.addSdoServerParameter(0);
+
+            const model = od.toModel().objects[0x1200];
+            expect(Number(model.subObjects[0].defaultValue)).to.equal(2);
+            expect(model.subObjects[3]).to.equal(undefined);
+            expect(model.subObjects[1].accessType)
+                .to.equal(AccessType.CONSTANT);
+            expect(model.subObjects[2].accessType)
+                .to.equal(AccessType.READ_ONLY);
+
+            expect(() => new ObjectDictionary().addSdoServerParameter(
+                0xA, 0x58A, 0x60A, { index: 0x1200 })).to.throw(RangeError);
+        });
     });
 
     describe('PDO parameters', function () {

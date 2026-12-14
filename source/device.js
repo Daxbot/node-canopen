@@ -54,9 +54,11 @@ class Device extends EventEmitter {
      * @param {ObjectDictionary} [args.od] - the object dictionary. Use
      * {@link ObjectDictionary.fromFile} to read an EDS or XDD file. The
      * default is a new ObjectDictionary, which has the mandatory entries.
-     * @param {number} [args.nodeId] - node-ID [1-127]. The default is the
-     * NodeID of the DeviceComissioning section, if the object dictionary
-     * comes from a DCF file that has one.
+     * @param {number | null} [args.nodeId] - node-ID [1-127]. The value
+     * null or 255 gives a device that has no node-ID, for example an LSS
+     * slave that waits for an LSS master. The default is the NodeID of the
+     * DeviceComissioning section, if the object dictionary comes from a DCF
+     * file that has one.
      * @param {function(CanFrame): void} [args.send] - function that sends
      * a CAN frame to the bus. If it throws, then the service that sent the
      * frame fails with that error.
@@ -139,6 +141,10 @@ class Device extends EventEmitter {
         let initialId = args.nodeId;
         if (initialId === undefined && this.od.deviceComissioning)
             initialId = this.od.deviceComissioning.nodeId;
+
+        // The node-ID 255 means "not configured" (CiA305).
+        if (initialId === null || initialId === 0xFF)
+            initialId = undefined;
 
         if (initialId !== undefined) {
             if (!Number.isInteger(initialId)
@@ -475,8 +481,8 @@ class Device extends EventEmitter {
      *
      * The device sets the error register (0x1001) and sends an emergency
      * object, if it produces them. The fault stays active until a call to
-     * clearFault() with the same code and info. A fault that is active is
-     * not sent again.
+     * clearFault() with the same code, and with the same info or no info.
+     * A fault that is active is not sent again.
      *
      * The device sets the generic flag of the error register, and the flag
      * for an error code of the classes current (0x2xxx), voltage (0x3xxx),
@@ -513,6 +519,10 @@ class Device extends EventEmitter {
      * The device clears the error register flags that no other active
      * fault uses, and sends an emergency object with the error reset code.
      *
+     * If options.info is not given, every fault of the application that
+     * has the code ends, whatever its info. Each fault sends its own
+     * emergency object.
+     *
      * @param {number} code - emergency error code of the fault.
      * @param {object} [options] - optional arguments.
      * @param {Buffer} [options.info] - error info of the fault.
@@ -521,7 +531,13 @@ class Device extends EventEmitter {
      * @since 7.0.0
      */
     clearFault(code, options = {}) {
-        this._handleFaultCleared({ code, info: options.info });
+        if (options.info !== undefined) {
+            this._handleFaultCleared({ code, info: options.info });
+            return;
+        }
+
+        for (const fault of this.emcy._findErrors(code))
+            this._handleFaultCleared(fault);
     }
 
     /**
@@ -533,6 +549,11 @@ class Device extends EventEmitter {
      * modify the Device's object dictionary.
      *
      * This may be called multiple times to map more than one remote node.
+     *
+     * The mapped RPDOs work only while this device is in the NMT state
+     * operational, because PDOs do not exist in the other states. Start
+     * the device with nmt.startNode(), with its own node-ID or 0, to
+     * receive them.
      *
      * @param {object} args - method arguments.
      * @param {number} args.nodeId - the node-ID of the remote node.

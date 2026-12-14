@@ -7,7 +7,13 @@
 const { Protocol } = require('./protocol');
 const { DataObject, ObjectDictionary } = require('../od');
 const { DataType } = require('canopen-eds');
-const { SdoCode, SdoTransfer, ClientCommand, ServerCommand } = require('./sdo');
+const {
+    SdoCode,
+    SdoError,
+    SdoTransfer,
+    ClientCommand,
+    ServerCommand,
+} = require('./sdo');
 const calculateCrc = require('../functions/crc');
 const rawToType = require('../functions/raw_to_type');
 const typeToRaw = require('../functions/type_to_raw');
@@ -134,14 +140,17 @@ class SdoClient extends Protocol {
      * @param {number} [args.timeout] - time in ms before the transfer is
      * aborted (default 30). The value 0 means no time-out.
      * @param {boolean} [args.blockTransfer] - use block transfer protocol.
-     * @param {number} [args.blockInterval] - minimum time between data blocks.
+     * @param {number} [args.blockInterval] - not used by an upload, because
+     * the SDO server sends the segments of a block.
      * @param {number} [args.cobIdRx] - COB-ID server -> client, to select
      * one of several SDOs to the same SDO server.
      * @param {AbortSignal} [args.signal] - signal that aborts the transfer.
      * @returns {Promise<DataValue>} resolves with the data when the upload
      * is complete. The promise is rejected with an SdoError if the
-     * transfer is aborted, and with the code ERR_SDO_NOT_MAPPED if the SDO
-     * has no SDO client parameter object.
+     * transfer is aborted, with an SdoError of the code DEVICE_STATE if
+     * the NMT state does not permit SDO (stopped, or during a reset), and
+     * with the code ERR_SDO_NOT_MAPPED if the SDO has no SDO client
+     * parameter object.
      * @fires Protocol#message
      * @see CiA301 "Service SDO upload" (§7.2.4.2.5)
      */
@@ -182,14 +191,19 @@ class SdoClient extends Protocol {
      * @param {number} [args.timeout] - time in ms before the transfer is
      * aborted (default 30). The value 0 means no time-out.
      * @param {boolean} [args.blockTransfer] - use block transfer protocol.
-     * @param {number} [args.blockInterval] - minimum time between data blocks.
+     * @param {number} [args.blockInterval] - time in ms between two
+     * segments of a block download (default 1). The value 0 sends the
+     * segments as fast as the event loop permits. Then the send function
+     * must queue each frame, because a full transmit queue that drops a
+     * frame makes the transfer time out.
      * @param {number} [args.cobIdRx] - COB-ID server -> client, to select
      * one of several SDOs to the same SDO server.
      * @param {AbortSignal} [args.signal] - signal that aborts the transfer.
      * @returns {Promise<void>} resolves when the download is complete. The
-     * promise is rejected with an SdoError if the transfer is aborted, and
-     * with the code ERR_SDO_NOT_MAPPED if the SDO has no SDO client
-     * parameter object.
+     * promise is rejected with an SdoError if the transfer is aborted,
+     * with an SdoError of the code DEVICE_STATE if the NMT state does not
+     * permit SDO (stopped, or during a reset), and with the code
+     * ERR_SDO_NOT_MAPPED if the SDO has no SDO client parameter object.
      * @fires Protocol#message
      * @see CiA301 "Service SDO download" (§7.2.4.2.2)
      */
@@ -242,6 +256,14 @@ class SdoClient extends Protocol {
         if (nodeId === undefined && sdoNumber === undefined)
             throw new TypeError('nodeId or sdoNumber must be defined');
 
+        // The device stops the SDO client in the NMT state stopped and
+        // during a reset. A transfer that runs then is aborted with the
+        // same code.
+        if (!this.started) {
+            throw new SdoError(SdoCode.DEVICE_STATE,
+                args.index, args.subIndex ?? null);
+        }
+
         for (const server of this.sdoServers) {
             if (sdoNumber !== undefined && server.sdoNumber !== sdoNumber)
                 continue;
@@ -260,8 +282,7 @@ class SdoClient extends Protocol {
             ? `to node 0x${nodeId.toString(16)}` : `number ${sdoNumber}`;
 
         throw codedError('ERR_SDO_NOT_MAPPED',
-            `SDO ${tag} has no SDO client parameter, or the SDO client `
-            + 'is not started');
+            `SDO ${tag} has no SDO client parameter`);
     }
 
     /**
