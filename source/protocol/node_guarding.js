@@ -4,25 +4,32 @@
  * @copyright 2026 Daxbot
  */
 
-const { EmcyCode } = require('./constants/emcy');
+const EventEmitter = require('node:events');
 const { NmtState } = require('./constants/nmt');
 
-/** @import { Nmt } from './nmt' */
+/** @import { ObjectDictionary } from '../od' */
 
 /**
- * The node guarding slave, with life guarding. Nmt makes one instance. The
- * slave answers a node guarding request with the NMT state of Nmt.
+ * The node guarding slave, with life guarding. Nmt makes one instance.
+ *
+ * The slave does not know Nmt. It emits these events, and Nmt does the
+ * work:
+ * - response (number): the data byte of a node guarding response to send.
+ * - event ({ state }): the data of Nmt#lifeGuardingEvent.
+ * - fault and faultCleared: a life guarding error started or ended.
  *
  * @see CiA301 "Protocol node guarding" (§7.2.8.3.2.1)
  * @since 8.0.0
  * @private
  */
-class NodeGuardingSlave {
+class NodeGuardingSlave extends EventEmitter {
     /**
-     * @param {Nmt} nmt - the Nmt module that owns this object.
+     * @param {ObjectDictionary} od - the object dictionary that has the
+     * guard time and the life time factor.
      */
-    constructor(nmt) {
-        this._nmt = nmt;
+    constructor(od) {
+        super();
+        this._od = od;
         // The toggle bit of the next response.
         this._toggle = 0;
         this._lifeTime = 0;
@@ -37,8 +44,8 @@ class NodeGuardingSlave {
      * @since 7.0.0
      */
     parseLifeTime() {
-        const guardTime = this._nmt.od.getGuardTime() || 0;
-        const lifeTimeFactor = this._nmt.od.getLifeTimeFactor() || 0;
+        const guardTime = this._od.getGuardTime() || 0;
+        const lifeTimeFactor = this._od.getLifeTimeFactor() || 0;
         this._lifeTime = guardTime * lifeTimeFactor;
 
         if (this._lifeTimer === null)
@@ -63,27 +70,14 @@ class NodeGuardingSlave {
         this._lifeTimer = setTimeout(() => {
             this._lifeTimer = null;
             this._lifeFault = true;
-
-            /**
-             * A life guarding error occurred or was resolved. The node
-             * guarding slave was not guarded within its life time, or a
-             * guarding request arrived after the error.
-             *
-             * @event Nmt#lifeGuardingEvent
-             * @type {object}
-             * @property {'occurred' | 'resolved'} state - event state.
-             * @see CiA301 "Service life guarding event" (§7.2.8.2.2.2)
-             * @since 7.0.0
-             */
-            this._nmt.emit('lifeGuardingEvent', { state: 'occurred' });
-            this._nmt.reportFault(EmcyCode.HEARTBEAT);
+            this.emit('event', { state: 'occurred' });
+            this.emit('fault');
         }, this._lifeTime);
     }
 
     /**
      * Stop life guarding, and clear its fault.
      *
-     * @fires Protocol#faultCleared
      * @since 7.0.0
      */
     stop() {
@@ -92,7 +86,7 @@ class NodeGuardingSlave {
 
         if (this._lifeFault) {
             this._lifeFault = false;
-            this._nmt.clearFault(EmcyCode.HEARTBEAT);
+            this.emit('faultCleared');
         }
     }
 
@@ -102,7 +96,6 @@ class NodeGuardingSlave {
      * Call it after reset communication, and when the node starts to
      * produce the heartbeat.
      *
-     * @fires Protocol#faultCleared
      * @see CiA301 "Protocol node guarding" (§7.2.8.3.2.1)
      * @since 8.0.0
      */
@@ -112,21 +105,16 @@ class NodeGuardingSlave {
     }
 
     /**
-     * Answer a node guarding request (node guarding slave). Nmt does not
-     * call it while the node produces the heartbeat.
+     * Answer a node guarding request (node guarding slave). Nmt calls it
+     * only while Nmt is started and the node does not produce the
+     * heartbeat.
      *
-     * @fires Protocol#message
-     * @fires Nmt#lifeGuardingEvent
-     * @fires Protocol#faultCleared
+     * @param {NmtState} state - the NMT state of this node.
      * @see CiA301 "Protocol node guarding" (§7.2.8.3.2.1)
      * @since 7.0.0
      */
-    receive() {
-        if (!this._nmt.started)
-            return;
-
-        this._nmt.send(0x700 + this._nmt.nodeId,
-            Buffer.from([this._nmt.state | this._toggle]));
+    receive(state) {
+        this.emit('response', state | this._toggle);
 
         this._toggle ^= 0x80;
 
@@ -140,8 +128,8 @@ class NodeGuardingSlave {
 
         if (this._lifeFault) {
             this._lifeFault = false;
-            this._nmt.emit('lifeGuardingEvent', { state: 'resolved' });
-            this._nmt.clearFault(EmcyCode.HEARTBEAT);
+            this.emit('event', { state: 'resolved' });
+            this.emit('faultCleared');
         }
     }
 }
@@ -150,29 +138,34 @@ class NodeGuardingSlave {
  * The node guarding master. Nmt makes one instance. The master guards the
  * nodes that Nmt#startNodeGuarding() adds.
  *
+ * The master does not know Nmt. It emits these events, and Nmt does the
+ * work:
+ * - request (nodeId): send a node guarding request to a node.
+ * - event ({ nodeId, state, reason, nmtState }): the data of
+ *   Nmt#nodeGuardingEvent.
+ * - fault (nodeId) and faultCleared (nodeId): a node guarding error of a
+ *   node started or ended.
+ *
  * @see CiA301 "Protocol node guarding" (§7.2.8.3.2.1)
  * @since 8.0.0
  * @private
  */
-class NodeGuardingMaster {
-    /**
-     * @param {Nmt} nmt - the Nmt module that owns this object.
-     */
-    constructor(nmt) {
-        this._nmt = nmt;
+class NodeGuardingMaster extends EventEmitter {
+    constructor() {
+        super();
+        this._started = false;
         // The guarded nodes by node-ID.
         this._guards = new Map();
     }
 
     /**
      * Guard a node. If a node is already guarded, its old guard is removed
-     * first. Guarding starts now if Nmt is started, or else when it starts.
+     * first. Guarding starts now if the master is started, or else when it
+     * starts.
      *
      * @param {number} nodeId - node-ID of the NMT slave.
      * @param {number} guardTime - guard time in ms.
      * @param {number} lifeTime - node life time in ms.
-     * @fires Protocol#message
-     * @fires Protocol#faultCleared
      * @since 8.0.0
      */
     add(nodeId, guardTime, lifeTime) {
@@ -189,7 +182,7 @@ class NodeGuardingMaster {
         };
 
         this._guards.set(nodeId, guard);
-        if (this._nmt.started)
+        if (this._started)
             this._startGuard(nodeId, guard);
     }
 
@@ -197,7 +190,6 @@ class NodeGuardingMaster {
      * Stop to guard a node, and clear its fault.
      *
      * @param {number} nodeId - node-ID of the NMT slave.
-     * @fires Protocol#faultCleared
      * @since 8.0.0
      */
     remove(nodeId) {
@@ -237,10 +229,10 @@ class NodeGuardingMaster {
     /**
      * Start to guard each node.
      *
-     * @fires Protocol#message
      * @since 8.0.0
      */
     start() {
+        this._started = true;
         for (const [nodeId, guard] of this._guards)
             this._startGuard(nodeId, guard);
     }
@@ -249,10 +241,10 @@ class NodeGuardingMaster {
      * Stop to guard each node. The nodes stay in the list, and guarding
      * starts again with start().
      *
-     * @fires Protocol#faultCleared
      * @since 8.0.0
      */
     stop() {
+        this._started = false;
         for (const [nodeId, guard] of this._guards)
             this._stopGuard(nodeId, guard);
     }
@@ -262,14 +254,11 @@ class NodeGuardingMaster {
      *
      * @param {number} nodeId - node-ID of the NMT slave.
      * @param {object} guard - guarding data.
-     * @fires Protocol#message
      * @since 7.0.0
      * @private
      */
     _startGuard(nodeId, guard) {
-        const request = () => {
-            this._nmt.send(0x700 + nodeId, Buffer.alloc(1), { rtr: true });
-        };
+        const request = () => this.emit('request', nodeId);
 
         guard.guardTimer = setInterval(request, guard.guardTime);
         guard.lifeTimer = setTimeout(
@@ -283,7 +272,6 @@ class NodeGuardingMaster {
      *
      * @param {number} nodeId - node-ID of the NMT slave.
      * @param {object} guard - guarding data.
-     * @fires Protocol#faultCleared
      * @since 7.0.0
      * @private
      */
@@ -298,7 +286,7 @@ class NodeGuardingMaster {
         // A node that is not guarded has no fault.
         if (guard.fault) {
             guard.fault = false;
-            this._nmt.clearFault(EmcyCode.HEARTBEAT, Buffer.from([nodeId]));
+            this.emit('faultCleared', nodeId);
         }
     }
 
@@ -307,8 +295,6 @@ class NodeGuardingMaster {
      *
      * @param {number} nodeId - node-ID of the NMT slave.
      * @param {object} guard - guarding data.
-     * @fires Nmt#nodeGuardingEvent
-     * @fires Protocol#fault
      * @since 7.0.0
      * @private
      */
@@ -319,7 +305,7 @@ class NodeGuardingMaster {
         guard.fault = true;
 
         this._emitEvent(nodeId, 'occurred', 'timeout', null);
-        this._nmt.reportFault(EmcyCode.HEARTBEAT, Buffer.from([nodeId]));
+        this.emit('fault', nodeId);
     }
 
     /**
@@ -331,8 +317,6 @@ class NodeGuardingMaster {
      * @returns {NmtState | null} the NMT state of a response that the
      * master accepted, or null for a node that is not guarded, a boot-up
      * message, or a response with the wrong toggle bit.
-     * @fires Nmt#nodeGuardingEvent
-     * @fires Protocol#faultCleared
      * @since 7.0.0
      */
     receive(nodeId, value) {
@@ -367,7 +351,7 @@ class NodeGuardingMaster {
         if (guard.fault) {
             guard.fault = false;
             this._emitEvent(nodeId, 'resolved', 'timeout', state);
-            this._nmt.clearFault(EmcyCode.HEARTBEAT, Buffer.from([nodeId]));
+            this.emit('faultCleared', nodeId);
         }
 
         if (state !== guard.state) {
@@ -379,34 +363,17 @@ class NodeGuardingMaster {
     }
 
     /**
-     * Emit the node guarding event of Nmt.
+     * Emit the data of the node guarding event.
      *
      * @param {number} nodeId - node-ID of the NMT slave.
      * @param {'occurred' | 'resolved'} state - event state.
      * @param {'timeout' | 'stateChange'} reason - event reason.
      * @param {NmtState | null} nmtState - NMT state of the slave.
-     * @fires Nmt#nodeGuardingEvent
      * @since 7.0.0
      * @private
      */
     _emitEvent(nodeId, state, reason, nmtState) {
-        /**
-         * A node guarding error occurred or was resolved, or the NMT state
-         * of a guarded node changed. The event is only for the nodes that
-         * startNodeGuarding() guards.
-         *
-         * @event Nmt#nodeGuardingEvent
-         * @type {object}
-         * @property {number} nodeId - node-ID of the NMT slave.
-         * @property {'occurred' | 'resolved'} state - event state.
-         * @property {'timeout' | 'stateChange'} reason - event reason.
-         * @property {NmtState | null} nmtState - NMT state of the slave,
-         * or null if a time-out occurred.
-         * @see CiA301 "Service node guarding event" (§7.2.8.2.2.1)
-         * @since 7.0.0
-         */
-        this._nmt.emit('nodeGuardingEvent',
-            { nodeId, state, reason, nmtState });
+        this.emit('event', { nodeId, state, reason, nmtState });
     }
 }
 

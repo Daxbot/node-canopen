@@ -112,6 +112,10 @@ frame that it sends, and takes each received frame through `receive()`.
   Put a new enum or constant that a different file uses in
   `protocol/constants`. It must not call a different module. If
   a behavior needs two modules, put it in Device.
+- A part of a module, such as the heartbeat consumer of Nmt, does not hold
+  the module. Give it only the data that it needs, and let it report with
+  events. The module that owns the part listens, sends the frames and
+  reports the faults.
 - Keep each method in the body of its class. `tsc` leaves out a method that
   is attached from a different file.
 - A new class, method or function is private unless the task asks for a

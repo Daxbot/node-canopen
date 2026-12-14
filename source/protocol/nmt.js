@@ -6,6 +6,7 @@
 
 const { Protocol } = require('./protocol');
 const { NmtState, NmtCommand } = require('./constants/nmt');
+const { EmcyCode } = require('./constants/emcy');
 const { HeartbeatConsumer } = require('./hb_consumer');
 const { NodeGuardingMaster, NodeGuardingSlave } = require('./node_guarding');
 const { DataObject, ObjectDictionary } = require('../od');
@@ -79,15 +80,100 @@ class Nmt extends Protocol {
         /** @private */
         this._state = NmtState.INITIALIZING;
 
+        // The parts below do not know Nmt. They emit events, and Nmt
+        // sends the frames, emits the public events and reports the
+        // faults. The error info of a fault is the node-ID of the node.
+        const info = (nodeId) => {
+            return (nodeId === undefined) ? undefined : Buffer.from([nodeId]);
+        };
+
+        const reportFault = (nodeId) => {
+            this.reportFault(EmcyCode.HEARTBEAT, info(nodeId));
+        };
+
+        const clearFault = (nodeId) => {
+            this.clearFault(EmcyCode.HEARTBEAT, info(nodeId));
+        };
+
         // Node guarding slave (life guarding).
         /** @private */
-        this._guardingSlave = new NodeGuardingSlave(this);
+        this._guardingSlave = new NodeGuardingSlave(od);
+        this._guardingSlave.on('response', (value) => {
+            this.send(0x700 + this.nodeId, Buffer.from([value]));
+        });
+
+        this._guardingSlave.on('event', (event) => {
+            /**
+             * A life guarding error occurred or was resolved. The node
+             * guarding slave was not guarded within its life time, or a
+             * guarding request arrived after the error.
+             *
+             * @event Nmt#lifeGuardingEvent
+             * @type {object}
+             * @property {'occurred' | 'resolved'} state - event state.
+             * @see CiA301 "Service life guarding event" (§7.2.8.2.2.2)
+             * @since 7.0.0
+             */
+            this.emit('lifeGuardingEvent', event);
+        });
+
+        this._guardingSlave.on('fault', reportFault);
+        this._guardingSlave.on('faultCleared', clearFault);
+
         // Heartbeat consumer.
         /** @private */
-        this._heartbeatConsumer = new HeartbeatConsumer(this);
+        this._heartbeatConsumer = new HeartbeatConsumer(od);
+        this._heartbeatConsumer.on('event', (event) => {
+            /**
+             * A heartbeat error occurred or was resolved, or the NMT state
+             * of a heartbeat producer changed. The event is only for the
+             * nodes in object 0x1016 (Consumer heartbeat time).
+             *
+             * @event Nmt#heartbeatEvent
+             * @type {object}
+             * @property {number} nodeId - node-ID of the heartbeat
+             * producer.
+             * @property {'occurred' | 'resolved'} state - event state.
+             * @property {'timeout' | 'stateChange'} reason - event reason.
+             * @property {NmtState | null} nmtState - NMT state of the
+             * producer, or null if a time-out occurred.
+             * @see CiA301 "Service heartbeat event" (§7.2.8.2.2.3)
+             * @since 7.0.0
+             */
+            this.emit('heartbeatEvent', event);
+        });
+
+        this._heartbeatConsumer.on('fault', reportFault);
+        this._heartbeatConsumer.on('faultCleared', clearFault);
+
         // Node guarding master.
         /** @private */
-        this._guardingMaster = new NodeGuardingMaster(this);
+        this._guardingMaster = new NodeGuardingMaster();
+        this._guardingMaster.on('request', (nodeId) => {
+            this.send(0x700 + nodeId, Buffer.alloc(1), { rtr: true });
+        });
+
+        this._guardingMaster.on('event', (event) => {
+            /**
+             * A node guarding error occurred or was resolved, or the NMT
+             * state of a guarded node changed. The event is only for the
+             * nodes that startNodeGuarding() guards.
+             *
+             * @event Nmt#nodeGuardingEvent
+             * @type {object}
+             * @property {number} nodeId - node-ID of the NMT slave.
+             * @property {'occurred' | 'resolved'} state - event state.
+             * @property {'timeout' | 'stateChange'} reason - event reason.
+             * @property {NmtState | null} nmtState - NMT state of the
+             * slave, or null if a time-out occurred.
+             * @see CiA301 "Service node guarding event" (§7.2.8.2.2.1)
+             * @since 7.0.0
+             */
+            this.emit('nodeGuardingEvent', event);
+        });
+
+        this._guardingMaster.on('fault', reportFault);
+        this._guardingMaster.on('faultCleared', clearFault);
     }
 
     /**
@@ -461,9 +547,9 @@ class Nmt extends Protocol {
             // A node must not use node guarding and the heartbeat
             // together. If the producer heartbeat time is not 0, the
             // heartbeat is used.
-            if (this.nodeId && id === 0x700 + this.nodeId
+            if (this.started && this.nodeId && id === 0x700 + this.nodeId
                 && this._heartbeatTimer === null)
-                this._guardingSlave.receive();
+                this._guardingSlave.receive(this.state);
 
             return;
         }

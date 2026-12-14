@@ -4,25 +4,34 @@
  * @copyright 2026 Daxbot
  */
 
-const { EmcyCode } = require('./constants/emcy');
+const EventEmitter = require('node:events');
 const { NmtState } = require('./constants/nmt');
 
-/** @import { Nmt } from './nmt' */
+/** @import { ObjectDictionary } from '../od' */
 
 /**
  * The heartbeat consumer. Nmt makes one instance. The consumer monitors
  * the heartbeat producers in object 0x1016 (Consumer heartbeat time).
  *
+ * The consumer does not know Nmt. It emits these events, and Nmt does the
+ * work:
+ * - event ({ nodeId, state, reason, nmtState }): the data of
+ *   Nmt#heartbeatEvent.
+ * - fault (nodeId) and faultCleared (nodeId): a heartbeat error of a node
+ *   started or ended.
+ *
  * @see CiA301 "Protocol heartbeat" (§7.2.8.3.2.2)
  * @since 8.0.0
  * @private
  */
-class HeartbeatConsumer {
+class HeartbeatConsumer extends EventEmitter {
     /**
-     * @param {Nmt} nmt - the Nmt module that owns this object.
+     * @param {ObjectDictionary} od - the object dictionary that has object
+     * 0x1016.
      */
-    constructor(nmt) {
-        this._nmt = nmt;
+    constructor(od) {
+        super();
+        this._od = od;
         // The monitored heartbeat producers by node-ID.
         this._consumers = {};
     }
@@ -30,12 +39,11 @@ class HeartbeatConsumer {
     /**
      * Called when 0x1016 (Consumer heartbeat time) is added or updated.
      *
-     * @fires Protocol#faultCleared
      * @since 8.0.0
      */
     parse() {
         const consumers = {};
-        for (const item of this._nmt.od.getHeartbeatConsumers()) {
+        for (const item of this._od.getHeartbeatConsumers()) {
             const { nodeId, heartbeatTime } = item;
 
             const old = this._consumers[nodeId];
@@ -66,7 +74,6 @@ class HeartbeatConsumer {
      * Stop all heartbeat consumers. Call it when 0x1016 (Consumer heartbeat
      * time) is removed, and when Nmt stops.
      *
-     * @fires Protocol#faultCleared
      * @since 8.0.0
      */
     clear() {
@@ -96,9 +103,6 @@ class HeartbeatConsumer {
      * @param {number} nodeId - node-ID of the heartbeat producer.
      * @param {NmtState} state - NMT state of the producer.
      * @returns {boolean} true if the node is monitored.
-     * @fires Nmt#heartbeatEvent
-     * @fires Protocol#fault
-     * @fires Protocol#faultCleared
      * @since 8.0.0
      */
     receive(nodeId, state) {
@@ -110,7 +114,7 @@ class HeartbeatConsumer {
             // The heartbeat is back
             consumer.fault = false;
             this._emitEvent(nodeId, 'resolved', 'timeout', state);
-            this._nmt.clearFault(EmcyCode.HEARTBEAT, Buffer.from([nodeId]));
+            this.emit('faultCleared', nodeId);
         }
 
         if (state !== consumer.state) {
@@ -131,9 +135,7 @@ class HeartbeatConsumer {
                 consumer.fault = true;
                 this._emitEvent(nodeId, 'occurred', 'timeout', null);
 
-                // The error info is the node-ID of the producer.
-                this._nmt.reportFault(
-                    EmcyCode.HEARTBEAT, Buffer.from([nodeId]));
+                this.emit('fault', nodeId);
             }, consumer.interval);
         }
         else {
@@ -149,7 +151,6 @@ class HeartbeatConsumer {
      * @param {number} nodeId - node-ID of the producer.
      * @param {{ timer: *, fault: (boolean | undefined) }} consumer -
      * consumer data.
-     * @fires Protocol#faultCleared
      * @since 7.0.0
      * @private
      */
@@ -160,39 +161,22 @@ class HeartbeatConsumer {
         // A producer that is not monitored has no fault.
         if (consumer.fault) {
             consumer.fault = false;
-            this._nmt.clearFault(EmcyCode.HEARTBEAT, Buffer.from([nodeId]));
+            this.emit('faultCleared', nodeId);
         }
     }
 
     /**
-     * Emit the heartbeat event of Nmt.
+     * Emit the data of the heartbeat event.
      *
      * @param {number} nodeId - node-ID of the heartbeat producer.
      * @param {'occurred' | 'resolved'} state - event state.
      * @param {'timeout' | 'stateChange'} reason - event reason.
      * @param {NmtState | null} nmtState - NMT state of the producer.
-     * @fires Nmt#heartbeatEvent
      * @since 7.0.0
      * @private
      */
     _emitEvent(nodeId, state, reason, nmtState) {
-        /**
-         * A heartbeat error occurred or was resolved, or the NMT state of
-         * a heartbeat producer changed. The event is only for the nodes
-         * in object 0x1016 (Consumer heartbeat time).
-         *
-         * @event Nmt#heartbeatEvent
-         * @type {object}
-         * @property {number} nodeId - node-ID of the heartbeat producer.
-         * @property {'occurred' | 'resolved'} state - event state.
-         * @property {'timeout' | 'stateChange'} reason - event reason.
-         * @property {NmtState | null} nmtState - NMT state of the
-         * producer, or null if a time-out occurred.
-         * @see CiA301 "Service heartbeat event" (§7.2.8.2.2.3)
-         * @since 7.0.0
-         */
-        this._nmt.emit('heartbeatEvent',
-            { nodeId, state, reason, nmtState });
+        this.emit('event', { nodeId, state, reason, nmtState });
     }
 }
 
