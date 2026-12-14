@@ -539,6 +539,12 @@ describe('Sdo', function () {
             expect(stored).to.have.lengthOf(1);
         });
 
+        it('should reject a store without a listener', async function () {
+            const error = await command(0x1010, 'save');
+            expect(error).to.be.an.instanceof(SdoError);
+            expect(error.code).to.equal(SdoCode.READ_ONLY);
+        });
+
         it('should report a store that failed', async function () {
             server.sdoServer.addListener('storeParameters', () => {
                 throw new Error('disk full');
