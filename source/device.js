@@ -13,51 +13,13 @@ const { SdoClient } = require('./protocol/sdo_client');
 const { SdoServer } = require('./protocol/sdo_server');
 const { Sync } = require('./protocol/sync');
 const { Time } = require('./protocol/time');
-const { AccessType, EdsError, ObjectType } = require('canopen-eds');
+const { EdsError } = require('canopen-eds');
 const { ObjectDictionary } = require('./object_dictionary');
+const { ConfigurationManager } = require('./cmt');
 const { codedError } = require('./errors');
 
 /** @import { CanFrame } from './protocol/protocol' */
-/** @import { DataObject, DataValue, ErrorRegisterFlags } from './object_dictionary' */
-
-/**
- * Return true if an SDO client can write a data object.
- *
- * @param {DataObject} obj - data object.
- * @returns {boolean} true if the access type permits a write.
- * @since 7.0.0
- * @private
- */
-function isWritable(obj) {
-    return obj.accessType !== AccessType.READ_ONLY
-        && obj.accessType !== AccessType.CONSTANT;
-}
-
-/**
- * Get the VAR objects of an entry of an object dictionary.
- *
- * @param {DataObject | undefined} entry - entry of the object dictionary.
- * @returns {Array<DataObject>} the entry if it is a VAR, or its sub-objects
- * in the sequence of the sub-index.
- * @since 7.0.0
- * @private
- */
-function variablesOf(entry) {
-    if (entry === undefined)
-        return [];
-
-    if (!entry.subNumber)
-        return (entry.objectType === ObjectType.VAR) ? [entry] : [];
-
-    const variables = [];
-    for (let subIndex = 0; subIndex <= 0xFF; ++subIndex) {
-        const sub = entry.at(subIndex);
-        if (sub !== undefined && sub.objectType === ObjectType.VAR)
-            variables.push(sub);
-    }
-
-    return variables;
-}
+/** @import { DataValue, ErrorRegisterFlags } from './object_dictionary' */
 
 /**
  * The events of Device. Each property gives the arguments of the
@@ -158,6 +120,13 @@ class Device extends EventEmitter {
             sync: new Sync(this.od),
             time: new Time(this.od),
         };
+
+        /**
+         * @since 8.0.0
+         * @private
+         */
+        this._configurationManager =
+            new ConfigurationManager(this.sdoClient);
 
         for (const obj of Object.values(this._protocol)) {
             obj.addListener('message', (m) => this._sendMessage(m));
@@ -729,102 +698,7 @@ class Device extends EventEmitter {
      * @since 7.0.0
      */
     async configureRemoteNode(args = {}) {
-        const remote = args.od;
-        if (!(remote instanceof ObjectDictionary)) {
-            throw new TypeError('args.od must be an ObjectDictionary '
-                + '(use ObjectDictionary.fromFile to read a file)');
-        }
-
-        const nodeId = args.nodeId;
-        if (!Number.isInteger(nodeId) || nodeId < 1 || nodeId > 0x7F)
-            throw new RangeError('nodeId must be in range [1-127]');
-
-        // The remote values can have a $NODEID term.
-        remote.nodeId = nodeId;
-
-        const download = (obj, data) => this.sdoClient.download({
-            nodeId,
-            index: obj.index,
-            subIndex: obj.subIndex,
-            data,
-            dataType: obj.dataType,
-            timeout: args.timeout,
-            signal: args.signal,
-        });
-
-        const configured = (obj) => {
-            return obj.parameterValue !== undefined && isWritable(obj);
-        };
-
-        // The value that the file gives to an object.
-        const valueOf = (obj) => {
-            return (obj.parameterValue !== undefined)
-                ? obj.parameterValue : obj.value;
-        };
-
-        // A PDO is a communication object and the mapping object that is
-        // 0x200 above it.
-        const isPdo = (index) => index >= 0x1400 && index <= 0x1BFF;
-        const pdoIndexes = new Set();
-        for (const index of remote.keys()) {
-            if (isPdo(index))
-                pdoIndexes.add(index & ~0x200);
-        }
-
-        for (const index of [...pdoIndexes].sort((a, b) => a - b)) {
-            const communication = variablesOf(remote.getEntry(index));
-            const mapping = variablesOf(remote.getEntry(index + 0x200));
-            if (!communication.some(configured) && !mapping.some(configured))
-                continue;
-
-            // Delete the PDO while its parameters change. If the file
-            // gives no value to the COB-ID, the COB-ID is not written.
-            let cobId = communication.find((obj) => obj.subIndex === 1);
-            if (cobId !== undefined && (!isWritable(cobId)
-                || (cobId.parameterValue === undefined
-                    && cobId.defaultValue === undefined)))
-                cobId = undefined;
-
-            if (cobId !== undefined)
-                await download(cobId, (valueOf(cobId) | 0x80000000) >>> 0);
-
-            for (const obj of communication) {
-                if (obj.subIndex >= 2 && configured(obj))
-                    await download(obj, obj.parameterValue);
-            }
-
-            if (mapping.some(configured)) {
-                // Deactivate the mapping while its entries change.
-                let count = mapping.find((obj) => obj.subIndex === 0);
-                if (count !== undefined && !isWritable(count))
-                    count = undefined;
-
-                if (count !== undefined)
-                    await download(count, 0);
-
-                for (const obj of mapping) {
-                    if (obj.subIndex >= 1 && configured(obj))
-                        await download(obj, obj.parameterValue);
-                }
-
-                if (count !== undefined && valueOf(count) !== 0)
-                    await download(count, valueOf(count));
-            }
-
-            // Create the PDO again, if the file makes it valid.
-            if (cobId !== undefined && !(valueOf(cobId) & 0x80000000))
-                await download(cobId, valueOf(cobId));
-        }
-
-        for (const entry of remote.values()) {
-            if (isPdo(entry.index))
-                continue;
-
-            for (const obj of variablesOf(entry)) {
-                if (configured(obj))
-                    await download(obj, obj.parameterValue);
-            }
-        }
+        return this._configurationManager.configureRemoteNode(args);
     }
 
     /**
