@@ -5,9 +5,9 @@ CONTRIBUTING.md gives the rules for all contributors.
 
 ## Attribution
 
-If you write or change a commit, end the commit message with an attribution
-line. The line names the tool or model that did the work. You can use any
-common trailer style.
+If you write a commit, end the commit message with an attribution line. The
+line names the tool or model that did the work. You can use any common
+trailer style.
 
 For example, either of these lines is correct:
 
@@ -16,8 +16,12 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 Assisted-by: Claude:claude-fable-5-2
 ```
 
-Do not remove an attribution line from a commit that has one. If you open a
-pull request, say in the description that an AI tool helped write it.
+A commit has only one attribution line. If you amend a commit that has an
+attribution line, keep that line and do not add your own. If you amend a
+commit that has no attribution line, add your own.
+
+If you rewrite a commit, use the attribution line of the model that made
+most of the changes. A rewrite replaces most of the original changes.
 
 Do not commit AI-assisted work to the `6.x` branch. That branch stays
 human written.
@@ -28,8 +32,8 @@ When you select a name or a behavior for the library, use the first source
 in this list that gives a rule:
 
 1. The CiA standards, such as CiA 301, CiA 305 and CiA 306.
-2. CANopenNode, the C implementation of CANopen.
-3. python-canopen, the Python implementation of CANopen.
+2. [CANopenNode](https://github.com/CANopenNode/CANopenNode), the C implementation of CANopen.
+3. [python-canopen](https://github.com/canopen-python/canopen), the Python implementation of CANopen.
 4. Idiomatic Node.js.
 
 A source lower in the list never overrides a source higher in the list. Some
@@ -51,6 +55,57 @@ other sources.
 
 If the code refers to a standard, give the document and the clause in an
 `@see` tag.
+
+## Scope
+
+The library does the services that the CiA standards define. Do not add a
+behavior on the bus that no CiA standard defines.
+
+The library allows helper methods that no standard defines, such as
+`device.mapRemoteNode()`. A helper makes the CiA services easier to set up
+or to use. It does not add a behavior on the bus.
+
+The source stays JavaScript with JSDoc comments. `tsc` makes the
+declarations from those comments. Do not convert a file to TypeScript, and
+do not write a `.d.ts` file by hand.
+
+## Layout
+
+- `index.js` is the complete public API. A user can reach only the items
+  that this file exports.
+- `source/device.js` has the Device class. Device makes one instance of
+  each protocol module and connects the modules to each other.
+- `source/od.js` has ObjectDictionary and DataObject.
+- `source/protocol` has one file for each CiA service. Each service is a
+  subclass of Protocol, from `source/protocol/protocol.js`.
+- `source/functions` has pure functions that convert data.
+- `source/errors.js` has `codedError()`.
+- `test` has the same layout as `source`. `test/types` makes sure that the
+  declarations compile. `test/examples` runs the files in `examples`.
+
+The `canopen-eds` and `canopen-xdd` packages read and write EDS and XDD
+files. Do not parse those formats here.
+
+The library has no CAN driver. Device emits a `message` event for each
+frame that it sends, and takes each received frame through `receive()`.
+
+## Where to put a change
+
+- Name a new file with the short name that the CiA standard gives, in
+  snake_case, for example `nmt.js` or `sdo_client.js`. The class can have
+  the full name.
+- A protocol module can require `od.js`, `errors.js`, `functions` and the
+  constants of a different module. It must not call a different module. If
+  a behavior needs two modules, put it in Device.
+- Keep each method in the body of its class. `tsc` leaves out a method that
+  is attached from a different file.
+- A new class, method or function is private unless the task asks for a
+  public one. Give it `@private` and a `@since` tag. Do not export it from
+  `index.js` or from `source/protocol/index.js`.
+- If you change the public API, also update `test/types/test_types.ts`. If
+  the change breaks code that uses the library, add it to `MIGRATION.md`.
+- To throw an error, use `codedError()` with a code that starts with
+  `ERR_`. For a condition that is not fatal, emit a `warning` event.
 
 ## How to write tests
 
@@ -110,11 +165,20 @@ Before you open a pull request, run these additional commands and make sure
 that each one passes:
 
 ```sh
+npm run test:examples
 npm run test:types
 npm run jsdoc
 ```
 
 The JSDoc comments in `source` make the TypeScript declarations and the HTML
 documentation. If you change a doc comment, use only type syntax that both
-`tsc` and `jsdoc` accept. Do not commit the `types` folder or the `docs`
-folder, because the tools make them.
+`tsc` and `jsdoc` accept. `jsdoc` rejects these forms:
+
+- An inline import, such as `import('./x').Y`. Use an `@import` comment.
+- A tuple, such as `[number, string]`.
+- An arrow function type, such as `(a: X) => void`. Use `function(X): void`.
+- An optional member of a record, such as `{ a?: number }`.
+- `typeof`, `keyof` and `&`.
+
+Do not commit the `types` folder or the `docs` folder, because the tools
+make them.
