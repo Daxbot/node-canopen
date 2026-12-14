@@ -3,6 +3,126 @@
 This file tells you how to update code that uses node-canopen from one major
 version to the next. The newest version comes first.
 
+## Version 7 to 8
+
+When you update from version 7 to version 8, make the changes in the list
+that follows.
+
+1. The `ERR_EMCY_NOT_SENT` warning has `module` set to `'Emcy'`, not
+`'Device'`. The Emcy module now sends the emergency object of a fault, so it
+is the source of the warning. Device still emits the warning, and
+`device.emcy` now emits it too. If your code compares `warning.module` with
+`'Device'` for this warning, compare it with `'Emcy'`.
+
+2. If the SDO client is stopped, an SDO upload or download now fails with a
+different error. The device stops the client in the NMT state stopped and
+during a reset, because CiA 301 permits no SDO in these states. The promise
+is now rejected with an SdoError that has the code `SdoCode.DEVICE_STATE`
+(0x08000022). In version 7 it was rejected with an Error that has the code
+`ERR_SDO_NOT_MAPPED`. If the client stops during a transfer, the transfer already got
+`SdoCode.DEVICE_STATE`. `ERR_SDO_NOT_MAPPED` now means only that the SDO has
+no SDO client parameter. If your code finds the stopped state from
+`ERR_SDO_NOT_MAPPED`, compare the code with `SdoCode.DEVICE_STATE`.
+
+3. `addSdoServerParameter()` gives object 0x1200 the form that CiA 301
+defines. Object 0x1200 is the SDO of the predefined connection set, and it
+serves any client. It now has only sub-index 1 (const) and sub-index 2 (read
+only), so sub-index 0 is 2. Objects 0x1201 to 0x127F keep sub-index 3, the
+node-ID of the SDO client. This changes the following:
+
+  - A parameter that has a client node-ID other than 0 goes to the first
+    free index from 0x1201. On a new object dictionary,
+    `addSdoServerParameter(0x0A, 0x58A, 0x60A)` makes object 0x1201, which
+    is SDO number 2. In version 7 it made object 0x1200, which is SDO
+    number 1. If your code reads the object by its index or by its SDO
+    number, use the index that `getSdoServerParameters()` gives.
+  - `addSdoServerParameter()` with the option `index: 0x1200` and a node-ID
+    other than 0 throws a RangeError. Give the node-ID 0, or use a
+    different index.
+  - An SDO client that writes sub-index 1 or 2 of object 0x1200 gets the
+    abort code `SdoCode.READ_ONLY`. To keep the old access type, give the
+    option `accessType`.
+  - An EDS file that you save from the object dictionary has the new form of
+    object 0x1200.
+
+  The COB-IDs and the node-ID in `getSdoServerParameters()` did not change,
+  and the SDO server answers on the same COB-IDs.
+
+4. The emergency error code alone identifies a fault. The error info is only
+data that the emergency object carries. This changes the following:
+
+  - `device.clearFault(code)` ends the active fault of the application that
+    has the code, whatever its info. It has no `options.info` argument. In
+    version 7 the call had to give the same info as `raiseFault()`, or the
+    fault stayed active.
+  - While a fault is active, `device.raiseFault()` with the same code does
+    nothing, also with a different info. In version 7 a different info
+    made a second fault and sent a second emergency object. If one code
+    reports more than one condition, give each condition its own code.
+    Or, clear the fault only after the last condition ends.
+  - A module that finds the same fault for more than one instance, for
+    example a lost heartbeat of two nodes, sends one emergency object. After
+    the last instance ends, the fault ends. In version 7 each node had its
+    own fault and its own emergency object.
+  - The `faultCleared` event of Device gives the info that the fault had
+    when it started.
+
+5. The Lss class is now two classes, as in CiA 305. `device.lssMaster` has
+the LSS master services, and `device.lssSlave` is the LSS slave. There is
+no `device.lss`.
+
+  Old code                                | New code
+  --------------------------------------- | ---------------------------------------------
+  `device.lss.fastscan()`                 | `device.lssMaster.fastscan()`
+  `device.lss.switchModeGlobal(mode)`     | `device.lssMaster.switchModeGlobal(mode)`
+  `device.lss.configureNodeId(nodeId)`    | `device.lssMaster.configureNodeId(nodeId)`
+  `device.lss.timeout`                    | `device.lssMaster.timeout`
+  `device.lss.mode`                       | `device.lssSlave.mode`
+  `device.lss.on('changeNodeId', ...)`    | `device.lssSlave.on('changeNodeId', ...)`
+
+  All services, the `timeout` property and `changeTimeout()` are in
+  `device.lssMaster`. The `mode` property, `setMode()` and the events
+  `changeMode`, `changeNodeId`, `changeBitTiming`, `activateBitTiming` and
+  `storeConfiguration` are in `device.lssSlave`. A warning from LSS has
+  `module` set to `'LssMaster'` or `'LssSlave'`, not `'Lss'`. The
+  `enableLss` argument of Device enables the LSS slave. The LSS master is
+  always available.
+
+6. Device has no `getValue()`, `setValue()`, `getRaw()`, `setRaw()`,
+`getScale()` and `setScale()`. Call the same method of `device.od`.
+
+  Old code                          | New code
+  --------------------------------- | ------------------------------------
+  `device.getValue(0x2000)`         | `device.od.getValue(0x2000)`
+  `device.setValue(0x2000, 0, 1)`   | `device.od.setValue(0x2000, 0, 1)`
+
+7. The names of version 6 do not throw a TypeError that gives the new name.
+In version 7, `args.eds` and `args.id` of Device, `device.id`,
+`device.sdo`, `args.id` of `mapRemoteNode()`, and `deviceId` and `serverId`
+of the SDO client did this. Version 8 ignores an old argument name, and an
+old property is undefined. Make sure that your code uses the names of
+version 7 before you update.
+
+8. The internal data of the protocol modules is private. These properties
+had no documentation, but the TypeScript declarations showed them as public.
+Each name now starts with `_`, and the declarations show it as private:
+
+  - Nmt: `consumers`, `heartbeatTimer`.
+  - Pdo: `receiveMap`, `transmitMap`, `eventTimers`, `inhibitTimers`,
+    `syncTpdo`, `syncRpdo`, `syncData`, `rtrData`, `updateFlags`,
+    `pendingWrites`, `activePdos`, `lengthFaults`.
+  - SdoClient: `transfers`.
+  - SdoServer: `transfers`.
+  - Sync: `syncCounter`, `syncTimer`.
+
+  The object of the `pdo` event has no `started` and `counter` properties.
+
+9. `od.getHeartbeatConsumers()` and `nmt.getConsumerTime()` ignore an entry
+of object 0x1016 that has a heartbeat time of 0. CiA 301 does not use such
+an entry, and the NMT module already ignored it. In version 7,
+`getHeartbeatConsumers()` gave the entry with `heartbeatTime: 0`, and
+`getConsumerTime()` gave 0.
+
 ## Version 6 to 7
 
 Version 7 uses the names and the service arguments of CiA 301 and CiA 305.
