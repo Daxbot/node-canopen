@@ -1,0 +1,4 @@
+# python-canopen and its CAN library for the interop tests. CI also runs
+# the tests against the master branch of python-canopen.
+canopen
+python-can>=4.0

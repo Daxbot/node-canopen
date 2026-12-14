@@ -1,0 +1,30 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The lowest version that mocha supports (20.19). The interop
+        # workflow runs the package on Node.js 18.
+        node-version: [20]
+    name: Node.js ${{ matrix.node-version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run lint
+      - run: npm run test:types
+      - run: npm run test:examples
+      - run: npm run jsdoc
