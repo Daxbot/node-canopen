@@ -91,7 +91,8 @@ class ConfigurationManager {
      * @param {object} args - method arguments.
      * @param {number} args.nodeId - the node-ID of the remote node.
      * @param {ObjectDictionary} args.od - the object dictionary of the remote
-     * node. The method sets its nodeId to args.nodeId.
+     * node. The method sets its nodeId to args.nodeId, and reads all
+     * values before the first download starts.
      * @param {number} [args.timeout] - time in ms before an SDO download is
      * aborted. The default is the time-out of {@link SdoClient#download}.
      * @param {AbortSignal} [args.signal] - signal that aborts the SDO
@@ -119,14 +120,15 @@ class ConfigurationManager {
         // The remote values can have a $NODEID term.
         remote.nodeId = nodeId;
 
-        const download = (obj, data) => this.sdoClient.download({
-            nodeId,
+        // Make the complete list of downloads before the first download
+        // starts. The values then do not change if the node-ID of the
+        // object dictionary changes while the downloads are in progress.
+        const downloads = [];
+        const download = (obj, data) => downloads.push({
             index: obj.index,
             subIndex: obj.subIndex,
             data,
             dataType: obj.dataType,
-            timeout: args.timeout,
-            signal: args.signal,
         });
 
         const configured = (obj) => {
@@ -163,11 +165,11 @@ class ConfigurationManager {
                 cobId = undefined;
 
             if (cobId !== undefined)
-                await download(cobId, (valueOf(cobId) | 0x80000000) >>> 0);
+                download(cobId, (valueOf(cobId) | 0x80000000) >>> 0);
 
             for (const obj of communication) {
                 if (obj.subIndex >= 2 && configured(obj))
-                    await download(obj, obj.parameterValue);
+                    download(obj, obj.parameterValue);
             }
 
             if (mapping.some(configured)) {
@@ -177,20 +179,20 @@ class ConfigurationManager {
                     count = undefined;
 
                 if (count !== undefined)
-                    await download(count, 0);
+                    download(count, 0);
 
                 for (const obj of mapping) {
                     if (obj.subIndex >= 1 && configured(obj))
-                        await download(obj, obj.parameterValue);
+                        download(obj, obj.parameterValue);
                 }
 
                 if (count !== undefined && valueOf(count) !== 0)
-                    await download(count, valueOf(count));
+                    download(count, valueOf(count));
             }
 
             // Create the PDO again, if the file makes it valid.
             if (cobId !== undefined && !(valueOf(cobId) & 0x80000000))
-                await download(cobId, valueOf(cobId));
+                download(cobId, valueOf(cobId));
         }
 
         for (const entry of remote.values()) {
@@ -199,8 +201,17 @@ class ConfigurationManager {
 
             for (const obj of variablesOf(entry)) {
                 if (configured(obj))
-                    await download(obj, obj.parameterValue);
+                    download(obj, obj.parameterValue);
             }
+        }
+
+        for (const item of downloads) {
+            await this.sdoClient.download({
+                nodeId,
+                ...item,
+                timeout: args.timeout,
+                signal: args.signal,
+            });
         }
     }
 }

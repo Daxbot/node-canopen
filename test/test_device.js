@@ -925,6 +925,31 @@ describe('Device', function () {
                 .to.deep.equal([0x2001]);
         });
 
+        it('should keep its values if the node-ID changes', async function () {
+            // The COB-ID of the PDO follows the node-ID.
+            remote.od.removeTransmitPdo(0x18A);
+            remote.od.addTransmitPdo({
+                cobId: '$NODEID+0x180',
+                dataObjects: [remote.od.getEntry(0x2000)],
+            });
+
+            const od = dcf([[0x1A00, 1, '0x20010008']]);
+            const sent = record(local, 'message');
+
+            // A second node of the same type uses the object dictionary
+            // while the downloads are in progress.
+            const done = configure(od);
+            od.nodeId = 0xC;
+            await done;
+
+            const cobIds = sent
+                .filter((m) => m.id === 0x60A && (m.data[0] >> 5) === 1
+                    && m.data.readUInt16LE(1) === 0x1800 && m.data[3] === 1)
+                .map((m) => m.data.readUInt32LE(4));
+
+            expect(cobIds).to.deep.equal([0x8000018A, 0x18A]);
+        });
+
         it('should stop at a download that the remote node aborts', async function () {
             const od = dcf([[0x2001, null, '9']]);
             remote.od.getEntry(0x2001).accessType = AccessType.READ_ONLY;
