@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const path = require('path');
+const path = require('node:path');
 const { Device, NmtCommand, ObjectDictionary } = require('../../index.js');
 
 /**
@@ -32,8 +32,8 @@ async function main(device) {
             // The TPDO is event-driven. The device sends it one time for
             // the changes that this task makes.
             count += 1;
-            device.setValue(0x2000, 0, 200 + count);    // Temperature
-            device.setValue(0x2001, 0, 1);              // Status
+            device.od.setValue(0x2000, 0, 200 + count);    // Temperature
+            device.od.setValue(0x2001, 0, 1);              // Status
         }, 100);
     });
 }

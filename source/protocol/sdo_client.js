@@ -9,18 +9,17 @@ const { DataObject, ObjectDictionary } = require('../od');
 const { DataType } = require('canopen-eds');
 const {
     SdoCode,
-    SdoError,
-    SdoTransfer,
     ClientCommand,
     ServerCommand,
-} = require('./sdo');
+} = require('./constants/sdo');
+const { SdoError, SdoTransfer } = require('./sdo');
 const calculateCrc = require('../functions/crc');
 const rawToType = require('../functions/raw_to_type');
 const typeToRaw = require('../functions/type_to_raw');
 const { codedError } = require('../errors');
 
 /** @import { CanFrame } from './protocol' */
-/** @import { DataValue } from '../od' */
+/** @import { DataValue } from '../data_object' */
 
 /**
  * Queue of pending transfers.
@@ -31,8 +30,8 @@ const { codedError } = require('../errors');
  */
 class Queue {
     constructor() {
-        this.queue = [];
-        this.pending = false;
+        this._queue = [];
+        this._pending = false;
     }
 
     /**
@@ -44,28 +43,28 @@ class Queue {
      */
     push(start) {
         return new Promise((resolve, reject) => {
-            this.queue.push({ start, resolve, reject });
+            this._queue.push({ start, resolve, reject });
             this.pop();
         });
     }
 
     /** Run the next transfer in queue. */
     pop() {
-        if (this.pending)
+        if (this._pending)
             return;
 
-        const transfer = this.queue.shift();
+        const transfer = this._queue.shift();
         if (!transfer)
             return;
 
-        this.pending = true;
+        this._pending = true;
         transfer.start().then((value) => {
-            this.pending = false;
+            this._pending = false;
             transfer.resolve(value);
             this.pop();
         })
             .catch((error) => {
-                this.pending = false;
+                this._pending = false;
                 transfer.reject(error);
                 this.pop();
             });
@@ -90,8 +89,9 @@ class SdoClient extends Protocol {
     constructor(od) {
         super(od);
         /** @private */
-        this.sdoServers = [];
-        this.transfers = {};
+        this._sdoServers = [];
+        /** @private */
+        this._transfers = {};
         /** @private */
         this._blockSize = 127;
     }
@@ -247,11 +247,6 @@ class SdoClient extends Protocol {
         if (args === null || typeof args !== 'object')
             throw new TypeError('args must be an object');
 
-        if (args.deviceId !== undefined || args.serverId !== undefined) {
-            throw new TypeError(
-                'deviceId and serverId were renamed to nodeId in version 7');
-        }
-
         const { nodeId, sdoNumber, cobIdRx } = args;
         if (nodeId === undefined && sdoNumber === undefined)
             throw new TypeError('nodeId or sdoNumber must be defined');
@@ -264,7 +259,7 @@ class SdoClient extends Protocol {
                 args.index, args.subIndex ?? null);
         }
 
-        for (const server of this.sdoServers) {
+        for (const server of this._sdoServers) {
             if (sdoNumber !== undefined && server.sdoNumber !== sdoNumber)
                 continue;
 
@@ -346,7 +341,7 @@ class SdoClient extends Protocol {
 
                 // The module stopped, or the server was removed, while the
                 // transfer waited in the queue.
-                if (!this.started || !this.sdoServers.includes(server)) {
+                if (!this.started || !this._sdoServers.includes(server)) {
                     reject(new SdoError(SdoCode.DEVICE_STATE,
                         options.index, options.subIndex));
                     return;
@@ -382,7 +377,7 @@ class SdoClient extends Protocol {
                 if (signal)
                     signal.addEventListener('abort', onAbort, { once: true });
 
-                this.transfers[server.cobIdRx] = transfer;
+                this._transfers[server.cobIdRx] = transfer;
 
                 transfer.addListener('abort',
                     (code) => this._abortTransfer(transfer, code));
@@ -400,7 +395,7 @@ class SdoClient extends Protocol {
      */
     start() {
         if(!this.started) {
-            this.sdoServers = [];
+            this._sdoServers = [];
             for (const server of this.od.getSdoClientParameters())
                 this._addServer(server);
 
@@ -439,7 +434,7 @@ class SdoClient extends Protocol {
      */
     receive({ id, data }) {
         // Handle transfers as a client (remote object dictionary)
-        const transfer = this.transfers[id];
+        const transfer = this._transfers[id];
         if (transfer === undefined || !transfer.active)
             return;
 
@@ -512,7 +507,7 @@ class SdoClient extends Protocol {
      * @private
      */
     _addServer({ nodeId, sdoNumber, cobIdTx, cobIdRx }) {
-        this.sdoServers.push({
+        this._sdoServers.push({
             nodeId,
             sdoNumber,
             cobIdTx,
@@ -530,16 +525,16 @@ class SdoClient extends Protocol {
      * @private
      */
     _removeServer({ nodeId, cobIdRx }) {
-        const transfer = this.transfers[cobIdRx];
+        const transfer = this._transfers[cobIdRx];
         if (transfer) {
             if(transfer.active)
                 this._abortTransfer(transfer, SdoCode.DEVICE_STATE);
 
-            delete this.transfers[cobIdRx];
+            delete this._transfers[cobIdRx];
         }
 
         const sdoServers = [];
-        for(const server of this.sdoServers) {
+        for(const server of this._sdoServers) {
             if(server.nodeId === nodeId) {
                 if(!cobIdRx || cobIdRx === server.cobIdRx)
                     continue; // Remove server
@@ -548,7 +543,7 @@ class SdoClient extends Protocol {
             sdoServers.push(server);
         }
 
-        this.sdoServers = sdoServers;
+        this._sdoServers = sdoServers;
     }
 
     /**

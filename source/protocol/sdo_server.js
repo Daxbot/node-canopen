@@ -8,12 +8,13 @@ const { Protocol } = require('./protocol');
 const { AccessType, dataTypeSize } = require('canopen-eds');
 const { ObjectDictionary } = require('../od');
 const {
-    SdoCode, SdoError, SdoTransfer, ClientCommand, ServerCommand,
-} = require('./sdo');
+    SdoCode, ClientCommand, ServerCommand,
+} = require('./constants/sdo');
+const { SdoError, SdoTransfer } = require('./sdo');
 const calculateCrc = require('../functions/crc');
 const rawToType = require('../functions/raw_to_type');
 
-/** @import { CanFrame } from './protocol' */
+/** @import { CanFrame, Fault } from './protocol' */
 /** @import { DataObject } from '../od' */
 
 /**
@@ -25,10 +26,10 @@ const rawToType = require('../functions/raw_to_type');
  * @property {Parameters<function(): void>} stop - Protocol#stop.
  * @property {Parameters<function(CanFrame): void>} message -
  * Protocol#message.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
- * - Protocol#fault.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
- * - Protocol#faultCleared.
+ * @property {Parameters<function(Fault): void>} fault -
+ * Protocol#fault.
+ * @property {Parameters<function(Fault): void>} faultCleared -
+ * Protocol#faultCleared.
  * @property {Parameters<function(Error): void>} warning - Protocol#warning.
  * @property {Parameters<function({ subIndex: number }): void>} storeParameters
  * - SdoServer#storeParameters.
@@ -54,7 +55,8 @@ class SdoServer extends Protocol {
      */
     constructor(od) {
         super(od);
-        this.transfers = {};
+        /** @private */
+        this._transfers = {};
         /** @private */
         this._blockSize = 127;
         /** @private */
@@ -117,7 +119,7 @@ class SdoServer extends Protocol {
      */
     start() {
         if(!this.started) {
-            this.transfers = {};
+            this._transfers = {};
             for (const client of this.od.getSdoServerParameters())
                 this._addClient(client);
 
@@ -156,7 +158,7 @@ class SdoServer extends Protocol {
      */
     receive({ id, data }) {
         // Handle transfers as a server (local object dictionary)
-        const client = this.transfers[id];
+        const client = this._transfers[id];
         if (client === undefined)
             return;
 
@@ -231,7 +233,7 @@ class SdoServer extends Protocol {
      * @private
      */
     _addClient({ cobIdTx, cobIdRx }) {
-        this.transfers[cobIdRx] = new SdoTransfer({ cobId: cobIdTx });
+        this._transfers[cobIdRx] = new SdoTransfer({ cobId: cobIdTx });
     }
 
     /**
@@ -242,12 +244,12 @@ class SdoServer extends Protocol {
      * @private
      */
     _removeClient({ cobIdRx }) {
-        const transfer = this.transfers[cobIdRx];
+        const transfer = this._transfers[cobIdRx];
         if(transfer) {
             if (transfer.active)
                 this._abortTransfer(transfer, SdoCode.DEVICE_STATE);
 
-            delete this.transfers[cobIdRx];
+            delete this._transfers[cobIdRx];
         }
     }
 
@@ -473,7 +475,7 @@ class SdoServer extends Protocol {
                  * @since 7.0.0
                  */
                 this.emit('storeParameters', { subIndex });
-                this.od._storeParameters(subIndex);
+                this.od.storeParameters(subIndex);
             }
             else {
                 /**
@@ -497,7 +499,7 @@ class SdoServer extends Protocol {
                  * @since 7.0.0
                  */
                 this.emit('restoreDefaultParameters', { subIndex });
-                this.od._restoreDefaultParameters(subIndex);
+                this.od.restoreDefaultParameters(subIndex);
             }
         }
         catch (e) {

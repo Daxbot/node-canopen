@@ -11,7 +11,7 @@ const { ObjectType, DataType, EdsError } = require('canopen-eds');
 const rawToType = require('./functions/raw_to_type');
 const typeToRaw = require('./functions/type_to_raw');
 
-/** @import { DataObject, DataObjectData } from './od' */
+/** @import { DataObject, DataObjectData } from './data_object' */
 
 /**
  * Copy a model object. A model holds only plain objects, arrays and

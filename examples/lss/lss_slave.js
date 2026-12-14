@@ -25,7 +25,7 @@ async function main(device) {
             serialNumber: Math.floor(Math.random() * 0xffffffff),
         });
 
-        device.lss.addListener('changeMode', (mode) => {
+        device.lssSlave.addListener('changeMode', (mode) => {
             if (mode === LssMode.CONFIGURATION) {
                 console.log('Changed mode to CONFIGURATION');
                 return;
@@ -48,7 +48,7 @@ async function main(device) {
             resolve();
         });
 
-        device.lss.addListener('changeNodeId', (nodeId) => {
+        device.lssSlave.addListener('changeNodeId', (nodeId) => {
             console.log('Changed node-ID to', nodeId);
         });
 
@@ -56,13 +56,13 @@ async function main(device) {
         // does the work of the next three services. If an event has no
         // listener, the LSS slave answers that it does not support the
         // service. A listener that throws makes the service fail.
-        device.lss.addListener('changeBitTiming', ({ bitRate }) => {
+        device.lssSlave.addListener('changeBitTiming', ({ bitRate }) => {
             // Throw an error here if the CAN channel cannot use the bit
             // rate.
             console.log(`Pending bit rate: ${bitRate} kbit/s`);
         });
 
-        device.lss.addListener('activateBitTiming', (event) => {
+        device.lssSlave.addListener('activateBitTiming', (event) => {
             // Stop transmission and wait for the switch delay. Change the
             // bit rate of the CAN channel. Wait for the switch delay
             // again, then start transmission.
@@ -70,7 +70,7 @@ async function main(device) {
                 + ` delay of ${event.switchDelay} ms`);
         });
 
-        device.lss.addListener('storeConfiguration', ({ nodeId, bitRate }) => {
+        device.lssSlave.addListener('storeConfiguration', ({ nodeId, bitRate }) => {
             // Write the values to a file with fs.writeFileSync(). When
             // the program starts, read the file and give the node-ID to
             // the Device. The listener is synchronous, because the LSS

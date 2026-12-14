@@ -75,11 +75,24 @@ do not write a `.d.ts` file by hand.
   that this file exports.
 - `source/device.js` has the Device class. Device makes one instance of
   each protocol module and connects the modules to each other.
-- `source/od.js` has ObjectDictionary and DataObject.
+- `source/od.js` has ObjectDictionary. `source/data_object.js` has
+  DataObject.
+- `source/eds.js`, `source/pdo_parameter.js` and `source/sdo_parameter.js`
+  have the functions that ObjectDictionary uses to read and write its
+  entries.
+- `source/cmt.js` and `source/remote_node.js` have the helpers of Device
+  for remote nodes.
 - `source/protocol` has one file for each CiA service. Each service is a
-  subclass of Protocol, from `source/protocol/protocol.js`.
+  subclass of Protocol, from `source/protocol/protocol.js`. A service that
+  has two sides has one file for each side and one file for the classes
+  that the two sides share, for example `lss_master.js`, `lss_slave.js` and
+  `lss.js`.
+- `source/protocol/constants` has one file for each CiA service, with the
+  enums and the other constants of the service, for example `NmtState` in
+  `constants/nmt.js`. These files have no classes and require no other
+  file.
 - `source/functions` has pure functions that convert data.
-- `source/errors.js` has `codedError()`.
+- `source/errors.js` has `codedError()` and `codedWarning()`.
 - `test` has the same layout as `source`. `test/types` makes sure that the
   declarations compile. `test/examples` runs the files in `examples`.
 
@@ -94,14 +107,24 @@ frame that it sends, and takes each received frame through `receive()`.
 - Name a new file with the short name that the CiA standard gives, in
   snake_case, for example `nmt.js` or `sdo_client.js`. The class can have
   the full name.
-- A protocol module can require `od.js`, `errors.js`, `functions` and the
-  constants of a different module. It must not call a different module. If
+- A protocol module can require `od.js`, `data_object.js`, the parameter
+  files, `errors.js`, `functions` and each file in `protocol/constants`.
+  Put a new enum or constant that a different file uses in
+  `protocol/constants`. It must not call a different module. If
   a behavior needs two modules, put it in Device.
 - Keep each method in the body of its class. `tsc` leaves out a method that
   is attached from a different file.
 - A new class, method or function is private unless the task asks for a
-  public one. Give it `@private` and a `@since` tag. Do not export it from
+  public one. Give it a doc comment with `@private` and a `@since` tag.
+- Write doc comments for classes, methods and functions, not for private
+  fields. In a public class, put only `/** @private */` before a private
+  field, because `tsc` shows a field without it as public. In a private
+  class, a private field has no doc comment. If a field needs an
+  explanation, use a `//` comment. Do not export it from
   `index.js` or from `source/protocol/index.js`.
+- A private name starts with `_` if only its own class uses it. A private
+  method that a different class of the library calls has no `_`, for
+  example `emcy.errorReport()`, which Device calls.
 - If you change the public API, also update `test/types/test_types.ts`. If
   the change breaks code that uses the library, add it to `MIGRATION.md`.
 - To throw an error, use `codedError()` with a code that starts with

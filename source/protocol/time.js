@@ -11,7 +11,7 @@ const { codedError } = require('../errors');
 const rawToType = require('../functions/raw_to_type');
 const typeToRaw = require('../functions/type_to_raw');
 
-/** @import { CanFrame } from './protocol' */
+/** @import { CanFrame, Fault } from './protocol' */
 /** @import { DataObject } from '../od' */
 
 /**
@@ -23,10 +23,10 @@ const typeToRaw = require('../functions/type_to_raw');
  * @property {Parameters<function(): void>} stop - Protocol#stop.
  * @property {Parameters<function(CanFrame): void>} message -
  * Protocol#message.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
- * - Protocol#fault.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
- * - Protocol#faultCleared.
+ * @property {Parameters<function(Fault): void>} fault -
+ * Protocol#fault.
+ * @property {Parameters<function(Fault): void>} faultCleared -
+ * Protocol#faultCleared.
  * @property {Parameters<function(Error): void>} warning - Protocol#warning.
  * @property {Parameters<function(Date): void>} time - Time#time.
  */

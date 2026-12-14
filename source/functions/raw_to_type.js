@@ -1,7 +1,7 @@
 const { DataType } = require('canopen-eds');
 const { timeToDate } = require('./date');
 
-/** @import { DataValue } from '../od' */
+/** @import { DataValue } from '../data_object' */
 
 /**
  * Convert a Buffer to a string.

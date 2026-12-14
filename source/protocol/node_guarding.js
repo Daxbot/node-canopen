@@ -4,19 +4,10 @@
  * @copyright 2026 Daxbot
  */
 
-const { EmcyCode } = require('./emcy');
+const { EmcyCode } = require('./constants/emcy');
+const { NmtState } = require('./constants/nmt');
 
-/** @import { Nmt, NmtState } from './nmt' */
-
-/**
- * The NMT state of the boot-up message (NmtState.INITIALIZING). This file
- * cannot require nmt.js, because nmt.js requires this file.
- *
- * @see CiA301 "Protocol boot-up" (§7.2.8.3.3)
- * @since 8.0.0
- * @private
- */
-const BOOT_UP = 0;
+/** @import { Nmt } from './nmt' */
 
 /**
  * The node guarding slave, with life guarding. Nmt makes one instance. The
@@ -121,8 +112,8 @@ class NodeGuardingSlave {
     }
 
     /**
-     * Answer a node guarding request (node guarding slave). The node does
-     * not answer while it produces the heartbeat.
+     * Answer a node guarding request (node guarding slave). Nmt does not
+     * call it while the node produces the heartbeat.
      *
      * @fires Protocol#message
      * @fires Nmt#lifeGuardingEvent
@@ -132,11 +123,6 @@ class NodeGuardingSlave {
      */
     receive() {
         if (!this._nmt.started)
-            return;
-
-        // A node must not use node guarding and the heartbeat together. If
-        // the producer heartbeat time is not 0, the heartbeat is used.
-        if (this._nmt.heartbeatTimer !== null)
             return;
 
         this._nmt.send(0x700 + this._nmt.nodeId,
@@ -356,7 +342,7 @@ class NodeGuardingMaster {
 
         // A boot-up message is not a response. The node starts again with
         // the toggle bit 0.
-        if (value === BOOT_UP) {
+        if (value === NmtState.INITIALIZING) {
             guard.toggle = null;
             return null;
         }

@@ -1,4 +1,4 @@
-const Device = require('./source/device');
+const { Device } = require('./source/device');
 const { DataObject, ObjectDictionary } = require('./source/od');
 const { ObjectType, AccessType, DataType, EdsError } = require('canopen-eds');
 

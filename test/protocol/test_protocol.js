@@ -67,7 +67,8 @@ describe('Protocol', function () {
     });
 
     const modules = [
-        'emcy', 'lss', 'nmt', 'pdo', 'sdoClient', 'sdoServer', 'sync', 'time',
+        'emcy', 'lssMaster', 'lssSlave', 'nmt', 'pdo', 'sdoClient', 'sdoServer',
+        'sync', 'time',
     ];
 
     for (const name of modules) {

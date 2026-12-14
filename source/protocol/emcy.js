@@ -5,135 +5,12 @@
  */
 
 const { Protocol } = require('./protocol');
+const { EmcyType, EmcyCode } = require('./constants/emcy');
 const { codedError } = require('../errors');
 const { DataObject, ObjectDictionary } = require('../od');
 
-/** @import { CanFrame } from './protocol' */
+/** @import { CanFrame, Fault } from './protocol' */
 /** @import { ErrorRegisterFlags } from '../od' */
-
-/**
- * CANopen emergency error code classes.
- *
- * @enum {number}
- * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
- */
-const EmcyType = {
-    /** Error reset or no error. */
-    ERROR_RESET: 0x0000,
-
-    /** Generic error. */
-    GENERIC_ERROR: 0x1000,
-
-    /** Current error. */
-    CURRENT_GENERAL: 0x2000,
-
-    /** Current error, CANopen device input side. */
-    CURRENT_INPUT: 0x2100,
-
-    /** Current error inside the CANopen device. */
-    CURRENT_INTERNAL: 0x2200,
-
-    /** Current error, CANopen device output side. */
-    CURRENT_OUTPUT: 0x2300,
-
-    /** Voltage error. */
-    VOLTAGE_GENERAL: 0x3000,
-
-    /** Voltage error, mains. */
-    VOLTAGE_MAINS: 0x3100,
-
-    /** Voltage error inside the CANopen device. */
-    VOLTAGE_INTERNAL: 0x3200,
-
-    /** Voltage error, CANopen device output side. */
-    VOLTAGE_OUTPUT: 0x3300,
-
-    /** Temperature error. */
-    TEMPERATURE_GENERAL: 0x4000,
-
-    /** Temperature error, ambient. */
-    TEMPERATURE_AMBIENT: 0x4100,
-
-    /** Temperature error, CANopen device. */
-    TEMPERATURE_DEVICE: 0x4200,
-
-    /** CANopen device hardware error. */
-    HARDWARE: 0x5000,
-
-    /** CANopen device software error. */
-    SOFTWARE_GENERAL: 0x6000,
-
-    /** Internal software error. */
-    SOFTWARE_INTERNAL: 0x6100,
-
-    /** User software error. */
-    SOFTWARE_USER: 0x6200,
-
-    /** Data set error. */
-    SOFTWARE_DATA: 0x6300,
-
-    /** Additional modules error. */
-    MODULES: 0x7000,
-
-    /** Monitoring error. */
-    MONITORING: 0x8000,
-
-    /** Monitoring error, communication. */
-    COMMUNICATION: 0x8100,
-
-    /** Monitoring error, protocol. */
-    PROTOCOL: 0x8200,
-
-    /** External error. */
-    EXTERNAL: 0x9000,
-
-    /** Additional functions error. */
-    ADDITIONAL_FUNCTIONS: 0xf000,
-
-    /** CANopen device specific error. */
-    DEVICE_SPECIFIC: 0xff00,
-};
-
-/**
- * CANopen emergency error codes.
- *
- * @enum {number}
- * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
- */
-const EmcyCode = {
-    /** CAN overrun (objects lost). */
-    CAN_OVERRUN: EmcyType.COMMUNICATION | 0x10,
-
-    /** CAN in error passive mode. */
-    BUS_PASSIVE: EmcyType.COMMUNICATION | 0x20,
-
-    /** Life guard or heartbeat error. */
-    HEARTBEAT: EmcyType.COMMUNICATION | 0x30,
-
-    /** CAN recovered from bus off. */
-    BUS_OFF_RECOVERED: EmcyType.COMMUNICATION | 0x40,
-
-    /** CAN-ID collision. */
-    CAN_ID_COLLISION: EmcyType.COMMUNICATION | 0x50,
-
-    /** PDO not processed due to length error. */
-    PDO_LENGTH: EmcyType.PROTOCOL | 0x10,
-
-    /** PDO length exceeded. */
-    PDO_LENGTH_EXCEEDED: EmcyType.PROTOCOL | 0x20,
-
-    /** DAM MPDO not processed, destination object not available. */
-    DAM_MPDO: EmcyType.PROTOCOL | 0x30,
-
-    /** Unexpected SYNC data length. */
-    SYNC_LENGTH: EmcyType.PROTOCOL | 0x40,
-
-    /** RPDO timed out. */
-    RPDO_TIMEOUT: EmcyType.PROTOCOL | 0x50,
-
-    /** Unexpected TIME data length. */
-    TIME_LENGTH: EmcyType.PROTOCOL | 0x60,
-};
 
 /**
  * Structure for storing and parsing CANopen emergency objects.
@@ -311,10 +188,10 @@ class EmcyMessage {
  * @property {Parameters<function(): void>} stop - Protocol#stop.
  * @property {Parameters<function(CanFrame): void>} message -
  * Protocol#message.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
- * - Protocol#fault.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
- * - Protocol#faultCleared.
+ * @property {Parameters<function(Fault): void>} fault -
+ * Protocol#fault.
+ * @property {Parameters<function(Fault): void>} faultCleared -
+ * Protocol#faultCleared.
  * @property {Parameters<function(Error): void>} warning - Protocol#warning.
  * @property {Parameters<function({ cobId: number, em: EmcyMessage }): void>} emergency
  * - Emcy#emergency.
@@ -341,13 +218,13 @@ class Emcy extends Protocol {
         super(od);
 
         /** @private */
-        this.sendQueue = [];
+        this._sendQueue = [];
         /** @private */
-        this.sendTimer = null;
+        this._sendTimer = null;
         /** @private */
         this._inhibitTime = 0;
         /** @private */
-        this.consumers = [];
+        this._consumers = [];
         /** @private */
         this._valid = false;
         /** @private */
@@ -404,7 +281,7 @@ class Emcy extends Protocol {
         if (em.code && this.od.getEntry(0x1003))
             this.od.pushErrorHistory(em.code, em.info.subarray(0, 2));
 
-        this.sendQueue.push([ this._cobId, em.toBuffer() ]);
+        this._sendQueue.push([ this._cobId, em.toBuffer() ]);
         this._sendQueued();
     }
 
@@ -424,14 +301,14 @@ class Emcy extends Protocol {
         if (!this.started || !this._valid)
             return;
 
-        while (this.sendTimer === null && this.sendQueue.length > 0) {
-            const [ id, data ] = this.sendQueue.shift();
+        while (this._sendTimer === null && this._sendQueue.length > 0) {
+            const [ id, data ] = this._sendQueue.shift();
             this.send(id, data);
 
             if (this._inhibitTime > 0) {
                 // Do not send again before the inhibit time ends.
-                this.sendTimer = setTimeout(() => {
-                    this.sendTimer = null;
+                this._sendTimer = setTimeout(() => {
+                    this._sendTimer = null;
                     this._sendQueued();
                 }, this._inhibitTime);
             }
@@ -458,7 +335,7 @@ class Emcy extends Protocol {
      * @since 8.0.0
      * @private
      */
-    _reportError({ code, info, register = {} }, module = false) {
+    errorReport({ code, info, register = {} }, module = false) {
         if (this._faults.has(code))
             return false;
 
@@ -507,14 +384,14 @@ class Emcy extends Protocol {
      *
      * @param {number} code - emergency error code of the fault.
      * @param {boolean} [module] - true for a fault that a module found.
-     * @returns {{code: number, info: (Buffer | undefined)} | null} the fault
+     * @returns {Fault | null} the fault
      * that ended, or null if no such fault was active.
      * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
      * @see CiA301 "Object 1001h: Error register" (§7.5.2.2)
      * @since 8.0.0
      * @private
      */
-    _resetError(code, module = false) {
+    errorReset(code, module = false) {
         const fault = this._faults.get(code);
         if (!fault || fault.module !== module)
             return null;
@@ -533,7 +410,7 @@ class Emcy extends Protocol {
      * @since 8.0.0
      * @private
      */
-    _resetModuleErrors() {
+    errorResetModules() {
         const ended = {};
         for (const [code, fault] of this._faults) {
             if (fault.module) {
@@ -667,7 +544,7 @@ class Emcy extends Protocol {
      * @override
      */
     receive({ id, data }) {
-        if (!this.consumers.includes(id))
+        if (!this._consumers.includes(id))
             return;
 
         if (data.length !== 8) {
@@ -676,7 +553,7 @@ class Emcy extends Protocol {
             return;
         }
 
-        for (const cobId of this.consumers) {
+        for (const cobId of this._consumers) {
             if (id === cobId) {
                 /**
                  * An emergency message was received.
@@ -786,15 +663,15 @@ class Emcy extends Protocol {
      * @private
      */
     _parse1015(entry) {
-        const inhibited = (this.sendTimer !== null);
+        const inhibited = (this._sendTimer !== null);
         this._clear1015();
 
         this._inhibitTime = entry.value / 10; // 100 μs
         if (inhibited && this._inhibitTime > 0) {
             // An emergency object was sent a short time ago. Wait for the
             // new inhibit time.
-            this.sendTimer = setTimeout(() => {
-                this.sendTimer = null;
+            this._sendTimer = setTimeout(() => {
+                this._sendTimer = null;
                 this._sendQueued();
             }, this._inhibitTime);
         }
@@ -809,8 +686,8 @@ class Emcy extends Protocol {
      * @private
      */
     _clear1015() {
-        clearTimeout(this.sendTimer);
-        this.sendTimer = null;
+        clearTimeout(this._sendTimer);
+        this._sendTimer = null;
         this._inhibitTime = 0;
     }
 
@@ -821,7 +698,7 @@ class Emcy extends Protocol {
      * @private
      */
     _parse1028() {
-        this.consumers = this.od.getEmcyConsumers();
+        this._consumers = this.od.getEmcyConsumers();
     }
 
     /**
@@ -830,8 +707,8 @@ class Emcy extends Protocol {
      * @private
      */
     _clear1028() {
-        this.consumers = [];
+        this._consumers = [];
     }
 }
 
-module.exports = { EmcyType, EmcyCode, EmcyMessage, Emcy };
+module.exports = { EmcyMessage, Emcy };

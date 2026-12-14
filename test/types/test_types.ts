@@ -43,8 +43,8 @@ const mapped: DataObject | null = tpdos[0].mapping[0].object;
 od.addTransmitPdo({ cobId: 0x180, dataObjects: [entry!] });
 od.removeTransmitPdo({ index: 0x1800 });
 od.removeTransmitPdo(0x180);
-device.setValue(0x1000, 0, 0);
-const v = device.getValue(0x1000);
+device.od.setValue(0x1000, 0, 0);
+const v = device.od.getValue(0x1000);
 device.raiseFault(0x1000, { register: { manufacturer: true } });
 device.pdo.write(1);
 device.pdo.write({ cobId: 0x180 });
@@ -56,12 +56,12 @@ async function sdo(): Promise<void> {
     const value = await device.sdoClient.upload({ nodeId: 0xB, index: 0x1000, dataType: DataType.UNSIGNED32 });
     await device.sdoClient.download({ nodeId: 0xB, index: 0x1000, data: 1, dataType: DataType.UNSIGNED32 });
     const s: number = await device.nmt.getNodeState(0xB, { timeout: 10 });
-    const found = await device.lss.fastscan({ skip: ['serialNumber'] });
+    const found = await device.lssMaster.fastscan({ skip: ['serialNumber'] });
     if (found) {
         const p: number | undefined = found.productCode;
-        await device.lss.switchModeSelective(await device.lss.inquireLssAddress());
+        await device.lssMaster.switchModeSelective(await device.lssMaster.inquireLssAddress());
     }
-    device.lss.switchModeGlobal(LssMode.CONFIGURATION);
+    device.lssMaster.switchModeGlobal(LssMode.CONFIGURATION);
 }
 
 const error = new SdoError(SdoCode.TIMEOUT, 0x1000);
@@ -84,7 +84,7 @@ device.sdoClient.upload({ nodeId: 1 });
 // @ts-expect-error unknown flag.
 od.setErrorRegister({ generik: true });
 // @ts-expect-error vendorId cannot be skipped.
-device.lss.fastscan({ skip: ['vendorId'] });
+device.lssMaster.fastscan({ skip: ['vendorId'] });
 
 // Each class has an event map, and a module map has the Protocol events.
 device.nmt.on('heartbeatEvent', (e) => { const n: number = e.nodeId; });

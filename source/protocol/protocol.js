@@ -4,13 +4,14 @@
  * @copyright 2024 Daxbot
  */
 
-const EventEmitter = require('events');
+const EventEmitter = require('node:events');
 const { ObjectDictionary } = require('../od');
+const { codedWarning } = require('../errors');
 
 /** @import { DataObject } from '../od' */
 
 /**
- * A CAN frame with an 11-bit identifier.
+ * A CAN frame. The modules use only frames with an 11-bit identifier.
  *
  * @typedef {object} CanFrame
  * @property {number} id - CAN message identifier.
@@ -20,6 +21,21 @@ const { ObjectDictionary } = require('../od');
  * @property {boolean} [rtr] - true for a remote frame (RTR). The PDO module
  * (a request for a TPDO) and the NMT module (node guarding) use remote
  * frames.
+ * @property {boolean} [ext] - true for an extended frame, which has a
+ * 29-bit identifier. A device ignores extended frames, and never sends
+ * one.
+ */
+
+/**
+ * A fault that a module or the application found. The emergency error
+ * code identifies the fault.
+ *
+ * @typedef {object} Fault
+ * @property {number} code - emergency error code.
+ * @property {Buffer} [info] - error info (up to 5 bytes). It is only data
+ * that the emergency object carries.
+ * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
+ * @since 8.0.0
  */
 
 /**
@@ -34,10 +50,10 @@ const { ObjectDictionary } = require('../od');
  * @property {Parameters<function(): void>} stop - Protocol#stop.
  * @property {Parameters<function(CanFrame): void>} message -
  * Protocol#message.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
- * - Protocol#fault.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
- * - Protocol#faultCleared.
+ * @property {Parameters<function(Fault): void>} fault -
+ * Protocol#fault.
+ * @property {Parameters<function(Fault): void>} faultCleared -
+ * Protocol#faultCleared.
  * @property {Parameters<function(Error): void>} warning - Protocol#warning.
  */
 
@@ -258,12 +274,8 @@ class Protocol extends EventEmitter {
      * @since 7.0.0
      */
     reportWarning(code, message, cause) {
-        const warning = new Error(message);
-        warning.name = 'Warning';
-        warning.code = code;
-        warning.module = this.constructor.name;
-        if (cause !== undefined)
-            warning.cause = cause;
+        const warning = codedWarning(
+            code, message, this.constructor.name, cause);
 
         /**
          * The module ignored or dropped something, and continues.

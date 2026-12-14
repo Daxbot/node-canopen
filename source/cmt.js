@@ -91,7 +91,7 @@ class ConfigurationManager {
      * @param {object} args - method arguments.
      * @param {number} args.nodeId - the node-ID of the remote node.
      * @param {ObjectDictionary} args.od - the object dictionary of the remote
-     * node.
+     * node. The method sets its nodeId to args.nodeId.
      * @param {number} [args.timeout] - time in ms before an SDO download is
      * aborted. The default is the time-out of {@link SdoClient#download}.
      * @param {AbortSignal} [args.signal] - signal that aborts the SDO

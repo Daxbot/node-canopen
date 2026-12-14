@@ -7,9 +7,9 @@ const {
     EdsError,
     ObjectDictionary,
 } = require('../index');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const { expect } = require('./helpers');
 
@@ -1152,6 +1152,11 @@ describe('ObjectDictionary', function () {
             expect(od.getHeartbeatConsumers()).to.deep.equal([
                 { nodeId: 0xC, heartbeatTime: 200 },
             ]);
+
+            // An entry with a heartbeat time of 0 is not used.
+            od.addHeartbeatConsumer(0xD, 0);
+            expect(od.getHeartbeatConsumers().map((c) => c.nodeId))
+                .to.deep.equal([0xC]);
         });
 
         it('should set parts of the identity (0x1018)', function () {

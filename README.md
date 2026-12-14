@@ -121,14 +121,17 @@ identical devices without DIP switches. The LSS master finds each LSS slave
 by its LSS address, which is the content of the identity object (0x1018).
 
 An LSS slave that has no node-ID starts only LSS when you call
-[Device.start()][1]. Call [Lss.fastscan()][13] on the LSS master to find an
-LSS slave that has no node-ID, then call [Lss.configureNodeId()][14].
+[Device.start()][1]. The LSS master services are in `device.lssMaster`, and
+the LSS slave is `device.lssSlave`. Call [LssMaster.fastscan()][13] to find
+an LSS slave that has no node-ID, then call
+[LssMaster.configureNodeId()][14].
 When the LSS master switches the LSS slave back to the waiting state, the
 device starts NMT with the new node-ID and sends the boot-up message.
 
 The application owns the CAN channel and the storage. So the LSS slave
 reports the bit timing and the store configuration services as the events
-`changeBitTiming`, `activateBitTiming` and `storeConfiguration`. If an
+`changeBitTiming`, `activateBitTiming` and `storeConfiguration` of
+`device.lssSlave`. If an
 event has no listener, the LSS slave answers that it does not support the
 service.
 
@@ -148,8 +151,8 @@ Supported Features:
    - LSS identify non-configured remote slave :heavy_check_mark:
    - LSS Fastscan :heavy_check_mark:
 
-[13]: https://daxbot.github.io/node-canopen/Lss.html#fastscan
-[14]: https://daxbot.github.io/node-canopen/Lss.html#configureNodeId
+[13]: https://daxbot.github.io/node-canopen/LssMaster.html#fastscan
+[14]: https://daxbot.github.io/node-canopen/LssMaster.html#configureNodeId
 
 ### Network Management - NMT
 The CANopen network management protocol is used to manipulate the state of
