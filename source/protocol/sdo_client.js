@@ -5,16 +5,21 @@
  */
 
 const { Protocol } = require('./protocol');
-const { DataObject, ObjectDictionary } = require('../object_dictionary');
+const { DataObject, ObjectDictionary } = require('../od');
 const { DataType } = require('canopen-eds');
-const { SdoCode, SdoTransfer, ClientCommand, ServerCommand } = require('./sdo');
+const {
+    SdoCode,
+    ClientCommand,
+    ServerCommand,
+} = require('./constants/sdo');
+const { SdoError, SdoTransfer } = require('./sdo');
 const calculateCrc = require('../functions/crc');
 const rawToType = require('../functions/raw_to_type');
 const typeToRaw = require('../functions/type_to_raw');
 const { codedError } = require('../errors');
 
 /** @import { CanFrame } from './protocol' */
-/** @import { DataValue } from '../object_dictionary' */
+/** @import { DataValue } from '../data_object' */
 
 /**
  * Queue of pending transfers.
@@ -25,8 +30,8 @@ const { codedError } = require('../errors');
  */
 class Queue {
     constructor() {
-        this.queue = [];
-        this.pending = false;
+        this._queue = [];
+        this._pending = false;
     }
 
     /**
@@ -38,28 +43,28 @@ class Queue {
      */
     push(start) {
         return new Promise((resolve, reject) => {
-            this.queue.push({ start, resolve, reject });
+            this._queue.push({ start, resolve, reject });
             this.pop();
         });
     }
 
     /** Run the next transfer in queue. */
     pop() {
-        if (this.pending)
+        if (this._pending)
             return;
 
-        const transfer = this.queue.shift();
+        const transfer = this._queue.shift();
         if (!transfer)
             return;
 
-        this.pending = true;
+        this._pending = true;
         transfer.start().then((value) => {
-            this.pending = false;
+            this._pending = false;
             transfer.resolve(value);
             this.pop();
         })
             .catch((error) => {
-                this.pending = false;
+                this._pending = false;
                 transfer.reject(error);
                 this.pop();
             });
@@ -84,8 +89,9 @@ class SdoClient extends Protocol {
     constructor(od) {
         super(od);
         /** @private */
-        this.sdoServers = [];
-        this.transfers = {};
+        this._sdoServers = [];
+        /** @private */
+        this._transfers = {};
         /** @private */
         this._blockSize = 127;
     }
@@ -134,14 +140,17 @@ class SdoClient extends Protocol {
      * @param {number} [args.timeout] - time in ms before the transfer is
      * aborted (default 30). The value 0 means no time-out.
      * @param {boolean} [args.blockTransfer] - use block transfer protocol.
-     * @param {number} [args.blockInterval] - minimum time between data blocks.
+     * @param {number} [args.blockInterval] - not used by an upload, because
+     * the SDO server sends the segments of a block.
      * @param {number} [args.cobIdRx] - COB-ID server -> client, to select
      * one of several SDOs to the same SDO server.
      * @param {AbortSignal} [args.signal] - signal that aborts the transfer.
      * @returns {Promise<DataValue>} resolves with the data when the upload
      * is complete. The promise is rejected with an SdoError if the
-     * transfer is aborted, and with the code ERR_SDO_NOT_MAPPED if the SDO
-     * has no SDO client parameter object.
+     * transfer is aborted, with an SdoError of the code DEVICE_STATE if
+     * the NMT state does not permit SDO (stopped, or during a reset), and
+     * with the code ERR_SDO_NOT_MAPPED if the SDO has no SDO client
+     * parameter object.
      * @fires Protocol#message
      * @see CiA301 "Service SDO upload" (§7.2.4.2.5)
      */
@@ -182,14 +191,19 @@ class SdoClient extends Protocol {
      * @param {number} [args.timeout] - time in ms before the transfer is
      * aborted (default 30). The value 0 means no time-out.
      * @param {boolean} [args.blockTransfer] - use block transfer protocol.
-     * @param {number} [args.blockInterval] - minimum time between data blocks.
+     * @param {number} [args.blockInterval] - time in ms between two
+     * segments of a block download (default 1). The value 0 sends the
+     * segments as fast as the event loop permits. Then the send function
+     * must queue each frame, because a full transmit queue that drops a
+     * frame makes the transfer time out.
      * @param {number} [args.cobIdRx] - COB-ID server -> client, to select
      * one of several SDOs to the same SDO server.
      * @param {AbortSignal} [args.signal] - signal that aborts the transfer.
      * @returns {Promise<void>} resolves when the download is complete. The
-     * promise is rejected with an SdoError if the transfer is aborted, and
-     * with the code ERR_SDO_NOT_MAPPED if the SDO has no SDO client
-     * parameter object.
+     * promise is rejected with an SdoError if the transfer is aborted,
+     * with an SdoError of the code DEVICE_STATE if the NMT state does not
+     * permit SDO (stopped, or during a reset), and with the code
+     * ERR_SDO_NOT_MAPPED if the SDO has no SDO client parameter object.
      * @fires Protocol#message
      * @see CiA301 "Service SDO download" (§7.2.4.2.2)
      */
@@ -226,22 +240,26 @@ class SdoClient extends Protocol {
      *
      * @param {object} args - the arguments of the service.
      * @returns {object} server object.
+     * @since 7.0.0
      * @private
      */
     _findServer(args) {
         if (args === null || typeof args !== 'object')
             throw new TypeError('args must be an object');
 
-        if (args.deviceId !== undefined || args.serverId !== undefined) {
-            throw new TypeError(
-                'deviceId and serverId were renamed to nodeId in version 7');
-        }
-
         const { nodeId, sdoNumber, cobIdRx } = args;
         if (nodeId === undefined && sdoNumber === undefined)
             throw new TypeError('nodeId or sdoNumber must be defined');
 
-        for (const server of this.sdoServers) {
+        // The device stops the SDO client in the NMT state stopped and
+        // during a reset. A transfer that runs then is aborted with the
+        // same code.
+        if (!this.started) {
+            throw new SdoError(SdoCode.DEVICE_STATE,
+                args.index, args.subIndex ?? null);
+        }
+
+        for (const server of this._sdoServers) {
             if (sdoNumber !== undefined && server.sdoNumber !== sdoNumber)
                 continue;
 
@@ -259,8 +277,7 @@ class SdoClient extends Protocol {
             ? `to node 0x${nodeId.toString(16)}` : `number ${sdoNumber}`;
 
         throw codedError('ERR_SDO_NOT_MAPPED',
-            `SDO ${tag} has no SDO client parameter, or the SDO client `
-            + 'is not started');
+            `SDO ${tag} has no SDO client parameter`);
     }
 
     /**
@@ -268,6 +285,7 @@ class SdoClient extends Protocol {
      *
      * @param {object} args - the arguments of the service.
      * @returns {object} { index, subIndex, timeout, blockInterval, signal }
+     * @since 7.0.0
      * @private
      */
     _transferOptions(args) {
@@ -296,6 +314,7 @@ class SdoClient extends Protocol {
      * @param {function(SdoTransfer): void} start - function that sends the
      * first message.
      * @returns {Promise<Buffer | undefined>} the data of an upload.
+     * @since 7.0.0
      * @private
      */
     _transfer(server, options, start) {
@@ -317,6 +336,14 @@ class SdoClient extends Protocol {
             return new Promise((resolve, reject) => {
                 if (signal && signal.aborted) {
                     reject(abortReason());
+                    return;
+                }
+
+                // The module stopped, or the server was removed, while the
+                // transfer waited in the queue.
+                if (!this.started || !this._sdoServers.includes(server)) {
+                    reject(new SdoError(SdoCode.DEVICE_STATE,
+                        options.index, options.subIndex));
                     return;
                 }
 
@@ -350,7 +377,7 @@ class SdoClient extends Protocol {
                 if (signal)
                     signal.addEventListener('abort', onAbort, { once: true });
 
-                this.transfers[server.cobIdRx] = transfer;
+                this._transfers[server.cobIdRx] = transfer;
 
                 transfer.addListener('abort',
                     (code) => this._abortTransfer(transfer, code));
@@ -368,7 +395,7 @@ class SdoClient extends Protocol {
      */
     start() {
         if(!this.started) {
-            this.sdoServers = [];
+            this._sdoServers = [];
             for (const server of this.od.getSdoClientParameters())
                 this._addServer(server);
 
@@ -407,7 +434,7 @@ class SdoClient extends Protocol {
      */
     receive({ id, data }) {
         // Handle transfers as a client (remote object dictionary)
-        const transfer = this.transfers[id];
+        const transfer = this._transfers[id];
         if (transfer === undefined || !transfer.active)
             return;
 
@@ -480,7 +507,7 @@ class SdoClient extends Protocol {
      * @private
      */
     _addServer({ nodeId, sdoNumber, cobIdTx, cobIdRx }) {
-        this.sdoServers.push({
+        this._sdoServers.push({
             nodeId,
             sdoNumber,
             cobIdTx,
@@ -498,16 +525,16 @@ class SdoClient extends Protocol {
      * @private
      */
     _removeServer({ nodeId, cobIdRx }) {
-        const transfer = this.transfers[cobIdRx];
+        const transfer = this._transfers[cobIdRx];
         if (transfer) {
             if(transfer.active)
                 this._abortTransfer(transfer, SdoCode.DEVICE_STATE);
 
-            delete this.transfers[cobIdRx];
+            delete this._transfers[cobIdRx];
         }
 
         const sdoServers = [];
-        for(const server of this.sdoServers) {
+        for(const server of this._sdoServers) {
             if(server.nodeId === nodeId) {
                 if(!cobIdRx || cobIdRx === server.cobIdRx)
                     continue; // Remove server
@@ -516,7 +543,7 @@ class SdoClient extends Protocol {
             sdoServers.push(server);
         }
 
-        this.sdoServers = sdoServers;
+        this._sdoServers = sdoServers;
     }
 
     /**
@@ -921,6 +948,7 @@ class SdoClient extends Protocol {
      * @param {Buffer} data - message data.
      * @fires Protocol#message
      * @see CiA301 "Protocol SDO block upload initiate" (§7.2.4.3.13)
+     * @since 7.0.0
      * @private
      */
     _blockUploadInitiate(transfer, data) {
@@ -951,6 +979,7 @@ class SdoClient extends Protocol {
      * @param {Buffer} data - message data.
      * @fires Protocol#message
      * @see CiA301 "Protocol SDO block upload sub-block" (§7.2.4.3.14)
+     * @since 7.0.0
      * @private
      */
     _blockUploadSegment(transfer, data) {
@@ -1004,6 +1033,7 @@ class SdoClient extends Protocol {
      * @param {Buffer} data - message data.
      * @fires Protocol#message
      * @see CiA301 "Protocol SDO block upload end" (§7.2.4.3.15)
+     * @since 7.0.0
      * @private
      */
     _blockUploadEnd(transfer, data) {

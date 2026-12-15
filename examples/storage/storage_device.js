@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-const fs = require('fs');
-const path = require('path');
+const fs = require('node:fs');
+const path = require('node:path');
 const { serializeEds } = require('canopen-eds');
 const {
     Device, ObjectDictionary, AccessType, DataType, ObjectType,
@@ -94,7 +94,7 @@ async function main(device, filePath) {
         });
 
         device.start();
-        console.log('Counter:', device.getValue(0x2000));
+        console.log('Counter:', device.od.getValue(0x2000));
     });
 
     device.stop();

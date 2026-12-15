@@ -4,58 +4,26 @@
  * @copyright 2024 Daxbot
  */
 
-const EventEmitter = require('events');
-const { Emcy, EmcyCode, EmcyType } = require('./protocol/emcy');
-const { Lss, LssMode } = require('./protocol/lss');
-const { Nmt, NmtState } = require('./protocol/nmt');
+const EventEmitter = require('node:events');
+const { EmcyCode } = require('./protocol/constants/emcy');
+const { LssMode } = require('./protocol/constants/lss');
+const { NmtState } = require('./protocol/constants/nmt');
+const { Emcy } = require('./protocol/emcy');
+const { LssMaster } = require('./protocol/lss_master');
+const { LssSlave } = require('./protocol/lss_slave');
+const { Nmt } = require('./protocol/nmt');
 const { Pdo } = require('./protocol/pdo');
 const { SdoClient } = require('./protocol/sdo_client');
 const { SdoServer } = require('./protocol/sdo_server');
 const { Sync } = require('./protocol/sync');
 const { Time } = require('./protocol/time');
-const { AccessType, EdsError, ObjectType } = require('canopen-eds');
-const { ObjectDictionary } = require('./object_dictionary');
-const { codedError } = require('./errors');
+const { ObjectDictionary } = require('./od');
+const { ConfigurationManager } = require('./cmt');
+const { mapRemoteNode } = require('./remote_node');
+const { codedError, codedWarning } = require('./errors');
 
-/** @import { CanFrame } from './protocol/protocol' */
-/** @import { DataObject, DataValue, ErrorRegisterFlags } from './object_dictionary' */
-
-/**
- * Return true if an SDO client can write a data object.
- *
- * @param {DataObject} obj - data object.
- * @returns {boolean} true if the access type permits a write.
- * @private
- */
-function isWritable(obj) {
-    return obj.accessType !== AccessType.READ_ONLY
-        && obj.accessType !== AccessType.CONSTANT;
-}
-
-/**
- * Get the VAR objects of an entry of an object dictionary.
- *
- * @param {DataObject | undefined} entry - entry of the object dictionary.
- * @returns {Array<DataObject>} the entry if it is a VAR, or its sub-objects
- * in the sequence of the sub-index.
- * @private
- */
-function variablesOf(entry) {
-    if (entry === undefined)
-        return [];
-
-    if (!entry.subNumber)
-        return (entry.objectType === ObjectType.VAR) ? [entry] : [];
-
-    const variables = [];
-    for (let subIndex = 0; subIndex <= 0xFF; ++subIndex) {
-        const sub = entry.at(subIndex);
-        if (sub !== undefined && sub.objectType === ObjectType.VAR)
-            variables.push(sub);
-    }
-
-    return variables;
-}
+/** @import { CanFrame, Fault } from './protocol/protocol' */
+/** @import { ErrorRegisterFlags } from './od' */
 
 /**
  * The events of Device. Each property gives the arguments of the
@@ -66,10 +34,10 @@ function variablesOf(entry) {
  * Device#message.
  * @property {Parameters<function(Error): void>} warning - Device#warning.
  * @property {Parameters<function(Error): void>} error - Device#error.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
- * - Device#fault.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
- * - Device#faultCleared.
+ * @property {Parameters<function(Fault): void>} fault -
+ * Device#fault.
+ * @property {Parameters<function(Fault): void>} faultCleared -
+ * Device#faultCleared.
  */
 
 /**
@@ -90,15 +58,17 @@ class Device extends EventEmitter {
      * @param {ObjectDictionary} [args.od] - the object dictionary. Use
      * {@link ObjectDictionary.fromFile} to read an EDS or XDD file. The
      * default is a new ObjectDictionary, which has the mandatory entries.
-     * @param {number} [args.nodeId] - node-ID [1-127]. The default is the
-     * NodeID of the DeviceComissioning section, if the object dictionary
-     * comes from a DCF file that has one.
+     * @param {number | null} [args.nodeId] - node-ID [1-127]. The value
+     * null or 255 gives a device that has no node-ID, for example an LSS
+     * slave that waits for an LSS master. The default is the NodeID of the
+     * DeviceComissioning section, if the object dictionary comes from a DCF
+     * file that has one.
      * @param {function(CanFrame): void} [args.send] - function that sends
      * a CAN frame to the bus. If it throws, then the service that sent the
      * frame fails with that error.
      * @param {boolean} [args.loopback] - enable loopback mode. The device
      * then receives each frame that it sends.
-     * @param {boolean} [args.enableLss] - enable layer setting services.
+     * @param {boolean} [args.enableLss] - enable the LSS slave.
      * The default is the LSS_Supported value of the object dictionary.
      */
     constructor(args = {}) {
@@ -112,19 +82,9 @@ class Device extends EventEmitter {
         /** @private */
         this._pendingId = null;
         /** @private */
-        this._faults = new Map();
-        /** @private */
         this._send = null;
         /** @private */
         this._noTransport = false;
-
-        if (args.eds !== undefined)
-            throw new TypeError('args.eds was renamed to args.od in version 7');
-
-        if (args.id !== undefined) {
-            throw new TypeError(
-                'args.id was renamed to args.nodeId in version 7');
-        }
 
         if (typeof args.od === 'string') {
             throw new TypeError('args.od must be an ObjectDictionary '
@@ -148,7 +108,8 @@ class Device extends EventEmitter {
         /** @private */
         this._protocol = {
             emcy: new Emcy(this.od),
-            lss: new Lss(this.od),
+            lssMaster: new LssMaster(this.od),
+            lssSlave: new LssSlave(this.od),
             nmt: new Nmt(this.od),
             pdo: new Pdo(this.od),
             sdoClient: new SdoClient(this.od),
@@ -157,12 +118,19 @@ class Device extends EventEmitter {
             time: new Time(this.od),
         };
 
+        /**
+         * @since 8.0.0
+         * @private
+         */
+        this._configurationManager =
+            new ConfigurationManager(this.sdoClient);
+
         for (const obj of Object.values(this._protocol)) {
             obj.addListener('message', (m) => this._sendMessage(m));
             obj.addListener('fault',
                 (fault) => this._handleFault(fault, true));
             obj.addListener('faultCleared',
-                (fault) => this._handleFaultCleared(fault));
+                ({ code }) => this._handleFaultCleared(code, true));
             obj.addListener('warning', (w) => this._emitWarning(w));
         }
 
@@ -170,6 +138,10 @@ class Device extends EventEmitter {
         let initialId = args.nodeId;
         if (initialId === undefined && this.od.deviceComissioning)
             initialId = this.od.deviceComissioning.nodeId;
+
+        // The node-ID 255 means "not configured" (CiA305).
+        if (initialId === null || initialId === 0xFF)
+            initialId = undefined;
 
         if (initialId !== undefined) {
             if (!Number.isInteger(initialId)
@@ -193,7 +165,7 @@ class Device extends EventEmitter {
 
         if (args.enableLss) {
             this._lssEnabled = true;
-            this.lss.addListener('changeNodeId', (nodeId) => {
+            this.lssSlave.addListener('changeNodeId', (nodeId) => {
                 // The node-ID 255 means "not configured" (CiA305)
                 nodeId = (nodeId === 0xFF) ? undefined : nodeId;
 
@@ -205,7 +177,7 @@ class Device extends EventEmitter {
                     this.nodeId = nodeId;
             });
 
-            this.lss.addListener('changeMode', (mode) => {
+            this.lssSlave.addListener('changeMode', (mode) => {
                 // A device in the LSS init state that has a node-ID now
                 // goes to the NMT state initialization when the LSS master
                 // switches it to the waiting state (CiA305).
@@ -213,7 +185,8 @@ class Device extends EventEmitter {
                     return;
 
                 setImmediate(() => {
-                    if (!this.nodeId || this.nmt.started || !this.lss.started)
+                    if (!this.nodeId || this.nmt.started
+                        || !this.lssSlave.started)
                         return;
 
                     try {
@@ -243,34 +216,7 @@ class Device extends EventEmitter {
         this._nodeId = value;
         this.od.nodeId = value;
         this.nmt.nodeId = value;
-        this.lss.nodeId = value;
-    }
-
-    /**
-     * Removed in version 7. Use nodeId.
-     *
-     * @type {number}
-     * @private
-     */
-    get id() {
-        throw new TypeError(
-            'device.id was renamed to device.nodeId in version 7');
-    }
-
-    set id(value) {
-        throw new TypeError(
-            'device.id was renamed to device.nodeId in version 7');
-    }
-
-    /**
-     * Removed in version 7. Use sdoClient.
-     *
-     * @type {SdoClient}
-     * @private
-     */
-    get sdo() {
-        throw new TypeError(
-            'device.sdo was renamed to device.sdoClient in version 7');
+        this.lssSlave.nodeId = value;
     }
 
     /**
@@ -292,12 +238,24 @@ class Device extends EventEmitter {
     }
 
     /**
-     * The Lss module.
+     * The LSS master module.
      *
-     * @type {Lss}
+     * @type {LssMaster}
+     * @since 8.0.0
      */
-    get lss() {
-        return this._protocol.lss;
+    get lssMaster() {
+        return this._protocol.lssMaster;
+    }
+
+    /**
+     * The LSS slave module. An LSS master can use it only if LSS is
+     * enabled.
+     *
+     * @type {LssSlave}
+     * @since 8.0.0
+     */
+    get lssSlave() {
+        return this._protocol.lssSlave;
     }
 
     /**
@@ -358,14 +316,8 @@ class Device extends EventEmitter {
     /**
      * Call with each incoming CAN message.
      *
-     * @param {object} message - CAN frame.
-     * @param {number} message.id - CAN message identifier.
-     * @param {Buffer} message.data - CAN message data.
-     * @param {boolean} [message.rtr] - true for a remote frame. The PDO
-     * module (a request for a TPDO) and the NMT module (node guarding) use
-     * remote frames.
-     * @param {boolean} [message.ext] - true for an extended frame. The
-     * device ignores extended frames.
+     * @param {CanFrame} message - CAN frame. The device ignores an extended
+     * frame.
      * @fires Device#error
      */
     receive(message) {
@@ -400,6 +352,7 @@ class Device extends EventEmitter {
      * @param {CanFrame} message - CAN frame.
      * @fires Device#message
      * @fires Device#warning
+     * @since 7.0.0
      * @private
      */
     _sendMessage(message) {
@@ -408,13 +361,9 @@ class Device extends EventEmitter {
             if (!this._noTransport) {
                 this._noTransport = true;
 
-                const warning = new Error('a CAN frame was dropped because '
-                    + 'the device has no send function');
-
-                warning.name = 'Warning';
-                warning.code = 'ERR_NO_TRANSPORT';
-                warning.module = this.constructor.name;
-                this._emitWarning(warning);
+                this._emitWarning(codedWarning('ERR_NO_TRANSPORT',
+                    'a CAN frame was dropped because the device has no '
+                    + 'send function', this.constructor.name));
             }
 
             return;
@@ -437,8 +386,8 @@ class Device extends EventEmitter {
      * Start the device.
      *
      * The device sends the boot-up message and enters NMT state
-     * pre-operational. A device that has no node-ID starts only the layer
-     * setting services, so that an LSS master can configure the node-ID.
+     * pre-operational. A device that has no node-ID starts only the LSS
+     * slave, so that an LSS master can configure the node-ID.
      * The device then starts NMT when the LSS master switches it back to
      * the waiting state.
      *
@@ -454,8 +403,11 @@ class Device extends EventEmitter {
                     'nodeId must be set, or LSS must be enabled');
             }
 
+            // The LSS master services do not need a node-ID.
+            this.lssMaster.start();
+
             // LSS init state: wait for an LSS master.
-            this.lss.start();
+            this.lssSlave.start();
             return;
         }
 
@@ -469,9 +421,11 @@ class Device extends EventEmitter {
             this.nmt.addListener('changeState', this._stateListener);
         }
 
+        this.lssMaster.start();
+
         // LSS is available in every NMT state.
         if (this._lssEnabled)
-            this.lss.start();
+            this.lssSlave.start();
 
         this.nmt.start();
     }
@@ -496,15 +450,7 @@ class Device extends EventEmitter {
 
         // The modules do not watch for faults when they are stopped. The
         // faults of the application stay until the application clears them.
-        const ended = {};
-        for (const [key, fault] of this._faults) {
-            if (fault.module) {
-                Object.assign(ended, fault.flags);
-                this._faults.delete(key);
-            }
-        }
-
-        this._updateErrorRegister(ended);
+        this.emcy.errorResetModules();
     }
 
     /**
@@ -512,9 +458,11 @@ class Device extends EventEmitter {
      * specific error.
      *
      * The device sets the error register (0x1001) and sends an emergency
-     * object, if it produces them. The fault stays active until a call to
-     * clearFault() with the same code and info. A fault that is active is
-     * not sent again.
+     * object, if it produces them. The code identifies the fault, and the
+     * info is only data that the emergency object carries. The fault stays
+     * active until a call to clearFault() with the same code. While the
+     * fault is active, a call with the same code does nothing, whatever
+     * its info.
      *
      * The device sets the generic flag of the error register, and the flag
      * for an error code of the classes current (0x2xxx), voltage (0x3xxx),
@@ -550,16 +498,15 @@ class Device extends EventEmitter {
      *
      * The device clears the error register flags that no other active
      * fault uses, and sends an emergency object with the error reset code.
+     * A fault that a module found stays active.
      *
      * @param {number} code - emergency error code of the fault.
-     * @param {object} [options] - optional arguments.
-     * @param {Buffer} [options.info] - error info of the fault.
      * @fires Device#faultCleared
      * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
      * @since 7.0.0
      */
-    clearFault(code, options = {}) {
-        this._handleFaultCleared({ code, info: options.info });
+    clearFault(code) {
+        this._handleFaultCleared(code, false);
     }
 
     /**
@@ -572,10 +519,16 @@ class Device extends EventEmitter {
      *
      * This may be called multiple times to map more than one remote node.
      *
+     * The mapped RPDOs work only while this device is in the NMT state
+     * operational, because PDOs do not exist in the other states. Start
+     * the device with nmt.startNode(), with its own node-ID or 0, to
+     * receive them.
+     *
      * @param {object} args - method arguments.
      * @param {number} args.nodeId - the node-ID of the remote node.
      * @param {ObjectDictionary} args.od - the object dictionary of the remote
      * node. Use {@link ObjectDictionary.fromFile} to read an EDS or XDD file.
+     * The method sets its nodeId to args.nodeId.
      * @param {number} [args.dataStart] - start index for SDO entries.
      * @param {boolean} [args.skipEmcy] - Skip EMCY producer -> consumer.
      * @param {boolean} [args.skipNmt] - Skip NMT producer -> consumer.
@@ -586,109 +539,7 @@ class Device extends EventEmitter {
      * @since 6.0.0
      */
     mapRemoteNode(args = {}) {
-        if (args.id !== undefined) {
-            throw new TypeError(
-                'args.id was renamed to args.nodeId in version 7');
-        }
-
-        const remote = args.od;
-        if (!(remote instanceof ObjectDictionary)) {
-            throw new TypeError('args.od must be an ObjectDictionary '
-                + '(use ObjectDictionary.fromFile to read a file)');
-        }
-
-        // The remote default values can have a $NODEID term.
-        if (args.nodeId)
-            remote.nodeId = args.nodeId;
-
-        if (!args.skipEmcy) {
-            // Map EMCY producer -> consumer
-            const cobId = remote.getEmcyCobId();
-            if (cobId)
-                this.od.addEmcyConsumer(cobId);
-        }
-
-        if (!args.skipNmt) {
-            // Map heartbeat producer -> consumer
-            const ms = remote.getHeartbeatProducerTime();
-            if (ms) {
-                if (!args.nodeId)
-                    throw new TypeError('nodeId required to map NMT');
-
-                this.od.addHeartbeatConsumer(args.nodeId, ms * 2);
-            }
-        }
-
-        if (!args.skipSdo) {
-            for (const client of remote.getSdoServerParameters()) {
-
-                const clientId = client.nodeId;
-                if (clientId > 0 && clientId !== this.nodeId)
-                    continue;
-
-                if (!args.nodeId)
-                    throw new TypeError('nodeId required to map SDO');
-
-                const cobIdTx = client.cobIdRx; // client -> server
-                const cobIdRx = client.cobIdTx; // server -> client
-
-                this.od.addSdoClientParameter(args.nodeId, cobIdTx, cobIdRx);
-            }
-        }
-
-        if (!args.skipPdo) {
-            let dataIndex = args.dataStart || 0x2000;
-            if (dataIndex < 0x2000)
-                throw new RangeError('dataStart must be >= 0x2000');
-
-            const mapped = [];
-            for (const pdo of remote.getTransmitPdos()) {
-
-                const dataObjects = [];
-                for (let obj of pdo.dataObjects) {
-                    // Find the next open SDO index
-                    while (this.od.getEntry(dataIndex) !== undefined) {
-                        if (dataIndex >= 0xFFFF)
-                            throw new RangeError('dataIndex must be <= 0xFFFF');
-
-                        dataIndex += 1;
-                    }
-
-                    // If this is a subObject, then get the parent instead
-                    const subIndex = obj.subIndex;
-                    if (subIndex !== null)
-                        obj = remote.getEntry(obj.index);
-
-                    if (!mapped[obj.index]) {
-                        mapped[obj.index] = dataIndex;
-
-                        // Add the data object to this object dictionary
-                        this.od.addEntry(dataIndex, obj);
-                        if (obj.subNumber) {
-                            const maxSubIndex = obj.at(0).value;
-                            for (let j = 1; j <= maxSubIndex; ++j) {
-                                const sub = obj.at(j);
-                                if (sub !== undefined)
-                                    this.od.addSubEntry(dataIndex, j, sub);
-                            }
-                        }
-                    }
-
-                    // Prepare to map the new data object
-                    if (subIndex) {
-                        dataObjects.push(
-                            this.od.getSubEntry(mapped[obj.index], subIndex));
-                    }
-                    else {
-                        dataObjects.push(
-                            this.od.getEntry(mapped[obj.index]));
-                    }
-                }
-
-                pdo.dataObjects = dataObjects;
-                this.od.addReceivePdo(pdo);
-            }
-        }
+        mapRemoteNode(this.od, args);
     }
 
     /**
@@ -711,7 +562,8 @@ class Device extends EventEmitter {
      * @param {object} args - method arguments.
      * @param {number} args.nodeId - the node-ID of the remote node.
      * @param {ObjectDictionary} args.od - the object dictionary of the remote
-     * node. Use {@link ObjectDictionary.fromFile} to read a DCF file.
+     * node. Use {@link ObjectDictionary.fromFile} to read a DCF file. The
+     * method sets its nodeId to args.nodeId.
      * @param {number} [args.timeout] - time in ms before an SDO download is
      * aborted. The default is the time-out of {@link SdoClient#download}.
      * @param {AbortSignal} [args.signal] - signal that aborts the SDO
@@ -726,187 +578,7 @@ class Device extends EventEmitter {
      * @since 7.0.0
      */
     async configureRemoteNode(args = {}) {
-        const remote = args.od;
-        if (!(remote instanceof ObjectDictionary)) {
-            throw new TypeError('args.od must be an ObjectDictionary '
-                + '(use ObjectDictionary.fromFile to read a file)');
-        }
-
-        const nodeId = args.nodeId;
-        if (!Number.isInteger(nodeId) || nodeId < 1 || nodeId > 0x7F)
-            throw new RangeError('nodeId must be in range [1-127]');
-
-        // The remote values can have a $NODEID term.
-        remote.nodeId = nodeId;
-
-        const download = (obj, data) => this.sdoClient.download({
-            nodeId,
-            index: obj.index,
-            subIndex: obj.subIndex,
-            data,
-            dataType: obj.dataType,
-            timeout: args.timeout,
-            signal: args.signal,
-        });
-
-        const configured = (obj) => {
-            return obj.parameterValue !== undefined && isWritable(obj);
-        };
-
-        // The value that the file gives to an object.
-        const valueOf = (obj) => {
-            return (obj.parameterValue !== undefined)
-                ? obj.parameterValue : obj.value;
-        };
-
-        // A PDO is a communication object and the mapping object that is
-        // 0x200 above it.
-        const isPdo = (index) => index >= 0x1400 && index <= 0x1BFF;
-        const pdoIndexes = new Set();
-        for (const index of remote.keys()) {
-            if (isPdo(index))
-                pdoIndexes.add(index & ~0x200);
-        }
-
-        for (const index of [...pdoIndexes].sort((a, b) => a - b)) {
-            const communication = variablesOf(remote.getEntry(index));
-            const mapping = variablesOf(remote.getEntry(index + 0x200));
-            if (!communication.some(configured) && !mapping.some(configured))
-                continue;
-
-            // Delete the PDO while its parameters change. If the file
-            // gives no value to the COB-ID, the COB-ID is not written.
-            let cobId = communication.find((obj) => obj.subIndex === 1);
-            if (cobId !== undefined && (!isWritable(cobId)
-                || (cobId.parameterValue === undefined
-                    && cobId.defaultValue === undefined)))
-                cobId = undefined;
-
-            if (cobId !== undefined)
-                await download(cobId, (valueOf(cobId) | 0x80000000) >>> 0);
-
-            for (const obj of communication) {
-                if (obj.subIndex >= 2 && configured(obj))
-                    await download(obj, obj.parameterValue);
-            }
-
-            if (mapping.some(configured)) {
-                // Deactivate the mapping while its entries change.
-                let count = mapping.find((obj) => obj.subIndex === 0);
-                if (count !== undefined && !isWritable(count))
-                    count = undefined;
-
-                if (count !== undefined)
-                    await download(count, 0);
-
-                for (const obj of mapping) {
-                    if (obj.subIndex >= 1 && configured(obj))
-                        await download(obj, obj.parameterValue);
-                }
-
-                if (count !== undefined && valueOf(count) !== 0)
-                    await download(count, valueOf(count));
-            }
-
-            // Create the PDO again, if the file makes it valid.
-            if (cobId !== undefined && !(valueOf(cobId) & 0x80000000))
-                await download(cobId, valueOf(cobId));
-        }
-
-        for (const entry of remote.values()) {
-            if (isPdo(entry.index))
-                continue;
-
-            for (const obj of variablesOf(entry)) {
-                if (configured(obj))
-                    await download(obj, obj.parameterValue);
-            }
-        }
-    }
-
-    /**
-     * Get the value of a data object.
-     *
-     * @param {number} index - index of the data object.
-     * @param {number} [subIndex] - sub-index of the data object. Use 0, the
-     * default, for an entry that has no sub-entries.
-     * @returns {DataValue} the value.
-     * @throws {EdsError} if the data object does not exist.
-     * @see ObjectDictionary#getValue
-     */
-    getValue(index, subIndex = 0) {
-        return this.od.getValue(index, subIndex);
-    }
-
-    /**
-     * Set the value of a data object.
-     *
-     * @param {number} index - index of the data object.
-     * @param {number} subIndex - sub-index of the data object. Use 0 for an
-     * entry that has no sub-entries.
-     * @param {DataValue} value - value to set.
-     * @throws {EdsError} if the data object does not exist.
-     * @see ObjectDictionary#setValue
-     */
-    setValue(index, subIndex, value) {
-        this.od.setValue(index, subIndex, value);
-    }
-
-    /**
-     * Get the raw data of a data object.
-     *
-     * @param {number} index - index of the data object.
-     * @param {number} [subIndex] - sub-index of the data object. Use 0, the
-     * default, for an entry that has no sub-entries.
-     * @returns {Buffer} the raw data.
-     * @throws {EdsError} if the data object does not exist.
-     * @see ObjectDictionary#getRaw
-     */
-    getRaw(index, subIndex = 0) {
-        return this.od.getRaw(index, subIndex);
-    }
-
-    /**
-     * Set the raw data of a data object.
-     *
-     * @param {number} index - index of the data object.
-     * @param {number} subIndex - sub-index of the data object. Use 0 for an
-     * entry that has no sub-entries.
-     * @param {Buffer} raw - raw data to set.
-     * @throws {EdsError} if the data object does not exist.
-     * @see ObjectDictionary#setRaw
-     */
-    setRaw(index, subIndex, raw) {
-        this.od.setRaw(index, subIndex, raw);
-    }
-
-    /**
-     * Get the scale factor of a data object.
-     *
-     * @param {number} index - index of the data object.
-     * @param {number} [subIndex] - sub-index of the data object. Use 0, the
-     * default, for an entry that has no sub-entries.
-     * @returns {number | undefined} the scale factor.
-     * @throws {EdsError} if the data object does not exist.
-     * @see ObjectDictionary#getScale
-     */
-    getScale(index, subIndex = 0) {
-        return this.od.getScale(index, subIndex);
-    }
-
-    /**
-     * Set the scale factor of a data object.
-     *
-     * @param {number} index - index of the data object.
-     * @param {number} subIndex - sub-index of the data object. Use 0 for an
-     * entry that has no sub-entries.
-     * @param {number} scaleFactor - scale factor to set.
-     * @throws {EdsError} if the data object does not exist.
-     * @see ObjectDictionary#setScale
-     * @since 6.0.0
-     */
-    setScale(index, subIndex, scaleFactor) {
-        this.od.setScale(index, subIndex, scaleFactor);
+        return this._configurationManager.configureRemoteNode(args);
     }
 
     /**
@@ -944,99 +616,11 @@ class Device extends EventEmitter {
     }
 
     /**
-     * Get the error register flags of an emergency error code.
-     *
-     * @param {number} code - emergency error code.
-     * @returns {ErrorRegisterFlags} flags for
-     * ObjectDictionary#setErrorRegister. The generic flag is always set.
-     * @see CiA301 "Object 1001h: Error register" (§7.5.2.2)
-     * @private
-     */
-    _faultFlags(code) {
-        const flags = { generic: true };
-        switch (code & 0xF000) {
-            case 0x2000:
-                flags.current = true;
-                break;
-            case 0x3000:
-                flags.voltage = true;
-                break;
-            case 0x4000:
-                flags.temperature = true;
-                break;
-            case 0x8000:
-                // Communication (0x81xx) and protocol (0x82xx) errors
-                if ((code & 0xFF00) === 0x8100 || (code & 0xFF00) === 0x8200)
-                    flags.communication = true;
-                break;
-        }
-
-        return flags;
-    }
-
-    /**
-     * Set the error register (0x1001) for the faults that are active.
-     *
-     * The device changes only the flags of its own faults. It clears the
-     * flags of a fault that ended, if no other active fault uses them. The
-     * generic flag stays set while another flag is set, because the
-     * application can set flags too.
-     *
-     * @param {ErrorRegisterFlags} [ended] - flags of a fault that ended.
-     * @private
-     */
-    _updateErrorRegister(ended = {}) {
-        const flags = {};
-        for (const name of Object.keys(ended))
-            flags[name] = false;
-
-        for (const fault of this._faults.values())
-            Object.assign(flags, fault.flags);
-
-        const generic = flags.generic;
-        delete flags.generic;
-        this.od.setErrorRegister(flags);
-
-        if (generic)
-            this.od.setErrorRegister({ generic: true });
-        else if (generic === false && !(this.od.getErrorRegister() & 0xFE))
-            this.od.setErrorRegister({ generic: false });
-    }
-
-    /**
-     * Send an emergency object, if the device produces them.
-     *
-     * A fault can start in a timer, where nothing catches an exception. So
-     * if the send fails, for example because the device does not produce
-     * emergency objects or the 'message' listener throws, the device emits
-     * a warning and continues.
-     *
-     * @param {number} code - emergency error code.
-     * @param {Buffer} [info] - error info.
-     * @private
-     */
-    _sendEmcy(code, info) {
-        try {
-            if (this.emcy.started)
-                this.emcy.write(code, { info });
-        }
-        catch (e) {
-            const warning = new Error(
-                `EMCY 0x${code.toString(16)} was not sent: ${e.message}`);
-
-            warning.name = 'Warning';
-            warning.code = 'ERR_EMCY_NOT_SENT';
-            warning.module = this.constructor.name;
-            warning.cause = e;
-            this._emitWarning(warning);
-        }
-    }
-
-    /**
      * Emit a warning.
      *
      * @param {Error} warning - warning to emit.
      * @fires Device#warning
+     * @since 7.0.0
      * @private
      */
     _emitWarning(warning) {
@@ -1063,6 +647,7 @@ class Device extends EventEmitter {
      * @param {Error} error - error to emit.
      * @param {string} module - class name of the source.
      * @fires Device#error
+     * @since 7.0.0
      * @private
      */
     _emitError(error, module) {
@@ -1104,22 +689,14 @@ class Device extends EventEmitter {
      * @fires Device#fault
      * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
      * @see CiA301 "Object 1029h: Error behavior object" (§7.5.2.32)
+     * @since 7.0.0
      * @private
      */
-    _handleFault({ code, info, register = {} }, module = false) {
-        const key = code + ':' + (info ? info.toString('hex') : '');
-        if (this._faults.has(key))
+    _handleFault(fault, module = false) {
+        if (!this.emcy.errorReport(fault, module))
             return;
 
-        const flags = this._faultFlags(code);
-        for (const [name, value] of Object.entries(register)) {
-            if (value)
-                flags[name] = true;
-        }
-
-        this._faults.set(key, { code, info, flags, module });
-        this._updateErrorRegister();
-        this._sendEmcy(code, info);
+        const { code, info } = fault;
 
         /**
          * A fault started. The fault is from a module or from a call to
@@ -1161,23 +738,20 @@ class Device extends EventEmitter {
      * emergency object with the error reset code. The error register of
      * that object shows the errors that stay.
      *
-     * @param {object} fault - fault data.
-     * @param {number} fault.code - emergency error code of the fault.
-     * @param {Buffer} [fault.info] - error info of the fault.
+     * @param {number} code - emergency error code of the fault.
+     * @param {boolean} [module] - true for a fault that a module found.
      * @listens Protocol#faultCleared
      * @fires Device#faultCleared
      * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
+     * @since 7.0.0
      * @private
      */
-    _handleFaultCleared({ code, info }) {
-        const key = code + ':' + (info ? info.toString('hex') : '');
-        const fault = this._faults.get(key);
+    _handleFaultCleared(code, module = false) {
+        const fault = this.emcy.errorReset(code, module);
         if (!fault)
             return;
 
-        this._faults.delete(key);
-        this._updateErrorRegister(fault.flags);
-        this._sendEmcy(EmcyType.ERROR_RESET);
+        const info = fault.info;
 
         /**
          * A fault ended.
@@ -1185,7 +759,8 @@ class Device extends EventEmitter {
          * @event Device#faultCleared
          * @type {object}
          * @property {number} code - emergency error code of the fault.
-         * @property {Buffer} [info] - error info of the fault.
+         * @property {Buffer} [info] - error info that the fault had when
+         * it started.
          * @since 7.0.0
          */
         this.emit('faultCleared', { code, info });
@@ -1236,4 +811,4 @@ class Device extends EventEmitter {
     }
 }
 
-module.exports = Device;
+module.exports = { Device };

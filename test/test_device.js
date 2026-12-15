@@ -13,12 +13,16 @@ describe('Device', function () {
 
     describe('Construction', function () {
         it('should require nodeId be in range [1-127]', function () {
-            for (const nodeId of [null, 0, 128, 0xFFFF, 1.5, '1'])
+            for (const nodeId of [0, 128, 0xFFFF, 1.5, '1'])
                 expect(() => new Device({ nodeId })).to.throw(RangeError);
 
             expect(new Device({ nodeId: 1 }).nodeId).to.equal(1);
             expect(new Device({ nodeId: 127 }).nodeId).to.equal(127);
             expect(new Device().nodeId).to.equal(undefined);
+
+            // An LSS slave can start with no node-ID (CiA 305).
+            expect(new Device({ nodeId: null }).nodeId).to.equal(undefined);
+            expect(new Device({ nodeId: 0xFF }).nodeId).to.equal(undefined);
         });
 
         it('should not start without a node-ID', function () {
@@ -26,15 +30,7 @@ describe('Device', function () {
                 .to.throw().with.property('code', 'ERR_NO_NODE_ID');
         });
 
-        it('should reject the argument names of version 6', function () {
-            expect(() => new Device({ eds: new ObjectDictionary() }))
-                .to.throw(TypeError);
-            expect(() => new Device({ id: 0xA }))
-                .to.throw(TypeError);
-            expect(() => new Device({ nodeId: 0xA }).id)
-                .to.throw(TypeError);
-
-            // The object dictionary is not a file name.
+        it('should reject an object dictionary that is a file name', function () {
             expect(() => new Device({ nodeId: 0xA, od: 'device.eds' }))
                 .to.throw(TypeError);
         });
@@ -64,7 +60,7 @@ describe('Device', function () {
             const lssStarted = (args) => {
                 const device = createDevice({ nodeId: 0xA, ...args });
                 device.start();
-                return device.lss.started;
+                return device.lssSlave.started;
             };
 
             let od = new ObjectDictionary(new Eds({ lssSupported: false }));
@@ -77,7 +73,7 @@ describe('Device', function () {
             expect(lssStarted({ od, enableLss: false })).to.equal(false);
 
             // The constructor starts nothing.
-            expect(new Device({ nodeId: 0xA, od }).lss.started)
+            expect(new Device({ nodeId: 0xA, od }).lssSlave.started)
                 .to.equal(false);
         });
     });
@@ -147,8 +143,8 @@ describe('Device', function () {
          * @returns {Array<string>} sorted module names.
          */
         function running(device) {
-            const names = ['emcy', 'lss', 'nmt', 'pdo', 'sdoClient',
-                'sdoServer', 'sync', 'time'];
+            const names = ['emcy', 'lssMaster', 'lssSlave', 'nmt', 'pdo',
+                'sdoClient', 'sdoServer', 'sync', 'time'];
 
             return names.filter((name) => device[name].started);
         }
@@ -159,7 +155,8 @@ describe('Device', function () {
             expect(running(device)).to.be.empty;
 
             const noPdo = [
-                'emcy', 'nmt', 'sdoClient', 'sdoServer', 'sync', 'time',
+                'emcy', 'lssMaster', 'nmt', 'sdoClient', 'sdoServer', 'sync',
+                'time',
             ];
 
             device.start();
@@ -172,7 +169,7 @@ describe('Device', function () {
 
             device.nmt.sendInternalCommand(NmtCommand.ENTER_STOPPED);
             expect(device.state).to.equal(NmtState.STOPPED);
-            expect(running(device)).to.deep.equal(['nmt']);
+            expect(running(device)).to.deep.equal(['lssMaster', 'nmt']);
 
             device.nmt.sendInternalCommand(NmtCommand.ENTER_PRE_OPERATIONAL);
             expect(running(device)).to.deep.equal(noPdo);
@@ -203,7 +200,7 @@ describe('Device', function () {
             async function reset(command) {
                 device.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
                 device.od.setDeviceName('Current name');
-                device.setValue(0x2000, 0, 9);
+                device.od.setValue(0x2000, 0, 9);
 
                 const restarted = waitFor(device.nmt, 'changeState',
                     (state) => state === NmtState.PRE_OPERATIONAL);
@@ -215,11 +212,11 @@ describe('Device', function () {
             // A communication reset keeps the application data.
             await reset('resetCommunication');
             expect(device.od.getDeviceName()).to.equal('Default name');
-            expect(device.getValue(0x2000)).to.equal(9);
+            expect(device.od.getValue(0x2000)).to.equal(9);
 
             await reset('resetNode');
             expect(device.od.getDeviceName()).to.equal('Default name');
-            expect(device.getValue(0x2000)).to.equal(7);
+            expect(device.od.getValue(0x2000)).to.equal(7);
         });
 
         it('should ignore remote and extended frames', function () {
@@ -278,8 +275,9 @@ describe('Device', function () {
             const info = Buffer.from([7]);
             const faults = record(device, 'fault');
 
+            // The code identifies the fault. The info is only data.
             device.raiseFault(0xFF01, { info });
-            device.raiseFault(0xFF01, { info });
+            device.raiseFault(0xFF01, { info: Buffer.from([8]) });
             await settle();
 
             expect(faults).to.deep.equal([{ code: 0xFF01, info }]);
@@ -287,6 +285,17 @@ describe('Device', function () {
             expect(emergencies[0].code).to.equal(0xFF01);
             expect(emergencies[0].register).to.equal(0x01);
             expect(emergencies[0].info[0]).to.equal(7);
+        });
+
+        it('should clear a fault with its code only', function () {
+            device.raiseFault(0xFF01, { info: Buffer.from([1]) });
+
+            const cleared = record(device, 'faultCleared');
+            device.clearFault(0xFF01);
+
+            expect(cleared).to.have.lengthOf(1);
+            expect(cleared[0].info[0]).to.equal(1);
+            expect(device.od.getErrorRegister()).to.equal(0);
         });
 
         it('should handle a fault when the emergency send throws', function () {
@@ -425,7 +434,8 @@ describe('Device', function () {
                 [0x60A, 'SdoServer', short],
                 [0x08B, 'Emcy', short],
                 [0x100, 'Time', short],
-                [0x7E5, 'Lss', short],
+                [0x7E5, 'LssSlave', short],
+                [0x7E4, 'LssMaster', short],
             ];
 
             for (const [id, module, data] of frames) {
@@ -493,7 +503,7 @@ describe('Device', function () {
 
             expect(warnings).to.have.lengthOf(1);
             expect(warnings[0].code).to.equal('ERR_EMCY_NOT_SENT');
-            expect(warnings[0].module).to.equal('Device');
+            expect(warnings[0].module).to.equal('Emcy');
         });
 
         it('should emit an exception of a module as an error', function () {
@@ -561,27 +571,27 @@ describe('Device', function () {
         it('should access an entry by index and sub-index', function () {
             // The address of data is the index and the sub-index
             // (CiA 301). Sub-index 0 of a VAR is the entry.
-            device.setValue(0x2000, 0, -2);
-            expect(device.getValue(0x2000)).to.equal(-2);
-            expect(device.getValue(0x2000, 0)).to.equal(-2);
-            expect(device.getRaw(0x2000))
+            device.od.setValue(0x2000, 0, -2);
+            expect(device.od.getValue(0x2000)).to.equal(-2);
+            expect(device.od.getValue(0x2000, 0)).to.equal(-2);
+            expect(device.od.getRaw(0x2000))
                 .to.deep.equal(Buffer.from([0xFE, 0xFF]));
 
-            device.setRaw(0x2000, 0, Buffer.from([0x01, 0x02]));
-            expect(device.getValue(0x2000)).to.equal(0x201);
+            device.od.setRaw(0x2000, 0, Buffer.from([0x01, 0x02]));
+            expect(device.od.getValue(0x2000)).to.equal(0x201);
         });
 
         it('should access a sub-entry', function () {
-            device.setValue(0x2001, 1, 0x1234);
-            expect(device.getValue(0x2001, 1)).to.equal(0x1234);
-            expect(device.getRaw(0x2001, 1))
+            device.od.setValue(0x2001, 1, 0x1234);
+            expect(device.od.getValue(0x2001, 1)).to.equal(0x1234);
+            expect(device.od.getRaw(0x2001, 1))
                 .to.deep.equal(Buffer.from([0x34, 0x12]));
 
-            device.setRaw(0x2001, 1, Buffer.from([0x01, 0x02]));
-            expect(device.getValue(0x2001, 1)).to.equal(0x201);
+            device.od.setRaw(0x2001, 1, Buffer.from([0x01, 0x02]));
+            expect(device.od.getValue(0x2001, 1)).to.equal(0x201);
 
             // Sub-index 0 of an ARRAY is the highest sub-index.
-            expect(device.getValue(0x2001)).to.equal(1);
+            expect(device.od.getValue(0x2001)).to.equal(1);
         });
 
         it('should give the same access on the object dictionary', function () {
@@ -591,7 +601,7 @@ describe('Device', function () {
             device.od.setValue(0x2001, 1, 6);
 
             expect(device.od.getValue(0x2000)).to.equal(5);
-            expect(device.getValue(0x2001, 1)).to.equal(6);
+            expect(device.od.getValue(0x2001, 1)).to.equal(6);
 
             // One event for each object that changed
             expect(updates.map((obj) => [obj.index, obj.subIndex]))
@@ -600,39 +610,39 @@ describe('Device', function () {
 
         it('should not take a name or a call that has no sub-index', function () {
             // In version 6 the value was the second argument.
-            expect(() => device.setValue(0x2000, 5)).to.throw(TypeError);
-            expect(() => device.setRaw(0x2000, Buffer.alloc(2)))
+            expect(() => device.od.setValue(0x2000, 5)).to.throw(TypeError);
+            expect(() => device.od.setRaw(0x2000, Buffer.alloc(2)))
                 .to.throw(TypeError);
-            expect(() => device.setScale(0x2000, 2)).to.throw(TypeError);
+            expect(() => device.od.setScale(0x2000, 2)).to.throw(TypeError);
 
-            expect(() => device.getValue('Speed')).to.throw(TypeError);
-            expect(() => device.setValue('Speed', 0, 1)).to.throw(TypeError);
+            expect(() => device.od.getValue('Speed')).to.throw(TypeError);
+            expect(() => device.od.setValue('Speed', 0, 1)).to.throw(TypeError);
         });
 
         it('should apply the scale factor to a value', function () {
-            device.setScale(0x2000, 0, 0.5);
-            device.setValue(0x2000, 0, 10);
+            device.od.setScale(0x2000, 0, 0.5);
+            device.od.setValue(0x2000, 0, 10);
 
-            expect(device.getScale(0x2000)).to.equal(0.5);
-            expect(device.getValue(0x2000)).to.equal(10);
-            expect(device.getRaw(0x2000).readInt16LE()).to.equal(20);
+            expect(device.od.getScale(0x2000)).to.equal(0.5);
+            expect(device.od.getValue(0x2000)).to.equal(10);
+            expect(device.od.getRaw(0x2000).readInt16LE()).to.equal(20);
 
-            device.setScale(0x2001, 1, 10);
-            device.setRaw(0x2001, 1, Buffer.from([3, 0]));
+            device.od.setScale(0x2001, 1, 10);
+            device.od.setRaw(0x2001, 1, Buffer.from([3, 0]));
 
-            expect(device.getScale(0x2001, 1)).to.equal(10);
-            expect(device.getValue(0x2001, 1)).to.equal(30);
+            expect(device.od.getScale(0x2001, 1)).to.equal(10);
+            expect(device.od.getValue(0x2001, 1)).to.equal(30);
         });
 
         it('should throw if the entry does not exist', function () {
-            expect(() => device.getValue(0x3000)).to.throw(EdsError);
-            expect(() => device.setValue(0x3000, 0, 1)).to.throw(EdsError);
-            expect(() => device.getRaw(0x3000)).to.throw(EdsError);
-            expect(() => device.setRaw(0x3000, 0, Buffer.alloc(1)))
+            expect(() => device.od.getValue(0x3000)).to.throw(EdsError);
+            expect(() => device.od.setValue(0x3000, 0, 1)).to.throw(EdsError);
+            expect(() => device.od.getRaw(0x3000)).to.throw(EdsError);
+            expect(() => device.od.setRaw(0x3000, 0, Buffer.alloc(1)))
                 .to.throw(EdsError);
-            expect(() => device.getValue(0x2001, 9)).to.throw(EdsError);
-            expect(() => device.setValue(0x2001, 9, 1)).to.throw(EdsError);
-            expect(() => device.getValue(0x2000, 1)).to.throw(EdsError);
+            expect(() => device.od.getValue(0x2001, 9)).to.throw(EdsError);
+            expect(() => device.od.setValue(0x2001, 9, 1)).to.throw(EdsError);
+            expect(() => device.od.getValue(0x2000, 1)).to.throw(EdsError);
         });
     });
 
@@ -730,8 +740,8 @@ describe('Device', function () {
             const received = waitFor(local.pdo, 'pdo',
                 (pdo) => pdo.dataObjects[0].value === 0x56);
 
-            remote.setValue(0x2001, 2, 0x1234);
-            remote.setValue(0x2000, 0, 0x56);
+            remote.od.setValue(0x2001, 2, 0x1234);
+            remote.od.setValue(0x2000, 0, 0x56);
 
             const pdo = await received;
             expect(pdo.cobId).to.equal(0x18A);
@@ -784,9 +794,6 @@ describe('Device', function () {
             expect(() => local.mapRemoteNode({ od: remote.od }))
                 .to.throw(TypeError);
 
-            // The name of version 6
-            expect(() => local.mapRemoteNode({ id: 0xB, od: remote.od }))
-                .to.throw(TypeError);
         });
 
         it('should map more than one remote node', async function () {
@@ -813,7 +820,7 @@ describe('Device', function () {
             other.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
 
             const received = waitFor(local.pdo, 'pdo');
-            other.setValue(0x2000, 0, 3);
+            other.od.setValue(0x2000, 0, 3);
 
             const pdo = await received;
             expect(pdo.cobId).to.equal(0x18C);
@@ -888,12 +895,12 @@ describe('Device', function () {
             const od = dcf([[0x1017, null, '500'], [0x2000, null, '7']]);
 
             // The file has only a default value for this object.
-            remote.setValue(0x2001, 0, 3);
+            remote.od.setValue(0x2001, 0, 3);
 
             await configure(od);
-            expect(remote.getValue(0x1017)).to.equal(500);
-            expect(remote.getValue(0x2000)).to.equal(7);
-            expect(remote.getValue(0x2001)).to.equal(3);
+            expect(remote.od.getValue(0x1017)).to.equal(500);
+            expect(remote.od.getValue(0x2000)).to.equal(7);
+            expect(remote.od.getValue(0x2001)).to.equal(3);
         });
 
         it('should change a PDO mapping while the PDO is not valid', async function () {
@@ -916,6 +923,31 @@ describe('Device', function () {
             const [pdo] = remote.od.getTransmitPdos();
             expect(pdo.dataObjects.map((obj) => obj.index))
                 .to.deep.equal([0x2001]);
+        });
+
+        it('should keep its values if the node-ID changes', async function () {
+            // The COB-ID of the PDO follows the node-ID.
+            remote.od.removeTransmitPdo(0x18A);
+            remote.od.addTransmitPdo({
+                cobId: '$NODEID+0x180',
+                dataObjects: [remote.od.getEntry(0x2000)],
+            });
+
+            const od = dcf([[0x1A00, 1, '0x20010008']]);
+            const sent = record(local, 'message');
+
+            // A second node of the same type uses the object dictionary
+            // while the downloads are in progress.
+            const done = configure(od);
+            od.nodeId = 0xC;
+            await done;
+
+            const cobIds = sent
+                .filter((m) => m.id === 0x60A && (m.data[0] >> 5) === 1
+                    && m.data.readUInt16LE(1) === 0x1800 && m.data[3] === 1)
+                .map((m) => m.data.readUInt32LE(4));
+
+            expect(cobIds).to.deep.equal([0x8000018A, 0x18A]);
         });
 
         it('should stop at a download that the remote node aborts', async function () {

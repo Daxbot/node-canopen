@@ -23,6 +23,25 @@ describe('Protocol', function () {
         expect(cleared).to.deep.equal(faults);
     });
 
+    it('should end a fault when its last instance ends', function () {
+        const protocol = new Protocol(new ObjectDictionary());
+        const faults = [];
+        const cleared = [];
+        protocol.addListener('fault', (fault) => faults.push(fault));
+        protocol.addListener('faultCleared', (fault) => cleared.push(fault));
+
+        // A lost heartbeat of two nodes is one fault.
+        protocol.reportFault(0x8130, Buffer.from([1]));
+        protocol.reportFault(0x8130, Buffer.from([2]));
+        expect(faults).to.have.lengthOf(1);
+
+        protocol.clearFault(0x8130, Buffer.from([1]));
+        expect(cleared).to.have.lengthOf(0);
+
+        protocol.clearFault(0x8130, Buffer.from([2]));
+        expect(cleared).to.have.lengthOf(1);
+    });
+
     it('should report a warning as an event', function () {
         const protocol = new Protocol(new ObjectDictionary());
         const cause = new Error('cause');
@@ -48,7 +67,8 @@ describe('Protocol', function () {
     });
 
     const modules = [
-        'emcy', 'lss', 'nmt', 'pdo', 'sdoClient', 'sdoServer', 'sync', 'time',
+        'emcy', 'lssMaster', 'lssSlave', 'nmt', 'pdo', 'sdoClient', 'sdoServer',
+        'sync', 'time',
     ];
 
     for (const name of modules) {

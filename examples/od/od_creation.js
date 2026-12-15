@@ -3,8 +3,8 @@
 const { Eds, parseEds, serializeEds } = require('canopen-eds');
 const { serializeXdd } = require('canopen-xdd');
 const { ObjectDictionary, ObjectType, DataType } = require('../../index');
-const os = require('os');
-const fs = require('fs');
+const os = require('node:os');
+const fs = require('node:fs');
 
 /* eslint no-console: "off" */
 

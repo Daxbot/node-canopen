@@ -4,13 +4,14 @@
  * @copyright 2024 Daxbot
  */
 
-const EventEmitter = require('events');
-const { ObjectDictionary } = require('../object_dictionary');
+const EventEmitter = require('node:events');
+const { ObjectDictionary } = require('../od');
+const { codedWarning } = require('../errors');
 
-/** @import { DataObject } from '../object_dictionary' */
+/** @import { DataObject } from '../od' */
 
 /**
- * A CAN frame with an 11-bit identifier.
+ * A CAN frame. The modules use only frames with an 11-bit identifier.
  *
  * @typedef {object} CanFrame
  * @property {number} id - CAN message identifier.
@@ -20,6 +21,21 @@ const { ObjectDictionary } = require('../object_dictionary');
  * @property {boolean} [rtr] - true for a remote frame (RTR). The PDO module
  * (a request for a TPDO) and the NMT module (node guarding) use remote
  * frames.
+ * @property {boolean} [ext] - true for an extended frame, which has a
+ * 29-bit identifier. A device ignores extended frames, and never sends
+ * one.
+ */
+
+/**
+ * A fault that a module or the application found. The emergency error
+ * code identifies the fault.
+ *
+ * @typedef {object} Fault
+ * @property {number} code - emergency error code.
+ * @property {Buffer} [info] - error info (up to 5 bytes). It is only data
+ * that the emergency object carries.
+ * @see CiA301 "Emergency object (EMCY)" (§7.2.7)
+ * @since 8.0.0
  */
 
 /**
@@ -34,10 +50,10 @@ const { ObjectDictionary } = require('../object_dictionary');
  * @property {Parameters<function(): void>} stop - Protocol#stop.
  * @property {Parameters<function(CanFrame): void>} message -
  * Protocol#message.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
- * - Protocol#fault.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
- * - Protocol#faultCleared.
+ * @property {Parameters<function(Fault): void>} fault -
+ * Protocol#fault.
+ * @property {Parameters<function(Fault): void>} faultCleared -
+ * Protocol#faultCleared.
  * @property {Parameters<function(Error): void>} warning - Protocol#warning.
  */
 
@@ -81,6 +97,11 @@ class Protocol extends EventEmitter {
          * @protected
          */
         this.callbacks = {};
+
+        // The active instances of each fault code, by the info of the
+        // instance, for example the node-ID of a lost heartbeat.
+        /** @private */
+        this._faultInstances = new Map();
     }
 
     /**
@@ -109,6 +130,10 @@ class Protocol extends EventEmitter {
      */
     stop() {
         this.started = false;
+
+        // A stopped module does not watch for faults. The owner of the
+        // module removes the faults that stay.
+        this._faultInstances.clear();
 
         /**
          * The module has been stopped.
@@ -165,6 +190,13 @@ class Protocol extends EventEmitter {
      * sets the error register and sends the fault as an emergency object.
      * Call clearFault() when the fault ends.
      *
+     * The emergency error code identifies the fault. The info is data
+     * about the fault. A module can report one code for different
+     * instances, for example a lost heartbeat of two nodes, with a
+     * different info for each instance. The module then emits one fault
+     * event, for the first instance, and one faultCleared event, when the
+     * last instance ends.
+     *
      * @param {number} code - emergency error code.
      * @param {Buffer} [info] - error info (up to 5 bytes).
      * @fires Protocol#fault
@@ -172,6 +204,16 @@ class Protocol extends EventEmitter {
      * @since 7.0.0
      */
     reportFault(code, info) {
+        let instances = this._faultInstances.get(code);
+        if (instances === undefined) {
+            instances = new Set();
+            this._faultInstances.set(code, instances);
+        }
+
+        instances.add(info ? info.toString('hex') : '');
+        if (instances.size > 1)
+            return;
+
         /**
          * The module found a fault.
          *
@@ -185,10 +227,10 @@ class Protocol extends EventEmitter {
     }
 
     /**
-     * Report that a fault ended.
+     * Report that an instance of a fault ended.
      *
-     * Use the code and the info of the reportFault() call, so that the
-     * owner of the module can find the fault.
+     * Use the code and the info of the reportFault() call. The fault ends
+     * when its last instance ends.
      *
      * @param {number} code - emergency error code of the fault.
      * @param {Buffer} [info] - error info of the fault.
@@ -197,6 +239,15 @@ class Protocol extends EventEmitter {
      * @since 7.0.0
      */
     clearFault(code, info) {
+        const instances = this._faultInstances.get(code);
+        if (!instances || !instances.delete(info ? info.toString('hex') : ''))
+            return;
+
+        if (instances.size > 0)
+            return;
+
+        this._faultInstances.delete(code);
+
         /**
          * A fault that the module found ended.
          *
@@ -223,12 +274,8 @@ class Protocol extends EventEmitter {
      * @since 7.0.0
      */
     reportWarning(code, message, cause) {
-        const warning = new Error(message);
-        warning.name = 'Warning';
-        warning.code = code;
-        warning.module = this.constructor.name;
-        if (cause !== undefined)
-            warning.cause = cause;
+        const warning = codedWarning(
+            code, message, this.constructor.name, cause);
 
         /**
          * The module ignored or dropped something, and continues.

@@ -90,7 +90,7 @@ describe('Sdo', function () {
                     data: value,
                 });
 
-                expect(server.getValue(0x3000)).to.deep.equal(value);
+                expect(server.od.getValue(0x3000)).to.deep.equal(value);
 
                 const result = await sdoUpload(client, {
                     nodeId: server.nodeId,
@@ -115,7 +115,7 @@ describe('Sdo', function () {
                 data: Buffer.from([0x34, 0x12]),
             });
 
-            expect(server.getValue(0x3000)).to.equal(0x1234);
+            expect(server.od.getValue(0x3000)).to.equal(0x1234);
 
             await sdoDownload(client, {
                 nodeId: server.nodeId,
@@ -163,8 +163,8 @@ describe('Sdo', function () {
                 data: 'sub-entry text',
             });
 
-            expect(server.getValue(0x3000, 1)).to.equal(0xBEEF);
-            expect(server.getValue(0x3000, 2)).to.equal('sub-entry text');
+            expect(server.od.getValue(0x3000, 1)).to.equal(0xBEEF);
+            expect(server.od.getValue(0x3000, 2)).to.equal('sub-entry text');
 
             // Sub-index 0 has the highest sub-index.
             const maxSubIndex = await sdoUpload(client, {
@@ -197,7 +197,7 @@ describe('Sdo', function () {
                         blockTransfer,
                     });
 
-                    expect(server.getRaw(0x2000), `download ${size}`)
+                    expect(server.od.getRaw(0x2000), `download ${size}`)
                         .to.deep.equal(data);
 
                     const result = await sdoUpload(client, {
@@ -289,9 +289,9 @@ describe('Sdo', function () {
                 expect(await upload(0x3004)).to.deep.equal(Buffer.alloc(0));
 
                 // The server did not change, and still serves transfers.
-                expect(server.getValue(0x3002)).to.equal(0);
+                expect(server.od.getValue(0x3002)).to.equal(0);
                 await download(0x3002, 15);
-                expect(server.getValue(0x3002)).to.equal(15);
+                expect(server.od.getValue(0x3002)).to.equal(15);
             });
         });
     }
@@ -338,7 +338,7 @@ describe('Sdo', function () {
                 };
 
                 await sdoDownload(client, { ...args, data: '' });
-                expect(server.getRaw(0x3000)).to.have.lengthOf(0);
+                expect(server.od.getRaw(0x3000)).to.have.lengthOf(0);
                 expect(await sdoUpload(client, args)).to.equal('');
             });
         }
@@ -371,7 +371,7 @@ describe('Sdo', function () {
                 expect(error.code.toString(16)).to.equal(code.toString(16));
             }
 
-            expect(server.getValue(0x3000)).to.equal(0x1234);
+            expect(server.od.getValue(0x3000)).to.equal(0x1234);
         });
 
         it('should use the size of the type if none is given', function () {
@@ -386,7 +386,7 @@ describe('Sdo', function () {
                 data: Buffer.from('2200300034120000', 'hex'),
             });
 
-            expect(server.getValue(0x3000)).to.equal(0x1234);
+            expect(server.od.getValue(0x3000)).to.equal(0x1234);
         });
 
         it('should abort a sub-index of a VAR', async function () {
@@ -404,7 +404,7 @@ describe('Sdo', function () {
 
         it('should end an upload with the last data segment', async function () {
             // 7 bytes fit in one segment.
-            server.setRaw(0x2000, 0, pattern(7));
+            server.od.setRaw(0x2000, 0, pattern(7));
 
             const messages = record(server, 'message');
             await sdoUpload(client, { nodeId: server.nodeId, index: 0x2000 });
@@ -539,6 +539,12 @@ describe('Sdo', function () {
             expect(stored).to.have.lengthOf(1);
         });
 
+        it('should reject a store without a listener', async function () {
+            const error = await command(0x1010, 'save');
+            expect(error).to.be.an.instanceof(SdoError);
+            expect(error.code).to.equal(SdoCode.READ_ONLY);
+        });
+
         it('should report a store that failed', async function () {
             server.sdoServer.addListener('storeParameters', () => {
                 throw new Error('disk full');
@@ -553,17 +559,17 @@ describe('Sdo', function () {
             server.sdoServer.addListener('storeParameters', () => {});
             server.sdoServer.addListener('restoreDefaultParameters', () => {});
 
-            server.setValue(0x2001, 0, 5);
+            server.od.setValue(0x2001, 0, 5);
             expect(await command(0x1010, 'save')).to.equal(null);
-            server.setValue(0x2001, 0, 6);
+            server.od.setValue(0x2001, 0, 6);
             await resetNode();
-            expect(server.getValue(0x2001)).to.equal(5);
+            expect(server.od.getValue(0x2001)).to.equal(5);
 
             // The default values become valid at the reset.
             expect(await command(0x1011, 'load')).to.equal(null);
-            expect(server.getValue(0x2001)).to.equal(5);
+            expect(server.od.getValue(0x2001)).to.equal(5);
             await resetNode();
-            expect(server.getValue(0x2001)).to.equal(1);
+            expect(server.od.getValue(0x2001)).to.equal(1);
         });
     });
 
@@ -627,7 +633,7 @@ describe('Sdo', function () {
                 timeout: 200,
             });
 
-            expect(b.getRaw(0x2000)).to.deep.equal(data);
+            expect(b.od.getRaw(0x2000)).to.deep.equal(data);
         });
 
         it('should send a lost upload segment again', async function () {
@@ -659,7 +665,7 @@ describe('Sdo', function () {
                 timeout: 200,
             });
 
-            expect(b.getRaw(0x2000)).to.deep.equal(data);
+            expect(b.od.getRaw(0x2000)).to.deep.equal(data);
         });
     });
 
@@ -701,7 +707,7 @@ describe('Sdo', function () {
             const results = await Promise.all(transfers);
             for (let i = 0; i < 4; ++i) {
                 expect(results[2 * i]).to.deep.equal(blockData(i));
-                expect(server.getRaw(0x3100 + i))
+                expect(server.od.getRaw(0x3100 + i))
                     .to.deep.equal(blockData(i + 4));
             }
         });
@@ -751,7 +757,7 @@ describe('Sdo', function () {
 
             for (const [i, device] of servers.entries()) {
                 expect(uploads[i]).to.deep.equal(blockData(device.nodeId));
-                expect(device.getRaw(0x3001))
+                expect(device.od.getRaw(0x3001))
                     .to.deep.equal(blockData(device.nodeId + 0x10));
             }
         });
@@ -801,7 +807,7 @@ describe('Sdo', function () {
 
             for (const [i, master] of clients.entries()) {
                 expect(uploads[i]).to.deep.equal(blockData(master.nodeId));
-                expect(device.getRaw(0x3100 + master.nodeId))
+                expect(device.od.getRaw(0x3100 + master.nodeId))
                     .to.deep.equal(blockData(master.nodeId + 0x10));
             }
         });
@@ -957,11 +963,29 @@ describe('Sdo', function () {
             await expect(sdoUpload(client, { index: 0x2000 }))
                 .to.be.rejectedWith(TypeError);
 
-            // The names of version 6
-            await expect(sdoUpload(client, { ...args, deviceId: 0xB }))
-                .to.be.rejectedWith(TypeError);
-            await expect(sdoUpload(client, { ...args, serverId: 0xB }))
-                .to.be.rejectedWith(TypeError);
+        });
+
+        it('should reject a transfer in the NMT state stopped', async function () {
+            client.nmt.sendInternalCommand(NmtCommand.ENTER_STOPPED);
+
+            await expect(sdoUpload(client, {
+                nodeId: server.nodeId,
+                index: 0x2000,
+            })).to.be.rejectedWith(SdoError)
+                .and.eventually.include({ code: SdoCode.DEVICE_STATE });
+        });
+
+        it('should reject the queued transfers when it stops', async function () {
+            const args = { nodeId: server.nodeId, index: 0x2000 };
+            const first = sdoUpload(client, args);
+            const second = sdoUpload(client, args);
+
+            client.nmt.sendInternalCommand(NmtCommand.ENTER_STOPPED);
+
+            await expect(first).to.be.rejectedWith(SdoError)
+                .and.eventually.include({ code: SdoCode.DEVICE_STATE });
+            await expect(second).to.be.rejectedWith(SdoError)
+                .and.eventually.include({ code: SdoCode.DEVICE_STATE });
         });
 
         it('should select an SDO with the SDO number', async function () {
@@ -971,7 +995,7 @@ describe('Sdo', function () {
             expect(parameter).to.include(
                 { sdoNumber: 1, nodeId: server.nodeId });
 
-            server.setRaw(0x2000, 0, Buffer.from([0x5A]));
+            server.od.setRaw(0x2000, 0, Buffer.from([0x5A]));
             const value = await sdoUpload(client, {
                 sdoNumber: 1,
                 index: 0x2000,
@@ -1060,7 +1084,7 @@ describe('Sdo', function () {
         });
 
         it('should read only one byte of the block size', async function () {
-            server.setRaw(0x2000, 0, pattern(100));
+            server.od.setRaw(0x2000, 0, pattern(100));
 
             // Block upload with a block size of 4 and a protocol switch
             // threshold of 21.

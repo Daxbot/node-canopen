@@ -13,9 +13,9 @@ const { Device, LssMode } = require('../../index.js');
  * @param {Device} device - Device object.
  */
 async function main(device) {
-    device.lss.switchModeGlobal(LssMode.CONFIGURATION);
-    await device.lss.configureNodeId(0x7f);
-    device.lss.switchModeGlobal(LssMode.OPERATION);
+    device.lssMaster.switchModeGlobal(LssMode.CONFIGURATION);
+    await device.lssMaster.configureNodeId(0x7f);
+    device.lssMaster.switchModeGlobal(LssMode.OPERATION);
 }
 
 if (require.main === module) {

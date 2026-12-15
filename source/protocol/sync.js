@@ -6,10 +6,10 @@
 
 const { Protocol } = require('./protocol');
 const { codedError } = require('../errors');
-const { ObjectDictionary } = require('../object_dictionary');
+const { ObjectDictionary } = require('../od');
 
-/** @import { CanFrame } from './protocol' */
-/** @import { DataObject } from '../object_dictionary' */
+/** @import { CanFrame, Fault } from './protocol' */
+/** @import { DataObject } from '../od' */
 
 /**
  * The events of Sync. Each property gives the arguments of the
@@ -20,10 +20,10 @@ const { ObjectDictionary } = require('../object_dictionary');
  * @property {Parameters<function(): void>} stop - Protocol#stop.
  * @property {Parameters<function(CanFrame): void>} message -
  * Protocol#message.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
- * - Protocol#fault.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
- * - Protocol#faultCleared.
+ * @property {Parameters<function(Fault): void>} fault -
+ * Protocol#fault.
+ * @property {Parameters<function(Fault): void>} faultCleared -
+ * Protocol#faultCleared.
  * @property {Parameters<function(Error): void>} warning - Protocol#warning.
  * @property {Parameters<function((number | undefined)): void>} sync -
  * Sync#sync.
@@ -47,8 +47,10 @@ class Sync extends Protocol {
     constructor(od) {
         super(od);
 
-        this.syncCounter = 0;
-        this.syncTimer = null;
+        /** @private */
+        this._syncCounter = 0;
+        /** @private */
+        this._syncTimer = null;
         /** @private */
         this._overflow = 0;
         /** @private */
@@ -248,16 +250,16 @@ class Sync extends Protocol {
 
         const cyclePeriod = entry.value;
         if(cyclePeriod > 0) {
-            this.syncTimer = setInterval(() => {
+            this._syncTimer = setInterval(() => {
                 if(!this._generate || !this._cobId)
                     return;
 
                 if(this._overflow > 0) {
-                    this.syncCounter += 1;
-                    if (this.syncCounter > this._overflow)
-                        this.syncCounter = 1;
+                    this._syncCounter += 1;
+                    if (this._syncCounter > this._overflow)
+                        this._syncCounter = 1;
 
-                    this.send(this._cobId, Buffer.from([this.syncCounter]));
+                    this.send(this._cobId, Buffer.from([this._syncCounter]));
                 }
                 else {
                     this.send(this._cobId, Buffer.alloc(0));
@@ -272,8 +274,8 @@ class Sync extends Protocol {
      * @private
      */
     _clear1006() {
-        clearInterval(this.syncTimer);
-        this.syncTimer = null;
+        clearInterval(this._syncTimer);
+        this._syncTimer = null;
     }
 
     /**

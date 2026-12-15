@@ -13,13 +13,13 @@ const { Device, LssMode } = require('../../index.js');
  *
  * @param {Device} device - Device object.
  * @param {number} nodeId - node-ID to assign.
- * @param {object} [options] - options for Lss#fastscan. The example gives
+ * @param {object} [options] - options for LssMaster#fastscan. The example gives
  * the time-out of the options to the other services too.
  */
 async function main(device, nodeId = 0x20, options = {}) {
     // LSS identify non-configured remote slave asks if a node has no
     // node-ID. It takes one time-out, and a scan takes many.
-    if (!await device.lss.identifyNonConfiguredRemoteSlave(options)) {
+    if (!await device.lssMaster.identifyNonConfiguredRemoteSlave(options)) {
         console.log('All nodes configured!');
         return;
     }
@@ -29,7 +29,7 @@ async function main(device, nodeId = 0x20, options = {}) {
     // all four parts of the LSS address takes about 130 time-outs. To
     // make the scan shorter, give the values that you know, for example
     // fastscan({ vendorId: 0x1234 }).
-    const result = await device.lss.fastscan(options);
+    const result = await device.lssMaster.fastscan(options);
     if (result === null) {
         console.log('All nodes configured!');
         return;
@@ -44,7 +44,7 @@ async function main(device, nodeId = 0x20, options = {}) {
     // LSS identify remote slave asks if a node has an LSS address in a
     // range. This range is all revisions and all serial-numbers of the
     // product, so the node that the scan found answers too.
-    const present = await device.lss.identifyRemoteSlave({
+    const present = await device.lssMaster.identifyRemoteSlave({
         vendorId: result.vendorId,
         productCode: result.productCode,
         revisionNumberLow: 0,
@@ -56,10 +56,10 @@ async function main(device, nodeId = 0x20, options = {}) {
 
     // Set the new node-ID.
     console.log(`Setting node-ID 0x${nodeId.toString(16)}`);
-    await device.lss.configureNodeId(nodeId);
+    await device.lssMaster.configureNodeId(nodeId);
 
     // Switch the selected node into operation mode.
-    device.lss.switchModeGlobal(LssMode.OPERATION);
+    device.lssMaster.switchModeGlobal(LssMode.OPERATION);
 }
 
 if (require.main === module) {

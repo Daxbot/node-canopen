@@ -39,7 +39,7 @@ async function main(device) {
                 return;
             }
 
-            device.setValue(0x2000, 0, ++count);
+            device.od.setValue(0x2000, 0, ++count);
         }, 100);
     });
 }

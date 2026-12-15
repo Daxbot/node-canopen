@@ -1,4 +1,4 @@
-const util = require('util');
+const util = require('node:util');
 
 /**
  * Time offset in milliseconds between January 1, 1970 and January 1, 1984.

@@ -5,3 +5,5 @@ examples/**/*.txt
 docs
 .vscode
 /types
+interop/out
+__pycache__

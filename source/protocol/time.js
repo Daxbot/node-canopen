@@ -5,14 +5,14 @@
  */
 
 const { Protocol } = require('./protocol');
-const { ObjectDictionary } = require('../object_dictionary');
+const { ObjectDictionary } = require('../od');
 const { DataType } = require('canopen-eds');
 const { codedError } = require('../errors');
 const rawToType = require('../functions/raw_to_type');
 const typeToRaw = require('../functions/type_to_raw');
 
-/** @import { CanFrame } from './protocol' */
-/** @import { DataObject } from '../object_dictionary' */
+/** @import { CanFrame, Fault } from './protocol' */
+/** @import { DataObject } from '../od' */
 
 /**
  * The events of Time. Each property gives the arguments of the
@@ -23,10 +23,10 @@ const typeToRaw = require('../functions/type_to_raw');
  * @property {Parameters<function(): void>} stop - Protocol#stop.
  * @property {Parameters<function(CanFrame): void>} message -
  * Protocol#message.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
- * - Protocol#fault.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
- * - Protocol#faultCleared.
+ * @property {Parameters<function(Fault): void>} fault -
+ * Protocol#fault.
+ * @property {Parameters<function(Fault): void>} faultCleared -
+ * Protocol#faultCleared.
  * @property {Parameters<function(Error): void>} warning - Protocol#warning.
  * @property {Parameters<function(Date): void>} time - Time#time.
  */

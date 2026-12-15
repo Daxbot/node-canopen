@@ -5,19 +5,21 @@
  */
 
 const { Protocol } = require('./protocol');
-const { EmcyCode } = require('./emcy');
+const { EmcyCode } = require('./constants/emcy');
 const { EdsError } = require('canopen-eds');
 const { codedError } = require('../errors');
-const { DataObject, ObjectDictionary } = require('../object_dictionary');
+const { DataObject, ObjectDictionary } = require('../od');
+const { parsePdo } = require('../pdo_parameter');
 
-/** @import { CanFrame } from './protocol' */
-/** @import { PdoParameter } from '../object_dictionary' */
+/** @import { CanFrame, Fault } from './protocol' */
+/** @import { PdoParameter } from '../od' */
 
 /**
  * Test for a TPDO communication parameter index.
  *
  * @param {number} index - object index.
  * @returns {boolean} true if the index is in 0x1800..0x19FF.
+ * @since 7.0.0
  * @private
  */
 function isTransmitIndex(index) {
@@ -30,6 +32,7 @@ function isTransmitIndex(index) {
  * @param {number} index - object index.
  * @returns {boolean} true if the index is in 0x1400..0x15FF or
  * 0x1800..0x19FF.
+ * @since 7.0.0
  * @private
  */
 function isCommIndex(index) {
@@ -42,6 +45,7 @@ function isCommIndex(index) {
  * @param {PdoParameter} pdo - PDO data.
  * @returns {boolean} true for a synchronous type (0..240), or for a TPDO
  * with the type synchronous RTR-only (252).
+ * @since 7.0.0
  * @private
  */
 function usesSync(pdo) {
@@ -61,6 +65,7 @@ function usesSync(pdo) {
  * @param {number} targetBit - first bit to write.
  * @param {number} length - number of bits to copy. Bits after the end of
  * either Buffer are not copied.
+ * @since 7.0.0
  * @private
  */
 function copyBits(source, sourceBit, target, targetBit, length) {
@@ -97,10 +102,10 @@ function copyBits(source, sourceBit, target, targetBit, length) {
  * @property {Parameters<function(): void>} stop - Protocol#stop.
  * @property {Parameters<function(CanFrame): void>} message -
  * Protocol#message.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} fault
- * - Protocol#fault.
- * @property {Parameters<function({ code: number, info: (Buffer | undefined) }): void>} faultCleared
- * - Protocol#faultCleared.
+ * @property {Parameters<function(Fault): void>} fault -
+ * Protocol#fault.
+ * @property {Parameters<function(Fault): void>} faultCleared -
+ * Protocol#faultCleared.
  * @property {Parameters<function(Error): void>} warning - Protocol#warning.
  * @property {Parameters<function(PdoParameter): void>} pdo - Pdo#pdo.
  */
@@ -124,22 +129,37 @@ class Pdo extends Protocol {
     constructor(od) {
         super(od);
 
-        this.receiveMap = {};
-        this.transmitMap = {};
-        this.eventTimers = {};
-        this.inhibitTimers = {};
         /** @private */
-        this.events = [];
-        this.syncTpdo = {};
-        this.syncRpdo = {};
-        this.syncData = {};
-        this.rtrData = {};
+        this._receiveMap = {};
         /** @private */
-        this.syncCobId = null;
-        this.updateFlags = {};
-        this.pendingWrites = {};
-        this.activePdos = {};
-        this.lengthFaults = {};
+        this._transmitMap = {};
+        /** @private */
+        this._eventTimers = {};
+        /** @private */
+        this._inhibitTimers = {};
+        /** @private */
+        this._events = [];
+        /** @private */
+        this._syncTpdo = {};
+        // The SYNC state of each synchronous TPDO, by COB-ID.
+        /** @private */
+        this._syncState = {};
+        /** @private */
+        this._syncRpdo = {};
+        /** @private */
+        this._syncData = {};
+        /** @private */
+        this._rtrData = {};
+        /** @private */
+        this._syncCobId = null;
+        /** @private */
+        this._updateFlags = {};
+        /** @private */
+        this._pendingWrites = {};
+        /** @private */
+        this._activePdos = {};
+        /** @private */
+        this._lengthFaults = {};
     }
 
     /**
@@ -163,7 +183,7 @@ class Pdo extends Protocol {
                 throw new TypeError('cobId must be an integer');
 
             tag = `with COB-ID 0x${pdoNumber.cobId.toString(16)}`;
-            pdo = this.transmitMap[pdoNumber.cobId];
+            pdo = this._transmitMap[pdoNumber.cobId];
         }
         else {
             if (!Number.isInteger(pdoNumber)
@@ -174,7 +194,7 @@ class Pdo extends Protocol {
             }
 
             tag = `number ${pdoNumber}`;
-            pdo = Object.values(this.transmitMap)
+            pdo = Object.values(this._transmitMap)
                 .find((p) => p.pdoNumber === pdoNumber);
         }
 
@@ -212,7 +232,7 @@ class Pdo extends Protocol {
                 throw new TypeError('cobId must be an integer');
 
             tag = `with COB-ID 0x${pdoNumber.cobId.toString(16)}`;
-            pdo = this.receiveMap[pdoNumber.cobId];
+            pdo = this._receiveMap[pdoNumber.cobId];
         }
         else {
             if (!Number.isInteger(pdoNumber)
@@ -223,7 +243,7 @@ class Pdo extends Protocol {
             }
 
             tag = `number ${pdoNumber}`;
-            pdo = Object.values(this.receiveMap)
+            pdo = Object.values(this._receiveMap)
                 .find((p) => p.pdoNumber === pdoNumber);
         }
 
@@ -244,6 +264,7 @@ class Pdo extends Protocol {
      *
      * @param {PdoParameter} pdo - PDO data.
      * @returns {Buffer} the PDO data.
+     * @since 7.0.0
      * @private
      */
     _readPdo(pdo) {
@@ -264,6 +285,7 @@ class Pdo extends Protocol {
      * @param {Buffer} [data] - the data to send. The default is the data
      * of the mapped objects now.
      * @fires Protocol#message
+     * @since 7.0.0
      * @private
      */
     _writePdo(pdo, data) {
@@ -276,6 +298,7 @@ class Pdo extends Protocol {
      * @param {PdoParameter} pdo - PDO data.
      * @param {Buffer} data - the RPDO data.
      * @fires Pdo#pdo
+     * @since 7.0.0
      * @private
      */
     _applyRpdo(pdo, data) {
@@ -314,11 +337,11 @@ class Pdo extends Protocol {
             this.addOdCallback('newEntry', (obj) => this._addEntry(obj));
             this.addOdCallback('removeEntry', (obj) => this._removeEntry(obj));
 
-            this.receiveMap = {};
-            this.transmitMap = {};
-            this.activePdos = {};
-            this.syncData = {};
-            this.rtrData = {};
+            this._receiveMap = {};
+            this._transmitMap = {};
+            this._activePdos = {};
+            this._syncData = {};
+            this._rtrData = {};
 
             for (const pdo of this.od.getReceivePdos())
                 this._startPdo(pdo);
@@ -367,7 +390,7 @@ class Pdo extends Protocol {
                     this._unwatchPdo(entry);
             }
 
-            for (const pdo of Object.values(this.activePdos))
+            for (const pdo of Object.values(this._activePdos))
                 this._stopPdo(pdo);
 
             super.stop();
@@ -394,77 +417,78 @@ class Pdo extends Protocol {
             return;
         }
 
-        if ((id & 0x7FF) === this.syncCobId) {
+        if ((id & 0x7FF) === this._syncCobId) {
             // The data of a synchronous RPDO that came before this SYNC
             // goes to the mapped objects now.
-            for (const pdo of Object.values(this.syncRpdo)) {
-                const rpdoData = this.syncData[pdo.cobId];
+            for (const pdo of Object.values(this._syncRpdo)) {
+                const rpdoData = this._syncData[pdo.cobId];
                 if (rpdoData) {
-                    delete this.syncData[pdo.cobId];
+                    delete this._syncData[pdo.cobId];
                     this._applyRpdo(pdo, rpdoData);
                 }
             }
 
             // The counter is optional. It is the first byte of the data.
             const counter = (data.length > 0) ? data[0] : null;
-            for (const pdo of Object.values(this.syncTpdo)) {
+            for (const pdo of Object.values(this._syncTpdo)) {
                 if (pdo.transmissionType === 252) {
                     // Synchronous RTR-only: keep the data of this SYNC
                     // until a remote frame asks for it.
-                    this.rtrData[pdo.cobId] = this._readPdo(pdo);
+                    this._rtrData[pdo.cobId] = this._readPdo(pdo);
                     continue;
                 }
 
-                if (!pdo.started) {
+                const state = this._syncState[pdo.cobId];
+                if (!state.started) {
                     // The SYNC with a counter equal to the SYNC start
                     // value is the first SYNC. If SYNC has no counter,
                     // then the SYNC start value is ignored.
                     if (counter !== null && counter !== pdo.syncStart)
                         continue;
 
-                    pdo.started = true;
-                    pdo.counter = 0;
+                    state.started = true;
+                    state.counter = 0;
                 }
 
                 if (pdo.transmissionType === 0) {
                     // Acyclic - send only if data changed
-                    if (this.updateFlags[pdo.cobId]) {
-                        this.updateFlags[pdo.cobId] = false;
+                    if (this._updateFlags[pdo.cobId]) {
+                        this._updateFlags[pdo.cobId] = false;
                         this._writePdo(pdo);
                     }
                 }
-                else if (++pdo.counter >= pdo.transmissionType) {
+                else if (++state.counter >= pdo.transmissionType) {
                     // Cyclic - send every 'n' sync objects
                     this._writePdo(pdo);
-                    pdo.counter = 0;
+                    state.counter = 0;
                 }
             }
             return;
         }
 
-        const pdo = this.receiveMap[id];
+        const pdo = this._receiveMap[id];
         if(pdo) {
             // A PDO that is shorter than its mapping is not processed.
             if (data.length < pdo.dataSize) {
                 // Report the fault once, until a good PDO arrives.
-                if (!this.lengthFaults[id]) {
-                    this.lengthFaults[id] = true;
+                if (!this._lengthFaults[id]) {
+                    this._lengthFaults[id] = true;
                     this.reportFault(
                         EmcyCode.PDO_LENGTH, this._lengthFaultInfo(id));
                 }
                 return;
             }
 
-            if (this.lengthFaults[id]) {
-                delete this.lengthFaults[id];
+            if (this._lengthFaults[id]) {
+                delete this._lengthFaults[id];
                 this.clearFault(
                     EmcyCode.PDO_LENGTH, this._lengthFaultInfo(id));
             }
 
-            if (this.syncRpdo[id]) {
+            if (this._syncRpdo[id]) {
                 // A synchronous RPDO waits for the next SYNC. A later RPDO
                 // replaces the data.
-                this.syncData[id] = Buffer.from(data);
+                this._syncData[id] = Buffer.from(data);
                 return;
             }
 
@@ -477,17 +501,18 @@ class Pdo extends Protocol {
      *
      * @param {number} cobId - COB-ID of the remote frame.
      * @fires Protocol#message
+     * @since 7.0.0
      * @private
      */
     _receiveRequest(cobId) {
-        const pdo = this.transmitMap[cobId];
+        const pdo = this._transmitMap[cobId];
         if (!pdo || !pdo.rtrAllowed)
             return;
 
         // Synchronous RTR-only sends the data of the last SYNC. Each other
         // type sends the data of the mapped objects now.
         if (pdo.transmissionType === 252)
-            this._writePdo(pdo, this.rtrData[cobId]);
+            this._writePdo(pdo, this._rtrData[cobId]);
         else
             this._writePdo(pdo);
     }
@@ -533,6 +558,7 @@ class Pdo extends Protocol {
      * Listen for writes to a PDO communication parameter.
      *
      * @param {DataObject} entry - PDO communication parameter.
+     * @since 7.0.0
      * @private
      */
     _watchPdo(entry) {
@@ -547,6 +573,7 @@ class Pdo extends Protocol {
      * Stop listening for writes to a PDO communication parameter.
      *
      * @param {DataObject} entry - PDO communication parameter.
+     * @since 7.0.0
      * @private
      */
     _unwatchPdo(entry) {
@@ -563,6 +590,7 @@ class Pdo extends Protocol {
      * stopped until a later write makes it complete.
      *
      * @param {number} index - PDO communication parameter index.
+     * @since 7.0.0
      * @private
      */
     _refreshPdo(index) {
@@ -572,7 +600,7 @@ class Pdo extends Protocol {
             // there, for example while addTransmitPdo() adds its entries.
             // This is not a configuration error, so it gives no warning.
             if (this.od.getEntry(index) && this.od.getEntry(index + 0x200))
-                pdo = this.od._parsePdo(index);
+                pdo = parsePdo(this.od, index);
         }
         catch (e) {
             if (!(e instanceof EdsError))
@@ -582,7 +610,7 @@ class Pdo extends Protocol {
                 `PDO 0x${index.toString(16)} is not in use: ${e.message}`, e);
         }
 
-        const current = this.activePdos[index];
+        const current = this._activePdos[index];
         if (current)
             this._stopPdo(current);
 
@@ -594,13 +622,14 @@ class Pdo extends Protocol {
      * Start an RPDO or a TPDO.
      *
      * @param {PdoParameter} pdo - PDO data.
+     * @since 7.0.0
      * @private
      */
     _startPdo(pdo) {
         const name = (isTransmitIndex(pdo.index) ? 'TPDO' : 'RPDO')
             + ` 0x${pdo.cobId.toString(16)}`;
 
-        if (usesSync(pdo) && this.syncCobId === null) {
+        if (usesSync(pdo) && this._syncCobId === null) {
             this.reportWarning('ERR_PDO_NO_SYNC',
                 `${name} has the synchronous transmission type `
                 + `${pdo.transmissionType}, but 0x1005 (COB-ID SYNC) is `
@@ -616,7 +645,7 @@ class Pdo extends Protocol {
                 + 'not permit RTR');
         }
 
-        this.activePdos[pdo.index] = pdo;
+        this._activePdos[pdo.index] = pdo;
         if (isTransmitIndex(pdo.index))
             this._addTpdo(pdo);
         else
@@ -627,10 +656,11 @@ class Pdo extends Protocol {
      * Stop an RPDO or a TPDO.
      *
      * @param {PdoParameter} pdo - PDO data.
+     * @since 7.0.0
      * @private
      */
     _stopPdo(pdo) {
-        delete this.activePdos[pdo.index];
+        delete this._activePdos[pdo.index];
         if (isTransmitIndex(pdo.index))
             this._removeTpdo(pdo);
         else
@@ -649,7 +679,7 @@ class Pdo extends Protocol {
         const cobId = value & 0x7FF;
 
         if(rtr !== 0x1)
-            this.syncCobId = cobId;
+            this._syncCobId = cobId;
         else
             this._clear1005();
     }
@@ -660,7 +690,7 @@ class Pdo extends Protocol {
      * @private
      */
     _clear1005() {
-        this.syncCobId = null;
+        this._syncCobId = null;
     }
 
     /**
@@ -668,6 +698,7 @@ class Pdo extends Protocol {
      *
      * @param {number} cobId - COB-ID of the PDO.
      * @returns {Buffer} the COB-ID as error info.
+     * @since 7.0.0
      * @private
      */
     _lengthFaultInfo(cobId) {
@@ -683,9 +714,9 @@ class Pdo extends Protocol {
      * @private
      */
     _addRpdo(pdo) {
-        this.receiveMap[pdo.cobId] = pdo;
+        this._receiveMap[pdo.cobId] = pdo;
         if (usesSync(pdo))
-            this.syncRpdo[pdo.cobId] = pdo;
+            this._syncRpdo[pdo.cobId] = pdo;
     }
 
     /**
@@ -695,13 +726,13 @@ class Pdo extends Protocol {
      * @private
      */
     _removeRpdo(pdo) {
-        delete this.receiveMap[pdo.cobId];
-        delete this.syncRpdo[pdo.cobId];
-        delete this.syncData[pdo.cobId];
+        delete this._receiveMap[pdo.cobId];
+        delete this._syncRpdo[pdo.cobId];
+        delete this._syncData[pdo.cobId];
 
         // A PDO that is not in use has no fault.
-        if (this.lengthFaults[pdo.cobId]) {
-            delete this.lengthFaults[pdo.cobId];
+        if (this._lengthFaults[pdo.cobId]) {
+            delete this._lengthFaults[pdo.cobId];
             this.clearFault(
                 EmcyCode.PDO_LENGTH, this._lengthFaultInfo(pdo.cobId));
         }
@@ -714,31 +745,34 @@ class Pdo extends Protocol {
      * @private
      */
     _addTpdo(pdo) {
-        this.transmitMap[pdo.cobId] = pdo;
+        this._transmitMap[pdo.cobId] = pdo;
 
         if (pdo.transmissionType === 252) {
             // Synchronous RTR-only. Each SYNC takes the data, and a remote
             // frame sends it. Until the first SYNC, the data is the data
             // at the start.
-            this.rtrData[pdo.cobId] = this._readPdo(pdo);
-            this.syncTpdo[pdo.cobId] = pdo;
+            this._rtrData[pdo.cobId] = this._readPdo(pdo);
+            this._syncTpdo[pdo.cobId] = pdo;
         }
         else if (pdo.transmissionType < 0xF1) {
             // Sent on SYNC
-            if (!pdo.syncStart) {
-                pdo.started = true;
-                pdo.counter = 0;
-            }
+            // The state of the PDO is kept apart from the PdoParameter,
+            // which the pdo event gives to the application. A PDO that
+            // has a SYNC start value waits for that SYNC counter.
+            this._syncState[pdo.cobId] = {
+                started: !pdo.syncStart,
+                counter: 0,
+            };
 
-            this.syncTpdo[pdo.cobId] = pdo;
+            this._syncTpdo[pdo.cobId] = pdo;
 
             if (pdo.transmissionType === 0) {
                 // Acyclic - remember that the data changed
-                this.updateFlags[pdo.cobId] = false;
+                this._updateFlags[pdo.cobId] = false;
                 for (const obj of pdo.dataObjects) {
                     const key = pdo.cobId.toString(16) + ':' + obj.key;
                     const callback = () => {
-                        this.updateFlags[pdo.cobId] = true;
+                        this._updateFlags[pdo.cobId] = true;
                     };
 
                     this.addUpdateCallback(obj, callback, key);
@@ -758,14 +792,14 @@ class Pdo extends Protocol {
                 this._writePdo(pdo);
 
                 // The event timer starts again with each PDO.
-                if (this.eventTimers[cobId])
-                    this.eventTimers[cobId].refresh();
+                if (this._eventTimers[cobId])
+                    this._eventTimers[cobId].refresh();
 
                 if (inhibitTime > 0) {
                     // Do not send again before the inhibit time ends.
                     inhibited = true;
-                    this.inhibitTimers[cobId] = setTimeout(() => {
-                        delete this.inhibitTimers[cobId];
+                    this._inhibitTimers[cobId] = setTimeout(() => {
+                        delete this._inhibitTimers[cobId];
                         inhibited = false;
                         if (waiting) {
                             waiting = false;
@@ -781,19 +815,19 @@ class Pdo extends Protocol {
                     return;
                 }
 
-                if (this.pendingWrites[cobId])
+                if (this._pendingWrites[cobId])
                     return;
 
                 // Wait until the current task ends, so that changes made
                 // together go out in one message.
-                this.pendingWrites[cobId] = setImmediate(() => {
-                    delete this.pendingWrites[cobId];
+                this._pendingWrites[cobId] = setImmediate(() => {
+                    delete this._pendingWrites[cobId];
                     send();
                 });
             };
 
             if (pdo.eventTime > 0)
-                this.eventTimers[cobId] = setInterval(request, pdo.eventTime);
+                this._eventTimers[cobId] = setInterval(request, pdo.eventTime);
 
             for (const obj of pdo.dataObjects) {
                 const key = cobId.toString(16) + ':' + obj.key;
@@ -809,16 +843,17 @@ class Pdo extends Protocol {
      * @private
      */
     _removeTpdo(pdo) {
-        delete this.rtrData[pdo.cobId];
+        delete this._rtrData[pdo.cobId];
 
         if (pdo.transmissionType === 252) {
-            delete this.syncTpdo[pdo.cobId];
+            delete this._syncTpdo[pdo.cobId];
         }
         else if (pdo.transmissionType < 0xF1) {
-            delete this.syncTpdo[pdo.cobId];
+            delete this._syncTpdo[pdo.cobId];
+            delete this._syncState[pdo.cobId];
 
             if (pdo.transmissionType === 0) {
-                delete this.updateFlags[pdo.cobId];
+                delete this._updateFlags[pdo.cobId];
                 for (const obj of pdo.dataObjects) {
                     const key = pdo.cobId.toString(16) + ':' + obj.key;
                     this.removeUpdateCallback(obj, key);
@@ -826,14 +861,14 @@ class Pdo extends Protocol {
             }
         }
         else if (pdo.transmissionType >= 0xFE) {
-            clearInterval(this.eventTimers[pdo.cobId]);
-            delete this.eventTimers[pdo.cobId];
+            clearInterval(this._eventTimers[pdo.cobId]);
+            delete this._eventTimers[pdo.cobId];
 
-            clearTimeout(this.inhibitTimers[pdo.cobId]);
-            delete this.inhibitTimers[pdo.cobId];
+            clearTimeout(this._inhibitTimers[pdo.cobId]);
+            delete this._inhibitTimers[pdo.cobId];
 
-            clearImmediate(this.pendingWrites[pdo.cobId]);
-            delete this.pendingWrites[pdo.cobId];
+            clearImmediate(this._pendingWrites[pdo.cobId]);
+            delete this._pendingWrites[pdo.cobId];
 
             for (const obj of pdo.dataObjects) {
                 const key = pdo.cobId.toString(16) + ':' + obj.key;
@@ -841,7 +876,7 @@ class Pdo extends Protocol {
             }
         }
 
-        delete this.transmitMap[pdo.cobId];
+        delete this._transmitMap[pdo.cobId];
     }
 
     /**
@@ -856,6 +891,11 @@ class Pdo extends Protocol {
          * New Pdo data is available. The device received an RPDO that
          * changed the value of a mapped object.
          *
+         * PDOs exist only in the NMT state operational. In the other
+         * states the device ignores a received RPDO, and this event does
+         * not occur.
+         *
+         * @see CiA301 "NMT state Pre-operational" (§7.3.2.2.2)
          * @event Pdo#pdo
          * @type {PdoParameter}
          */

@@ -1,6 +1,6 @@
 {
   "name": "canopen",
-  "version": "7.0.0",
+  "version": "8.0.0",
   "description": "CANopen implementation for Javascript",
   "main": "index.js",
   "types": "types/index.d.ts",
@@ -14,9 +14,10 @@
   "scripts": {
     "test": "mocha ./test/test*.js ./test/functions/test*.js ./test/protocol/test*.js",
     "test:examples": "mocha ./test/examples/test*.js",
+    "test:interop": "interop/run.sh",
     "test:types": "npm run types && tsc -p test/types/tsconfig.json",
     "jsdoc": "jsdoc -c .jsdoc.json -R README.md source",
-    "lint": "eslint index.js examples source test",
+    "lint": "eslint index.js examples interop source test",
     "lint:fix": "npm run lint -- --fix",
     "types": "tsc -p tsconfig.json",
     "prepack": "npm run types"
@@ -36,8 +37,8 @@
     "can-bus"
   ],
   "dependencies": {
-    "canopen-eds": "^0.8.0",
-    "canopen-xdd": "^0.4.7"
+    "canopen-eds": "^0.8.1",
+    "canopen-xdd": "^0.5.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

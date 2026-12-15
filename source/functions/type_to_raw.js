@@ -1,7 +1,7 @@
 const { DataType } = require('canopen-eds');
 const { dateToTime } = require('./date');
 
-/** @import { DataValue } from '../object_dictionary' */
+/** @import { DataValue } from '../data_object' */
 
 /**
  * Convert a string to a Buffer.
@@ -43,6 +43,7 @@ function dateToRaw(value) {
  * @returns {Buffer} converted Buffer.
  * @throws {TypeError} if the value is not a number of milliseconds.
  * @see CiA301 "Time difference" (§7.1.6.6)
+ * @since 7.0.0
  * @private
  */
 function durationToRaw(value) {

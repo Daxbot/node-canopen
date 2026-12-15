@@ -5,56 +5,38 @@
  */
 
 // External modules
-const EventEmitter = require('events');
-const path = require('path');
-const fs = require('fs');
+const EventEmitter = require('node:events');
+const path = require('node:path');
+const fs = require('node:fs');
 
 const { ObjectType, AccessType, DataType, Eds, EdsError, parseEds } = require('canopen-eds');
 const { parseXdd } = require('canopen-xdd');
 
 // Local modules
 const rawToType = require('./functions/raw_to_type');
-const typeToRaw = require('./functions/type_to_raw');
+const { DataObject } = require('./data_object');
+const {
+    checkMappingSize,
+    addPdoMapping,
+    parsePdo,
+} = require('./pdo_parameter');
+const {
+    parseSdoServerParameter,
+    parseSdoClientParameter,
+} = require('./sdo_parameter');
+const {
+    copyModel,
+    resolveDefault,
+    isModel,
+    modelToEntry,
+    entryToModel,
+    parameterRaw,
+    applyParameterValue,
+    loadSubIndex0,
+} = require('./eds');
 
 /** @import { EdsFileInfo, EdsDeviceInfo, EdsDeviceComissioning } from 'canopen-eds' */
-
-/**
- * The value of a data object. The data type of the object gives the type
- * of the value:
- * - boolean for BOOLEAN.
- * - number for the integer types up to 48 bits, for the REAL types and for
- *   TIME_DIFFERENCE (milliseconds).
- * - bigint for the integer types of 56 and 64 bits.
- * - string for VISIBLE_STRING and UNICODE_STRING.
- * - Date for TIME_OF_DAY.
- * - Buffer for OCTET_STRING, DOMAIN and all other types.
- *
- * @typedef {number | bigint | string | boolean | Date | Buffer} DataValue
- */
-
-/**
- * The data to create a {@link DataObject}.
- *
- * @typedef {object} DataObjectData
- * @property {string} parameterName - name of the data object.
- * @property {ObjectType} [objectType] - object type (default VAR).
- * @property {DataType} [dataType] - data type. It is mandatory for the
- * object types VAR and DEFTYPE, and for a compact ARRAY or RECORD. The
- * default for a DOMAIN is the data type DOMAIN.
- * @property {AccessType} [accessType] - access restrictions (default
- * READ_WRITE).
- * @property {number} [lowLimit] - minimum value.
- * @property {number} [highLimit] - maximum value.
- * @property {boolean} [pdoMapping] - enable PDO mapping (default false).
- * @property {boolean} [compactSubObj] - use the compact sub-object format.
- * Only an ARRAY, a RECORD or a DEFSTRUCT can have it.
- * @property {number | bigint | string | boolean | Date} [defaultValue] -
- * default value. A string can have a $NODEID term, for example
- * "$NODEID+0x600".
- * @property {number} [scaleFactor] - multiplier for numeric types.
- * @property {number} [objFlags] - object flags.
- * @see CiA306 "Object descriptions" (§4.6.3)
- */
+/** @import { DataValue, DataObjectData } from './data_object' */
 
 /**
  * The flags of object 0x1001 (Error register).
@@ -153,412 +135,6 @@ const typeToRaw = require('./functions/type_to_raw');
  */
 
 /**
- * Copy a model object. A model holds only plain objects, arrays and
- * primitive values.
- *
- * @param {*} value - the value to copy.
- * @returns {*} the copy.
- * @private
- */
-function copyModel(value) {
-    if (Array.isArray(value))
-        return value.map(copyModel);
-
-    if (value !== null && typeof value === 'object') {
-        const copy = {};
-        for (const [key, item] of Object.entries(value))
-            copy[key] = copyModel(item);
-
-        return copy;
-    }
-
-    return value;
-}
-
-/**
- * The integer data types that a JavaScript number cannot hold. Their values
- * are bigint.
- *
- * @type {Set<DataType>}
- * @private
- */
-const BIGINT_TYPES = new Set([
-    DataType.INTEGER56, DataType.INTEGER64,
-    DataType.UNSIGNED56, DataType.UNSIGNED64,
-]);
-
-/**
- * The integer data types.
- *
- * @type {Set<DataType>}
- * @private
- */
-const INTEGER_TYPES = new Set([
-    DataType.INTEGER8, DataType.INTEGER16, DataType.INTEGER24,
-    DataType.INTEGER32, DataType.INTEGER40, DataType.INTEGER48,
-    DataType.UNSIGNED8, DataType.UNSIGNED16, DataType.UNSIGNED24,
-    DataType.UNSIGNED32, DataType.UNSIGNED40, DataType.UNSIGNED48,
-    ...BIGINT_TYPES,
-]);
-
-/**
- * Parse an integer as CiA 306 writes it: decimal, hexadecimal with a 0x
- * prefix, or octal with a leading 0. For example 10, 0xA and 012 are the
- * same number. A sign can come first.
- *
- * @param {string} text - the integer text.
- * @returns {bigint | null} the integer, or null if the text is not an
- * integer.
- * @see CiA306 "Entry value interpretation" (§4.3)
- * @private
- */
-function parseEdsInteger(text) {
-    const match = String(text).trim()
-        .match(/^([+-]?)\s*(0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)$/i);
-
-    if (!match)
-        return null;
-
-    let digits = match[2];
-    if (/^0[0-7]+$/.test(digits))
-        digits = '0o' + digits.slice(1);
-
-    const value = BigInt(digits);
-    return (match[1] === '-') ? -value : value;
-}
-
-/**
- * Convert the text of a value in an EDS file to a value of the data type.
- *
- * - An integer can be decimal, hexadecimal or octal. A BOOLEAN is an
- *   integer, 0 for false. The text "true" and "false" is also accepted.
- * - An OCTET_STRING or a DOMAIN is a sequence of hexadecimal bytes with no
- *   0x prefix, for example 01a1053c. Other text is kept as the characters.
- * - A value with a $NODEID term is kept as text. See resolveDefault.
- *
- * A value that is not text is returned as it is.
- *
- * @param {*} text - the value from the model.
- * @param {DataType} dataType - data type of the object.
- * @returns {*} the value, or undefined for empty text.
- * @see CiA306 "Entry value interpretation" (§4.3)
- * @private
- */
-function parseEdsValue(text, dataType) {
-    if (typeof text !== 'string')
-        return text;
-
-    const trimmed = text.trim();
-    if (trimmed === '')
-        return undefined;
-
-    if (/\$NODEID/i.test(trimmed))
-        return trimmed;
-
-    if (dataType === DataType.BOOLEAN) {
-        if (/^true$/i.test(trimmed))
-            return true;
-        if (/^false$/i.test(trimmed))
-            return false;
-
-        const value = parseEdsInteger(trimmed);
-        return (value === null) ? text : value !== 0n;
-    }
-
-    if (INTEGER_TYPES.has(dataType)) {
-        const value = parseEdsInteger(trimmed);
-        if (value === null)
-            return text;
-
-        return BIGINT_TYPES.has(dataType) ? value : Number(value);
-    }
-
-    if (dataType === DataType.REAL32 || dataType === DataType.REAL64) {
-        const value = Number(trimmed);
-        return Number.isNaN(value) ? text : value;
-    }
-
-    if (dataType === DataType.OCTET_STRING || dataType === DataType.DOMAIN) {
-        if (/^([0-9a-f]{2})*$/i.test(trimmed))
-            return Buffer.from(trimmed, 'hex');
-
-        return Buffer.from(text);
-    }
-
-    return text;
-}
-
-/**
- * Convert a value of a data object to the text of an EDS file. This is the
- * reverse of parseEdsValue.
- *
- * @param {*} value - the value.
- * @param {DataType} dataType - data type of the object.
- * @returns {string} the text.
- * @see CiA306 "Entry value interpretation" (§4.3)
- * @private
- */
-function formatEdsValue(value, dataType) {
-    if (dataType === DataType.BOOLEAN) {
-        if (typeof value === 'string')
-            value = parseEdsValue(value, dataType);
-
-        if (typeof value !== 'string')
-            return value ? '1' : '0';
-    }
-
-    if (Buffer.isBuffer(value))
-        return value.toString('hex');
-
-    if (value instanceof Date)
-        return value.toISOString();
-
-    return String(value);
-}
-
-/**
- * Return true if two values of a data object are equal.
- *
- * @param {*} a - first value.
- * @param {*} b - second value.
- * @returns {boolean} true if the values are equal.
- * @private
- */
-function sameValue(a, b) {
-    if (Buffer.isBuffer(a) && Buffer.isBuffer(b))
-        return a.equals(b);
-
-    return a === b;
-}
-
-/**
- * Replace the $NODEID term of a default value with the node id.
- *
- * A default value can be a sum of integers and one $NODEID term, for example
- * "$NODEID+0x600". A value that has no $NODEID term is returned as it is.
- *
- * @param {*} value - default value.
- * @param {number} nodeId - node id, or 0 if the node has no id.
- * @returns {*} the default value to convert to raw data.
- * @see CiA306 "Object descriptions" (§4.6.3)
- * @private
- */
-function resolveDefault(value, nodeId) {
-    if (typeof value !== 'string' || !/\$NODEID/i.test(value))
-        return value;
-
-    let sum = 0;
-    for (const term of value.split('+')) {
-        if (/^\s*\$NODEID\s*$/i.test(term)) {
-            sum += nodeId || 0;
-            continue;
-        }
-
-        const integer = parseEdsInteger(term);
-        sum += (integer === null) ? NaN : Number(integer);
-    }
-
-    if (Number.isNaN(sum))
-        throw new EdsError(`bad default value (${value})`);
-
-    return sum;
-}
-
-/**
- * Return true if a value looks like a canopen-eds model object.
- *
- * @param {*} value - value to test.
- * @returns {boolean} true if value has an objects map.
- * @private
- */
-function isModel(value) {
-    return value !== null && typeof value === 'object'
-        && value.objects !== null && typeof value.objects === 'object';
-}
-
-/**
- * Convert the LowLimit or HighLimit text of a model entry to a number.
- *
- * A limit that is not a number, for example a $NODEID formula, gives
- * undefined, and the entry then has no limit.
- *
- * @param {string | number} [limit] - limit from the model.
- * @returns {number | undefined} the limit, or undefined.
- * @private
- */
-function parseLimit(limit) {
-    if (typeof limit !== 'string')
-        return limit ?? undefined;
-
-    // An integer can be hexadecimal or octal (CiA 306). Any other text,
-    // for example the limit of a REAL, is read as a number.
-    const integer = parseEdsInteger(limit);
-    const value = (integer !== null)
-        ? Number(integer)
-        : Number(limit.trim() || NaN);
-
-    return Number.isNaN(value) ? undefined : value;
-}
-
-/**
- * Convert the Factor text of a model entry to a scale factor.
- *
- * @param {string | number} [factor] - factor from the model.
- * @returns {number | undefined} the scale factor, or undefined if there is
- * none or it is not a number that is not 0.
- * @private
- */
-function parseFactor(factor) {
-    if (factor === undefined || factor === null || factor === '')
-        return undefined;
-
-    const value = Number(factor);
-    return (Number.isFinite(value) && value !== 0) ? value : undefined;
-}
-
-/**
- * Convert an entry of a canopen-eds model to {@link DataObject} creation data.
- *
- * The model has fields that DataObject does not accept for every object type,
- * for example pdoMapping on a DOMAIN. This function passes only the fields
- * that apply to the object type, and leaves out fields that are not set.
- *
- * The default value is converted from the text of the EDS file to a value of
- * the data type (see parseEdsValue). The Factor key gives the scale factor.
- *
- * @param {object} entry - model entry.
- * @returns {DataObjectData} DataObject creation data.
- * @private
- */
-function modelToEntry(entry) {
-    const objectType = entry.objectType || ObjectType.VAR;
-    const data = {
-        parameterName: entry.parameterName,
-        objectType,
-        objFlags: entry.objFlags,
-    };
-
-    switch (objectType) {
-        case ObjectType.DEFTYPE:
-        case ObjectType.VAR:
-            data.dataType = entry.dataType;
-            data.accessType = entry.accessType;
-            data.defaultValue = parseEdsValue(
-                entry.defaultValue, entry.dataType);
-            data.pdoMapping = entry.pdoMapping;
-            data.lowLimit = parseLimit(entry.lowLimit);
-            data.highLimit = parseLimit(entry.highLimit);
-            data.scaleFactor = parseFactor(entry.factor);
-            break;
-        case ObjectType.DOMAIN:
-            data.dataType = entry.dataType;
-            data.accessType = entry.accessType;
-            data.defaultValue = parseEdsValue(
-                entry.defaultValue, entry.dataType || DataType.DOMAIN);
-            break;
-        case ObjectType.DEFSTRUCT:
-        case ObjectType.ARRAY:
-        case ObjectType.RECORD:
-            if (entry.compactSubObj) {
-                data.compactSubObj = entry.compactSubObj;
-                data.dataType = entry.dataType;
-                data.accessType = entry.accessType;
-                data.defaultValue = parseEdsValue(
-                    entry.defaultValue, entry.dataType);
-                data.pdoMapping = entry.pdoMapping;
-            }
-            break;
-    }
-
-    for (const [key, value] of Object.entries(data)) {
-        if (value === undefined)
-            delete data[key];
-    }
-
-    return data;
-}
-
-/**
- * Convert a {@link DataObject} to an entry of a canopen-eds model.
- *
- * The fields of the original model entry that DataObject does not use, for
- * example storageLocation, are kept.
- *
- * For a DCF file, the ParameterValue is the current value of the object. An
- * object that has its default value gets no ParameterValue.
- *
- * @param {DataObject} obj - the DataObject to convert.
- * @param {object} [original] - the model entry that obj was loaded from.
- * @param {boolean} [dcf] - true to write the ParameterValue of a DCF file.
- * @returns {object} model entry.
- * @private
- */
-function entryToModel(obj, original = {}, dcf = false) {
-    const entry = copyModel(original);
-    delete entry.subObjects;
-
-    entry.parameterName = obj.parameterName;
-    entry.objectType = obj.objectType;
-
-    for (const key of ['dataType', 'accessType', 'pdoMapping', 'objFlags',
-        'compactSubObj']) {
-        if (obj[key] !== undefined)
-            entry[key] = obj[key];
-    }
-
-    // Keep the text of the default value from the model if the value did
-    // not change, so that its form (0x0001) stays the same. A BOOLEAN, an
-    // OCTET_STRING and a DOMAIN are always written again, because an old
-    // file can have them in a form that CiA 306 does not permit ("true", or
-    // the characters of an octet string).
-    if (obj.defaultValue !== undefined) {
-        const rewrite = obj.dataType === DataType.BOOLEAN
-            || obj.dataType === DataType.OCTET_STRING
-            || obj.dataType === DataType.DOMAIN;
-
-        const originalValue = parseEdsValue(
-            original.defaultValue, obj.dataType);
-
-        if (rewrite || !sameValue(originalValue, obj.defaultValue)) {
-            entry.defaultValue = formatEdsValue(
-                obj.defaultValue, obj.dataType);
-        }
-    }
-
-    // CiA 306 has no key for the scale factor. canopen-eds keeps the
-    // python-canopen key Factor in the factor field.
-    if (obj.scaleFactor !== undefined
-        && obj.scaleFactor !== parseFactor(original.factor))
-        entry.factor = String(obj.scaleFactor);
-
-    if (dcf && obj.objectType === ObjectType.VAR && Buffer.isBuffer(obj.raw)) {
-        // Keep the text of the ParameterValue from the model if the value
-        // did not change.
-        const originalRaw = parameterRaw(obj,
-            parseEdsValue(original.parameterValue, obj.dataType));
-
-        if (!originalRaw || !originalRaw.equals(obj.raw)) {
-            if (obj.raw.equals(obj._defaultRaw())) {
-                delete entry.parameterValue;
-            }
-            else {
-                entry.parameterValue = formatEdsValue(
-                    rawToType(obj.raw, obj.dataType), obj.dataType);
-            }
-        }
-    }
-
-    // Keep the text of a limit from the model, because parseLimit can lose
-    // its form (0x80) or drop it ($NODEID+0x80).
-    for (const key of ['lowLimit', 'highLimit']) {
-        if (obj[key] !== undefined && obj[key] !== parseLimit(original[key]))
-            entry[key] = String(obj[key]);
-    }
-
-    return entry;
-}
-
-/**
  * Set the value that a setter gives to a data object.
  *
  * A string with a $NODEID term, for example "$NODEID+0x180", becomes the
@@ -568,6 +144,7 @@ function entryToModel(obj, original = {}, dcf = false) {
  * @param {DataObject} obj - the data object.
  * @param {number | string} value - the value, or a $NODEID formula.
  * @param {boolean} [saveDefault] - save the value as the default value.
+ * @since 7.0.0
  * @private
  */
 function setInitialValue(obj, value, saveDefault) {
@@ -580,797 +157,6 @@ function setInitialValue(obj, value, saveDefault) {
     obj.value = value;
     if (saveDefault)
         obj.defaultValue = value;
-}
-
-/**
- * Get the raw value of a ParameterValue of a DCF file.
- *
- * @param {DataObject} obj - the data object.
- * @param {*} value - the ParameterValue, as parseEdsValue gives it.
- * @returns {Buffer | undefined} the raw value, or undefined if there is no
- * ParameterValue.
- * @private
- */
-function parameterRaw(obj, value) {
-    if (value === undefined || value === null)
-        return undefined;
-
-    const raw = typeToRaw(resolveDefault(value, obj._nodeId), obj.dataType);
-    if (raw)
-        return raw;
-
-    // A type that has no conversion, for example DOMAIN, has its data in
-    // a Buffer.
-    return Buffer.isBuffer(value) ? value : Buffer.alloc(0);
-}
-
-/**
- * Set the value of a data object from the ParameterValue of a DCF file.
- * An entry that has no ParameterValue keeps its default value. The object
- * keeps the ParameterValue, and a reset restores it.
- *
- * @param {DataObject} obj - the data object.
- * @param {object} entry - its model entry.
- * @see CiA306 "Parameter value in standard description" (§5.3.1)
- * @private
- */
-function applyParameterValue(obj, entry) {
-    if (obj.objectType !== ObjectType.VAR)
-        return;
-
-    const value = parseEdsValue(entry.parameterValue, obj.dataType);
-    if (value === undefined)
-        return;
-
-    obj.raw = parameterRaw(obj, value);
-    obj._parameterValue = value;
-}
-
-/**
- * Load sub-index 0 of an ARRAY or a RECORD from its model entry.
- *
- * The value in the file is used, also if it is less than the highest
- * sub-index. For a PDO mapping, for example, it is the number of mapped
- * objects. If the file has no value, sub-index 0 keeps the highest
- * sub-index. The name and the access type of the file are kept.
- *
- * @param {DataObject} sub0 - sub-index 0.
- * @param {object} entry - its model entry.
- * @private
- */
-function loadSubIndex0(sub0, entry) {
-    if (entry.parameterName)
-        sub0.parameterName = entry.parameterName;
-
-    if (entry.accessType !== undefined)
-        sub0.accessType = entry.accessType;
-
-    const value = parseEdsValue(entry.defaultValue, DataType.UNSIGNED8);
-    if (typeof value === 'number') {
-        sub0.defaultValue = value;
-        sub0.value = value;
-    }
-
-    applyParameterValue(sub0, entry);
-}
-
-/**
- * The events of DataObject. Each property gives the arguments of the
- * listener of one event.
- *
- * @typedef {object} DataObjectEvents
- * @property {Parameters<function(DataObject): void>} update -
- * DataObject#update.
- */
-
-/**
- * A CANopen Data Object.
- *
- * DataObjects should not be created directly, use {@link ObjectDictionary#addEntry} or
- * {@link ObjectDictionary#addSubEntry} instead.
- *
- * @fires DataObject#update
- * @see CiA306 "Object descriptions" (§4.6.3)
- * @augments {EventEmitter<DataObjectEvents>}
- */
-class DataObject extends EventEmitter {
-    /**
-     * @param {string} key - object index key (e.g., 1018sub3)
-     * @param {DataObjectData | DataObject} data - creation data, or a
-     * DataObject to copy the creation data from.
-     * @param {number} [nodeId] - node id that replaces $NODEID in a default
-     * value.
-     * @throws {EdsError} if the creation data is not valid for the object
-     * type.
-     */
-    constructor(key, data, nodeId = 0) {
-        super();
-
-        // subNumber is a computed getter, so do not copy it.
-        const rest = { ...data };
-        delete rest.subNumber;
-        Object.assign(this, rest);
-
-        // Object.assign sets the properties below. Each statement has no
-        // effect when the code runs. It gives the name and the type of the
-        // property to the documentation tools.
-
-        /**
-         * Name of the data object.
-         *
-         * @type {string}
-         */
-        this.parameterName;
-
-        /**
-         * Object type.
-         *
-         * @type {ObjectType}
-         */
-        this.objectType;
-
-        /**
-         * Data type, or undefined for an ARRAY or a RECORD that is not
-         * compact.
-         *
-         * @type {DataType | undefined}
-         */
-        this.dataType;
-
-        /**
-         * Access restrictions, or undefined for an ARRAY or a RECORD that
-         * is not compact.
-         *
-         * @type {AccessType | undefined}
-         */
-        this.accessType;
-
-        /**
-         * Minimum value, or undefined if there is no limit.
-         *
-         * @type {number | undefined}
-         */
-        this.lowLimit;
-
-        /**
-         * Maximum value, or undefined if there is no limit.
-         *
-         * @type {number | undefined}
-         */
-        this.highLimit;
-
-        /**
-         * True if the object can be mapped to a PDO.
-         *
-         * @type {boolean | undefined}
-         */
-        this.pdoMapping;
-
-        /**
-         * True if the object uses the compact sub-object format.
-         *
-         * @type {boolean | undefined}
-         */
-        this.compactSubObj;
-
-        /**
-         * Default value, or undefined if there is none. A string can have a
-         * $NODEID term.
-         *
-         * @type {number | bigint | string | boolean | Date | undefined}
-         */
-        this.defaultValue;
-
-        /**
-         * Multiplier for numeric types. The value is the raw data
-         * multiplied by the scale factor. Undefined means 1.
-         *
-         * @type {number | undefined}
-         */
-        this.scaleFactor;
-
-        /**
-         * Object flags.
-         *
-         * @type {number | undefined}
-         */
-        this.objFlags;
-
-        /**
-         * The entry that this sub-entry belongs to, or null for an entry.
-         *
-         * @type {DataObject | null}
-         */
-        this.parent;
-        Object.defineProperty(this, 'parent', {
-            value: null,
-            writable: true,
-            enumerable: false,
-            configurable: true,
-        });
-
-        Object.defineProperty(this, '_nodeId', {
-            value: nodeId || 0,
-            writable: true,
-            enumerable: false,
-            configurable: true,
-        });
-
-        /**
-         * Object index key, for example 1018 for an entry and 1018sub3 for
-         * a sub-entry.
-         *
-         * @type {string}
-         */
-        this.key = key;
-        if (this.key === undefined)
-            throw new ReferenceError('key must be defined');
-
-        if (this.parameterName === undefined)
-            throw new EdsError('parameterName is mandatory for DataObject');
-
-        if (this.objectType === undefined)
-            this.objectType = ObjectType.VAR;
-
-        switch (this.objectType) {
-            case ObjectType.DEFTYPE:
-            case ObjectType.VAR:
-                // Mandatory data
-                if (this.dataType === undefined) {
-                    throw new EdsError('dataType is mandatory for type '
-                        + this.objectTypeString);
-                }
-
-                if (this.compactSubObj !== undefined) {
-                    throw new EdsError('compactSubObj is not supported for type '
-                        + this.objectTypeString);
-                }
-
-                // Optional data
-                if (this.accessType === undefined)
-                    this.accessType = AccessType.READ_WRITE;
-
-                if (this.pdoMapping === undefined)
-                    this.pdoMapping = false;
-
-                // Check limits
-                if (this.highLimit !== undefined
-                    && this.lowLimit !== undefined) {
-                    if (this.highLimit < this.lowLimit)
-                        throw new EdsError('highLimit may not be less lowLimit');
-                }
-
-                // Create raw data buffer
-                /** @private */
-                this._raw = this._defaultRaw();
-                break;
-            case ObjectType.DEFSTRUCT:
-            case ObjectType.ARRAY:
-            case ObjectType.RECORD:
-                if (this.compactSubObj) {
-                    // Mandatory data
-                    if (this.dataType === undefined) {
-                        throw new EdsError('dataType is mandatory for compact type '
-                            + this.objectTypeString);
-                    }
-
-                    // Optional data
-                    if (this.accessType === undefined)
-                        this.accessType = AccessType.READ_WRITE;
-
-                    if (this.pdoMapping === undefined)
-                        this.pdoMapping = false;
-                }
-                else {
-                    // Not supported data
-                    if (this.dataType !== undefined) {
-                        throw new EdsError('dataType is not supported for type '
-                            + this.objectTypeString);
-                    }
-
-                    if (this.accessType !== undefined) {
-                        throw new EdsError('accessType is not supported for type '
-                            + this.objectTypeString);
-                    }
-
-                    if (this.defaultValue !== undefined) {
-                        throw new EdsError('defaultValue is not supported for type '
-                            + this.objectTypeString);
-                    }
-
-                    if (this.pdoMapping !== undefined) {
-                        throw new EdsError('pdoMapping is not supported for type '
-                            + this.objectTypeString);
-                    }
-
-                    if (this.lowLimit !== undefined) {
-                        throw new EdsError('lowLimit is not supported for type '
-                            + this.objectTypeString);
-                    }
-
-                    if (this.highLimit !== undefined) {
-                        throw new EdsError('highLimit is not supported for type '
-                            + this.objectTypeString);
-                    }
-                }
-
-                // Create sub-objects map
-                /** @private */
-                this._subObjects = new Map();
-                Object.defineProperty(this, '_subObjects', {
-                    enumerable: false
-                });
-
-                // Store max sub index at index 0
-                this.addSubObject(0, {
-                    parameterName: 'Max sub-index',
-                    objectType: ObjectType.VAR,
-                    dataType: DataType.UNSIGNED8,
-                    accessType: AccessType.READ_ONLY,
-                });
-
-                break;
-
-            case ObjectType.DOMAIN:
-                // Not supported data
-                if (this.pdoMapping !== undefined) {
-                    throw new EdsError('pdoMapping is not supported for type '
-                        + this.objectTypeString);
-                }
-
-                if (this.lowLimit !== undefined) {
-                    throw new EdsError('lowLimit is not supported for type '
-                        + this.objectTypeString);
-                }
-
-                if (this.highLimit !== undefined) {
-                    throw new EdsError('highLimit is not supported for type '
-                        + this.objectTypeString);
-                }
-
-                if (this.compactSubObj !== undefined) {
-                    throw new EdsError('compactSubObj is not supported for type '
-                        + this.objectTypeString);
-                }
-
-                // Optional data
-                if (this.dataType === undefined)
-                    this.dataType = DataType.DOMAIN;
-
-                if (this.accessType === undefined)
-                    this.accessType = AccessType.READ_WRITE;
-
-                // A new DOMAIN has no data. An upload gives 0 bytes.
-                this._raw = this._defaultRaw();
-                break;
-
-            default:
-                throw new EdsError(
-                    `objectType not supported (${this.objectType})`);
-        }
-    }
-
-    /**
-     * The ParameterValue of a DCF file, which is the configured value of
-     * the object, or undefined if the object has none. As for the default
-     * value, the scale factor is not applied.
-     *
-     * @type {DataValue | undefined}
-     * @see CiA306 "Parameter value in standard description" (§5.3.1)
-     * @since 7.0.0
-     */
-    get parameterValue() {
-        if (this._parameterValue === undefined
-            || this._parameterValue === null)
-            return undefined;
-
-        return resolveDefault(this._parameterValue, this._nodeId);
-    }
-
-    /**
-     * The ObjectDictionary index.
-     *
-     * @type {number}
-     */
-    get index() {
-        return parseInt(this.key.split('sub')[0], 16);
-    }
-
-    /**
-     * The ObjectDictionary subIndex.
-     *
-     * @type {number | null}
-     */
-    get subIndex() {
-        const key = this.key.split('sub');
-        if (key.length < 2)
-            return null;
-
-        return parseInt(key[1], 16);
-    }
-
-    /**
-     * The object type as a string.
-     *
-     * @type {string}
-     */
-    get objectTypeString() {
-        switch (this.objectType) {
-            case ObjectType.NULL:
-                return 'NULL';
-            case ObjectType.DOMAIN:
-                return 'DOMAIN';
-            case ObjectType.DEFTYPE:
-                return 'DEFTYPE';
-            case ObjectType.DEFSTRUCT:
-                return 'DEFSTRUCT';
-            case ObjectType.VAR:
-                return 'VAR';
-            case ObjectType.ARRAY:
-                return 'ARRAY';
-            case ObjectType.RECORD:
-                return 'RECORD';
-            default:
-                return 'UNKNOWN';
-        }
-    }
-
-    /**
-     * The data type as a string.
-     *
-     * @type {string}
-     */
-    get dataTypeString() {
-        switch (this.dataType) {
-            case DataType.BOOLEAN:
-                return 'BOOLEAN';
-            case DataType.INTEGER8:
-                return 'INTEGER8';
-            case DataType.INTEGER16:
-                return 'INTEGER16';
-            case DataType.INTEGER32:
-                return 'INTEGER32';
-            case DataType.UNSIGNED8:
-                return 'UNSIGNED8';
-            case DataType.UNSIGNED16:
-                return 'UNSIGNED16';
-            case DataType.UNSIGNED32:
-                return 'UNSIGNED32';
-            case DataType.REAL32:
-                return 'REAL32';
-            case DataType.VISIBLE_STRING:
-                return 'VISIBLE_STRING';
-            case DataType.OCTET_STRING:
-                return 'OCTET_STRING';
-            case DataType.UNICODE_STRING:
-                return 'UNICODE_STRING';
-            case DataType.TIME_OF_DAY:
-                return 'TIME_OF_DAY';
-            case DataType.TIME_DIFFERENCE:
-                return 'TIME_DIFFERENCE';
-            case DataType.DOMAIN:
-                return 'DOMAIN';
-            case DataType.REAL64:
-                return 'REAL64';
-            case DataType.INTEGER24:
-                return 'INTEGER24';
-            case DataType.INTEGER40:
-                return 'INTEGER40';
-            case DataType.INTEGER48:
-                return 'INTEGER48';
-            case DataType.INTEGER56:
-                return 'INTEGER56';
-            case DataType.INTEGER64:
-                return 'INTEGER64';
-            case DataType.UNSIGNED24:
-                return 'UNSIGNED24';
-            case DataType.UNSIGNED40:
-                return 'UNSIGNED40';
-            case DataType.UNSIGNED48:
-                return 'UNSIGNED48';
-            case DataType.UNSIGNED56:
-                return 'UNSIGNED56';
-            case DataType.UNSIGNED64:
-                return 'UNSIGNED64';
-            case DataType.PDO_PARAMETER:
-                return 'PDO_PARAMETER';
-            case DataType.PDO_MAPPING:
-                return 'PDO_MAPPING';
-            case DataType.SDO_PARAMETER:
-                return 'SDO_PARAMETER';
-            case DataType.IDENTITY:
-                return 'IDENTITY';
-            default:
-                return 'UNKNOWN';
-        }
-    }
-
-    /**
-     * Number of sub-entries including sub-index 0, or undefined for VAR/DOMAIN.
-     *
-     * @type {number | undefined}
-     */
-    get subNumber() {
-        if (!this._subObjects)
-            return undefined;
-
-        return this._subObjects.size;
-    }
-
-    /**
-     * Size of the raw data in bytes including sub-entries.
-     *
-     * @type {number}
-     */
-    get size() {
-        if (!this.subNumber)
-            return this.raw.length;
-
-        let size = 0;
-        for (const [k, sub] of this._subObjects) {
-            if (k === 0) continue;
-            size += sub.size;
-        }
-
-        return size;
-    }
-
-    /**
-     * The raw data Buffer.
-     *
-     * An entry that has sub-entries cannot be set. It gives an Array with
-     * the raw data of each sub-entry after sub-index 0.
-     *
-     * @type {Buffer}
-     */
-    get raw() {
-        if (!this.subNumber)
-            return this._raw;
-
-        const data = [];
-        for (const [k, sub] of this._subObjects) {
-            if (k === 0) continue;
-            data.push(sub.raw);
-        }
-
-        return data;
-    }
-
-    set raw(raw) {
-        if (this.subNumber) {
-            throw new EdsError('not supported for type '
-                + this.objectTypeString);
-        }
-
-        if (raw === undefined || raw === null)
-            raw = typeToRaw(0, this.dataType) || Buffer.alloc(0);
-
-        if (this.raw && Buffer.compare(raw, this.raw) === 0)
-            return;
-
-        this._raw = raw;
-        this._emitUpdate();
-    }
-
-    /**
-     * The cooked value.
-     *
-     * An entry that has sub-entries cannot be set. It gives an Array with
-     * the value of each sub-entry after sub-index 0.
-     *
-     * @type {DataValue}
-     */
-    get value() {
-        if (!this.subNumber)
-            return rawToType(this.raw, this.dataType, this.scaleFactor);
-
-        const data = [];
-        for (const [k, sub] of this._subObjects) {
-            if (k === 0) continue;
-            data.push(sub.value);
-        }
-
-        return data;
-    }
-
-    set value(value) {
-        if (this.subNumber) {
-            throw new EdsError('not supported for type '
-                + this.objectTypeString);
-        }
-
-        this.raw = typeToRaw(value, this.dataType, this.scaleFactor);
-    }
-
-    /**
-     * Returns true if the object is an instance of DataObject;
-     *
-     * @param {*} obj - object to test.
-     * @returns {boolean} true if obj is DataObject.
-     * @since 6.0.0
-     */
-    static isDataObject(obj) {
-        return obj instanceof DataObject;
-    }
-
-    /**
-     * Primitive value conversion.
-     *
-     * @returns {DataValue} DataObject value.
-     * @since 6.0.0
-     */
-    valueOf() {
-        return this.value;
-    }
-
-    /**
-     * Primitive string conversion.
-     *
-     * @returns {string} DataObject string representation.
-     * @since 6.0.0
-     */
-    toString() {
-        return '[' + this.key + ']';
-    }
-
-    /**
-     * Get a sub-entry.
-     *
-     * @param {number} index - sub-entry index to get.
-     * @returns {DataObject | undefined} the sub-entry, or undefined if it
-     * does not exist.
-     * @throws {TypeError} if the entry cannot have sub-entries.
-     * @since 6.0.0
-     */
-    at(index) {
-        if (!this._subObjects)
-            throw new TypeError('not an Array type');
-
-        return this._subObjects.get(index);
-    }
-
-    /**
-     * Create or add a new sub-entry.
-     *
-     * @param {number} subIndex - sub-entry index to add.
-     * @param {DataObjectData | DataObject} data - An existing
-     * {@link DataObject} or the data to create one.
-     * @returns {DataObject} new DataObject.
-     * @see {@link ObjectDictionary#addSubEntry}
-     * @private
-     */
-    addSubObject(subIndex, data) {
-        if (!this._subObjects)
-            throw new TypeError('not an Array type');
-
-        const key = this.key + 'sub' + subIndex;
-        const entry = new DataObject(key, data, this._nodeId);
-        Object.defineProperty(entry, 'parent', {
-            value: this,
-            writable: true,
-            enumerable: false,
-            configurable: true,
-        });
-
-        this._subObjects.set(subIndex, entry);
-
-        // Allow access to the sub-object using bracket notation
-        if (!Object.prototype.hasOwnProperty.call(this, subIndex)) {
-            Object.defineProperty(this, subIndex, {
-                get: () => this.at(subIndex)
-            });
-        }
-
-        // Update max sub-index, and its default value if it has one.
-        const sub0 = this._subObjects.get(0);
-        if (sub0.value < subIndex) {
-            sub0._raw.writeUInt8(subIndex);
-            if (sub0.defaultValue !== undefined)
-                sub0.defaultValue = subIndex;
-        }
-
-        return entry;
-    }
-
-    /**
-     * Remove a sub-entry and return it.
-     *
-     * @param {number} subIndex - sub-entry index to remove.
-     * @returns {DataObject | undefined} removed DataObject, or undefined
-     * if it did not exist.
-     * @see {@link ObjectDictionary#removeSubEntry}
-     * @private
-     */
-    removeSubObject(subIndex) {
-        if (!this._subObjects)
-            throw new TypeError('not an Array type');
-
-        const obj = this._subObjects.get(subIndex);
-        this._subObjects.delete(subIndex);
-
-        // Update max sub-index
-        const sub0 = this._subObjects.get(0);
-        if (subIndex >= sub0.value) {
-            const maxSubIndex = Math.max(...this._subObjects.keys());
-            sub0._raw.writeUInt8(maxSubIndex);
-            if (sub0.defaultValue !== undefined
-                && Number(sub0.defaultValue) > maxSubIndex)
-                sub0.defaultValue = maxSubIndex;
-        }
-
-        return obj;
-    }
-
-    /**
-     * Get the default value as raw data.
-     *
-     * @returns {Buffer} raw data.
-     * @private
-     */
-    _defaultRaw() {
-        // A type that has no conversion, for example DOMAIN, starts with
-        // no data.
-        const raw = typeToRaw(
-            resolveDefault(this.defaultValue, this._nodeId), this.dataType);
-
-        return raw || Buffer.alloc(0);
-    }
-
-    /**
-     * Set the node id that replaces $NODEID in the default value.
-     *
-     * A value that is still at its default follows the new node id. A value
-     * that was changed is kept.
-     *
-     * @param {number} nodeId - node id, or 0 if the node has no id.
-     * @private
-     */
-    _setNodeId(nodeId) {
-        nodeId = nodeId || 0;
-
-        if (this._subObjects) {
-            /** @private */
-            this._nodeId = nodeId;
-            for (const sub of this._subObjects.values())
-                sub._setNodeId(nodeId);
-
-            return;
-        }
-
-        const usesNodeId = typeof this.defaultValue === 'string'
-            && /\$NODEID/i.test(this.defaultValue);
-
-        if (!usesNodeId || !Buffer.isBuffer(this._raw)) {
-            this._nodeId = nodeId;
-            return;
-        }
-
-        const atDefault = Buffer.compare(this._raw, this._defaultRaw()) === 0;
-        this._nodeId = nodeId;
-        if (atDefault)
-            this.raw = this._defaultRaw();
-    }
-
-    /**
-     * Emit the update event.
-     *
-     * @param {DataObject} [obj] - updated object.
-     * @fires DataObject#update
-     * @private
-     */
-    _emitUpdate(obj) {
-        /**
-         * The DataObject value was changed. A change to a sub-entry emits
-         * on the sub-entry and on its parent.
-         *
-         * @event DataObject#update
-         * @type {DataObject}
-         */
-        this.emit('update', obj || this);
-
-        if (this.parent)
-            this.parent._emitUpdate(obj || this);
-    }
 }
 
 /**
@@ -1622,6 +408,7 @@ class ObjectDictionary extends EventEmitter {
      *
      * @param {object} model - model object.
      * @throws {EdsError} if an entry of the model is not valid.
+     * @since 7.0.0
      * @private
      */
     _loadModel(model) {
@@ -1730,6 +517,7 @@ class ObjectDictionary extends EventEmitter {
      * Get the index of each entry, in ascending order.
      *
      * @returns {Array<number>} the indexes.
+     * @since 7.0.0
      * @private
      */
     _keys() {
@@ -1839,6 +627,7 @@ class ObjectDictionary extends EventEmitter {
      * 0x1FFF), or 3 for the application parameters (0x6000 to 0x9FFF).
      * @param {function(DataObject): void} callback - function to call.
      * @see CiA301 "Object 1010h: Store parameters" (§7.5.2.13)
+     * @since 7.0.0
      * @private
      */
     _eachParameter(subIndex, callback) {
@@ -1880,9 +669,10 @@ class ObjectDictionary extends EventEmitter {
      *
      * @param {number} subIndex - sub-index of object 0x1010.
      * @see CiA301 "Object 1010h: Store parameters" (§7.5.2.13)
+     * @since 7.0.0
      * @private
      */
-    _storeParameters(subIndex) {
+    storeParameters(subIndex) {
         this._eachParameter(subIndex, (obj) => {
             // As in a DCF file, a parameter that has its default value
             // gets no configured value.
@@ -1899,9 +689,10 @@ class ObjectDictionary extends EventEmitter {
      *
      * @param {number} subIndex - sub-index of object 0x1011.
      * @see CiA301 "Object 1011h: Restore default parameters" (§7.5.2.14)
+     * @since 7.0.0
      * @private
      */
-    _restoreDefaultParameters(subIndex) {
+    restoreDefaultParameters(subIndex) {
         this._eachParameter(subIndex, (obj) => {
             obj._parameterValue = undefined;
         });
@@ -2094,6 +885,7 @@ class ObjectDictionary extends EventEmitter {
      * @returns {DataObject} the data object.
      * @throws {EdsError} if the data object does not exist.
      * @see CiA301 "SDO services" (§7.2.4.2)
+     * @since 7.0.0
      * @private
      */
     _require(index, subIndex) {
@@ -2621,15 +1413,21 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Set object 0x1006 - Communication cycle period.
      *
-     * @param {number} cyclePeriod - communication cycle period in μs.
+     * @param {number} cyclePeriod - communication cycle period in μs. The
+     * value 0 means that the period is not used, and a SYNC producer stops.
      * @param {object} [options] - DataObject creation options.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
+     * @throws {RangeError} if cyclePeriod is not an UNSIGNED32.
+     * @see CiA301 "Object 1006h: Communication cycle period" (§7.5.2.6)
      * @since 6.0.0
      */
     setSyncCyclePeriod(cyclePeriod, options = {}) {
-        if (!cyclePeriod)
-            throw new EdsError('communication cycle period may not be 0');
+        if (!Number.isInteger(cyclePeriod)
+            || cyclePeriod < 0 || cyclePeriod > 0xFFFFFFFF) {
+            throw new RangeError(
+                'cyclePeriod must be an integer in [0-0xFFFFFFFF]');
+        }
 
         let obj1006 = this.getEntry(0x1006);
         if (!obj1006) {
@@ -3120,27 +1918,35 @@ class ObjectDictionary extends EventEmitter {
     /**
      * Get object 0x1016 - Consumer heartbeat time.
      *
+     * An entry with a heartbeat time of 0 is not used, so it is not in the
+     * result.
+     *
      * @returns {Array<{ nodeId: number, heartbeatTime: number }>} the
      * node-ID and the consumer heartbeat time in ms of each producer.
+     * @see CiA301 "Object 1016h: Consumer heartbeat time" (§7.5.2.19)
      * @since 6.0.0
      */
     getHeartbeatConsumers() {
         const consumers = [];
 
         const obj1016 = this.getEntry(0x1016);
-        if (obj1016) {
-            const maxSubIndex = obj1016.at(0).value;
-            for (let i = 1; i <= maxSubIndex; ++i) {
-                const subObj = obj1016.at(i);
-                if (!subObj)
-                    continue;
+        if (!obj1016 || obj1016.subNumber === undefined)
+            return consumers;
 
-                const heartbeatTime = subObj.raw.readUInt16LE(0);
-                const nodeId = subObj.raw.readUInt8(2);
+        const maxSubIndex = obj1016.at(0).value;
+        for (let i = 1; i <= maxSubIndex; ++i) {
+            const subObj = obj1016.at(i);
+            if (!subObj || subObj.raw.length < 3)
+                continue;
 
-                if (nodeId > 0 && nodeId <= 127)
-                    consumers.push({ nodeId, heartbeatTime });
-            }
+            // An entry with a heartbeat time of 0, or with a node-ID
+            // that is 0 or more than 127, is not used.
+            const heartbeatTime = subObj.raw.readUInt16LE(0);
+            const nodeId = subObj.raw.readUInt8(2);
+            if (heartbeatTime === 0 || nodeId < 1 || nodeId > 0x7F)
+                continue;
+
+            consumers.push({ nodeId, heartbeatTime });
         }
 
         return consumers;
@@ -3551,7 +2357,7 @@ class ObjectDictionary extends EventEmitter {
             if (index < 0x1200 || index > 0x127F)
                 continue;
 
-            const result = this._parseSdoServerParameter(entry);
+            const result = parseSdoServerParameter(entry);
             if (result)
                 parameters.push(result);
         }
@@ -3571,8 +2377,13 @@ class ObjectDictionary extends EventEmitter {
      * - bit 30 - Dynamically allocated.
      * - bit 31 - 0 if the SDO exists and is valid, 1 if it does not.
      *
-     * Sub-index 3 (optional):
+     * Sub-index 3 (only 0x1201..0x127F):
      * - bit 0..7 - Node-ID of the SDO client.
+     *
+     * Object 0x1200 is the SDO of the predefined connection set. It has
+     * only sub-index 1 (const) and 2 (read only), and it serves any client.
+     * A parameter that has a client node-ID therefore goes to the first
+     * free index from 0x1201.
      *
      * A COB-ID can be a string with a $NODEID term, for example
      * "$NODEID+0x580". The COB-ID then follows the node-ID of the device,
@@ -3592,6 +2403,9 @@ class ObjectDictionary extends EventEmitter {
      * @param {string} [options.parameterName] - DataObject name.
      * @param {AccessType} [options.accessType] - DataObject access type.
      * @param {boolean} [options.saveDefault] - save value as default.
+     * @throws {RangeError} if nodeId is not in the range [0-127], or if
+     * options.index is 0x1200 and nodeId is not 0.
+     * @see CiA301 "Object 1200h to 127Fh: SDO server parameter" (§7.5.2.33)
      * @since 6.0.0
      */
     addSdoServerParameter(nodeId, cobIdTx = '$NODEID+0x580',
@@ -3604,9 +2418,14 @@ class ObjectDictionary extends EventEmitter {
         if (index) {
             if (this.getEntry(options.index))
                 throw new EdsError(`index ${options.index} already in use`);
+
+            if (index === 0x1200 && nodeId) {
+                throw new RangeError(
+                    'index 0x1200 has no client node-ID, so nodeId must be 0');
+            }
         }
         else {
-            index = 0x1200;
+            index = (nodeId) ? 0x1201 : 0x1200;
             for (; index <= 0x127F; ++index) {
                 if (this.getEntry(index) === undefined)
                     break;
@@ -3618,27 +2437,35 @@ class ObjectDictionary extends EventEmitter {
             parameterName: options.parameterName || 'SDO server parameter',
         });
 
+        // CiA 301 gives 0x1200 the access types const and read only.
+        const predefined = (index === 0x1200);
+
         const subObj1 = obj.addSubObject(1, {
             parameterName: 'COB-ID client to server',
             dataType: DataType.UNSIGNED32,
-            accessType: options.accessType || AccessType.READ_WRITE,
+            accessType: options.accessType
+                || (predefined ? AccessType.CONSTANT : AccessType.READ_WRITE),
         });
 
         const subObj2 = obj.addSubObject(2, {
             parameterName: 'COB-ID server to client',
             dataType: DataType.UNSIGNED32,
-            accessType: options.accessType || AccessType.READ_WRITE,
-        });
-
-        const subObj3 = obj.addSubObject(3, {
-            parameterName: 'Node-ID of the SDO client',
-            dataType: DataType.UNSIGNED8,
-            accessType: options.accessType || AccessType.READ_WRITE,
+            accessType: options.accessType
+                || (predefined ? AccessType.READ_ONLY : AccessType.READ_WRITE),
         });
 
         setInitialValue(subObj1, cobIdRx, options.saveDefault);
         setInitialValue(subObj2, cobIdTx, options.saveDefault);
-        setInitialValue(subObj3, nodeId, options.saveDefault);
+
+        if (!predefined) {
+            const subObj3 = obj.addSubObject(3, {
+                parameterName: 'Node-ID of the SDO client',
+                dataType: DataType.UNSIGNED8,
+                accessType: options.accessType || AccessType.READ_WRITE,
+            });
+
+            setInitialValue(subObj3, nodeId, options.saveDefault);
+        }
 
         /**
          * An SDO server parameter object was added.
@@ -3647,7 +2474,7 @@ class ObjectDictionary extends EventEmitter {
          * @type {SdoParameter}
          * @since 7.0.0
          */
-        const parsed = this._parseSdoServerParameter(obj);
+        const parsed = parseSdoServerParameter(obj);
         if (parsed)
             this.emit('newSdoServerParameter', parsed);
     }
@@ -3663,7 +2490,7 @@ class ObjectDictionary extends EventEmitter {
             if (index < 0x1200 || index > 0x127F)
                 continue;
 
-            const result = this._parseSdoServerParameter(entry);
+            const result = parseSdoServerParameter(entry);
             if (result && result.nodeId === nodeId) {
                 this.removeEntry(index);
 
@@ -3696,7 +2523,7 @@ class ObjectDictionary extends EventEmitter {
             if (index < 0x1280 || index > 0x12FF)
                 continue;
 
-            const result = this._parseSdoClientParameter(entry);
+            const result = parseSdoClientParameter(entry);
             if (result)
                 parameters.push(result);
         }
@@ -3788,7 +2615,7 @@ class ObjectDictionary extends EventEmitter {
          * @type {SdoParameter}
          * @since 7.0.0
          */
-        const parsed = this._parseSdoClientParameter(obj);
+        const parsed = parseSdoClientParameter(obj);
         if (parsed)
             this.emit('newSdoClientParameter', parsed);
     }
@@ -3804,7 +2631,7 @@ class ObjectDictionary extends EventEmitter {
             if (index < 0x1280 || index > 0x12FF)
                 continue;
 
-            const result = this._parseSdoClientParameter(entry);
+            const result = parseSdoClientParameter(entry);
             if (result && result.nodeId === nodeId) {
                 this.removeEntry(index);
 
@@ -3837,7 +2664,7 @@ class ObjectDictionary extends EventEmitter {
             if (index < 0x1400 || index > 0x15FF)
                 continue;
 
-            const pdo = this._parsePdo(index);
+            const pdo = parsePdo(this, index);
             if (!pdo)
                 continue;
 
@@ -3928,7 +2755,7 @@ class ObjectDictionary extends EventEmitter {
         if (index < 0x1400 || index > 0x15FF)
             throw new RangeError('index must be in range [0x1400-0x15FF]');
 
-        this._checkMappingSize(pdo.dataObjects, options.mappingSize);
+        checkMappingSize(pdo.dataObjects, options.mappingSize);
 
         const transmissionType = (pdo.transmissionType !== undefined)
             ? pdo.transmissionType : 254;
@@ -3996,9 +2823,9 @@ class ObjectDictionary extends EventEmitter {
         });
 
 
-        this._addPdoMapping(index + 0x200, mapName, pdo.dataObjects, options);
+        addPdoMapping(this, index + 0x200, mapName, pdo.dataObjects, options);
 
-        const parsed = this._parsePdo(index);
+        const parsed = parsePdo(this, index);
         if (parsed) {
             /**
              * A new receive PDO was mapped.
@@ -4029,18 +2856,6 @@ class ObjectDictionary extends EventEmitter {
      * @since 6.0.0
      */
     removeReceivePdo(target) {
-        const index = this._findPdoIndex(target, 0x1400, 0x15FF);
-        if (index === null)
-            return undefined;
-
-        const pdo = this._tryParsePdo(index);
-        this.removeEntry(index);
-        if (this.getEntry(index + 0x200))
-            this.removeEntry(index + 0x200);
-
-        if (!pdo)
-            return { index, pdoNumber: (index & 0x1FF) + 1 };
-
         /**
          * A receive PDO was removed.
          *
@@ -4048,9 +2863,7 @@ class ObjectDictionary extends EventEmitter {
          * @type {PdoParameter}
          * @since 6.0.0
          */
-        this.emit('removeRpdo', pdo);
-
-        return pdo;
+        return this._removePdo(target, 0x1400, 0x15FF, 'removeRpdo');
     }
 
     /**
@@ -4068,7 +2881,7 @@ class ObjectDictionary extends EventEmitter {
             if (index < 0x1800 || index > 0x19FF)
                 continue;
 
-            const pdo = this._parsePdo(index);
+            const pdo = parsePdo(this, index);
             if (!pdo)
                 continue;
 
@@ -4160,7 +2973,7 @@ class ObjectDictionary extends EventEmitter {
         if (index < 0x1800 || index > 0x19FF)
             throw new RangeError('index must be in range [0x1800-0x19FF]');
 
-        this._checkMappingSize(pdo.dataObjects, options.mappingSize);
+        checkMappingSize(pdo.dataObjects, options.mappingSize);
 
         const transmissionType = (pdo.transmissionType !== undefined)
             ? pdo.transmissionType : 254;
@@ -4239,9 +3052,9 @@ class ObjectDictionary extends EventEmitter {
         if (options.saveDefault)
             commSub6.defaultValue = commSub6.value;
 
-        this._addPdoMapping(index + 0x200, mapName, pdo.dataObjects, options);
+        addPdoMapping(this, index + 0x200, mapName, pdo.dataObjects, options);
 
-        const parsed = this._parsePdo(index);
+        const parsed = parsePdo(this, index);
         if (parsed) {
             /**
              * A new transmit PDO was mapped.
@@ -4272,18 +3085,6 @@ class ObjectDictionary extends EventEmitter {
      * @since 6.0.0
      */
     removeTransmitPdo(target) {
-        const index = this._findPdoIndex(target, 0x1800, 0x19FF);
-        if (index === null)
-            return undefined;
-
-        const pdo = this._tryParsePdo(index);
-        this.removeEntry(index);
-        if (this.getEntry(index + 0x200))
-            this.removeEntry(index + 0x200);
-
-        if (!pdo)
-            return { index, pdoNumber: (index & 0x1FF) + 1 };
-
         /**
          * A transmit PDO was removed.
          *
@@ -4291,89 +3092,14 @@ class ObjectDictionary extends EventEmitter {
          * @type {PdoParameter}
          * @since 6.0.0
          */
-        this.emit('removeTpdo', pdo);
-
-        return pdo;
-    }
-
-    /**
-     * Get the number of mapping sub-indexes of a new PDO.
-     *
-     * @param {Array<DataObject>} dataObjects - objects to map.
-     * @param {number} [mappingSize] - number of mapping sub-indexes.
-     * @returns {number} the number of mapping sub-indexes.
-     * @throws {RangeError} if the mapping does not fit.
-     * @private
-     */
-    _checkMappingSize(dataObjects, mappingSize) {
-        const count = dataObjects.length;
-        if (mappingSize === undefined)
-            mappingSize = Math.max(8, count);
-
-        const valid = Number.isInteger(mappingSize)
-            && mappingSize >= 1 && mappingSize <= 0x40;
-
-        if (!valid)
-            throw new RangeError('mappingSize must be in range [1-64]');
-
-        if (count > mappingSize) {
-            throw new RangeError(`${count} objects do not fit in `
-                + `${mappingSize} mapping sub-indexes`);
-        }
-
-        return mappingSize;
-    }
-
-    /**
-     * Add the mapping parameter of a new PDO.
-     *
-     * The mapping parameter has more sub-indexes than the PDO maps, so that
-     * a master can map more objects with SDO. Sub-index 0 is the number of
-     * mapped objects, and each free sub-index is 0.
-     *
-     * @param {number} index - index of the mapping parameter.
-     * @param {string} parameterName - name of the mapping parameter.
-     * @param {Array<DataObject>} dataObjects - objects to map.
-     * @param {object} options - the options of addReceivePdo() or
-     * addTransmitPdo().
-     * @private
-     */
-    _addPdoMapping(index, parameterName, dataObjects, options) {
-        const mappingSize = this._checkMappingSize(
-            dataObjects, options.mappingSize);
-
-        const accessType = options.accessType || AccessType.READ_WRITE;
-        const mapEntry = this.addEntry(index, {
-            objectType: ObjectType.RECORD,
-            parameterName,
-        });
-
-        for (let i = 1; i <= mappingSize; ++i) {
-            const entry = dataObjects[i - 1];
-            const value = (entry)
-                ? ((entry.index << 16) | (entry.subIndex << 8)
-                    | (entry.size << 3)) >>> 0
-                : 0;
-
-            mapEntry.addSubObject(i, {
-                parameterName: `Mapped object ${i}`,
-                dataType: DataType.UNSIGNED32,
-                accessType,
-                defaultValue: value,
-            });
-        }
-
-        // Sub-index 0 is the number of mapped objects, which can change.
-        const sub0 = mapEntry.at(0);
-        sub0.accessType = accessType;
-        sub0.value = dataObjects.length;
-        sub0.defaultValue = dataObjects.length;
+        return this._removePdo(target, 0x1800, 0x19FF, 'removeTpdo');
     }
 
     /**
      * Add object 0x1005 (COB-ID SYNC) with the CiA 301 default 0x80, if the
      * object dictionary does not have it. A synchronous PDO needs it.
      *
+     * @since 7.0.0
      * @private
      */
     _requireSyncCobId() {
@@ -4382,282 +3108,63 @@ class ObjectDictionary extends EventEmitter {
     }
 
     /**
-     * Find the communication parameter index of a PDO to remove.
+     * Remove a PDO and its mapping parameter.
      *
      * @param {number | { index: number }} target - COB-ID, or an object
      * with an index.
      * @param {number} first - first communication parameter index.
      * @param {number} last - last communication parameter index.
-     * @returns {number | null} the index, or null if no PDO matched.
+     * @param {string} eventName - event to emit for a valid PDO.
+     * @returns {PdoParameter | { index: number, pdoNumber: number } | undefined}
+     * removed PDO, or undefined if none matched. A PDO that is not valid
+     * gives an object with only its index and its PDO number.
+     * @since 7.0.0
      * @private
      */
-    _findPdoIndex(target, first, last) {
+    _removePdo(target, first, last, eventName) {
+        let index;
         if (target !== null && typeof target === 'object') {
-            const index = target.index;
-            if (index < first || index > last || !this.getEntry(index))
-                return null;
+            if (target.index >= first && target.index <= last
+                && this.getEntry(target.index))
+                index = target.index;
+        }
+        else {
+            for (const key of this.keys()) {
+                if (key < first || key > last)
+                    continue;
 
-            return index;
+                const pdo = parsePdo(this, key);
+                if (pdo && pdo.cobId === target) {
+                    index = key;
+                    break;
+                }
+            }
         }
 
-        for (const index of this.keys()) {
-            if (index < first || index > last)
-                continue;
+        if (index === undefined)
+            return undefined;
 
-            const pdo = this._parsePdo(index);
-            if (pdo && pdo.cobId === target)
-                return index;
-        }
-
-        return null;
-    }
-
-    /**
-     * Parse a PDO, but give null for a PDO that is not valid or not
-     * supported, instead of an error.
-     *
-     * @param {number} index - PDO communication parameter index.
-     * @returns {PdoParameter | null} parsed PDO data, or null.
-     * @private
-     */
-    _tryParsePdo(index) {
+        // A PDO that is not valid or not supported is still removed.
+        let pdo = null;
         try {
-            return this._parsePdo(index);
+            pdo = parsePdo(this, index);
         }
         catch (e) {
-            if (e instanceof EdsError)
-                return null;
-
-            throw e;
-        }
-    }
-
-    /**
-     * Parse a pair of PDO communication/mapping parameters.
-     *
-     * @param {number} index - PDO communication parameter index.
-     * @returns {PdoParameter | null} parsed PDO data, or null if the PDO
-     * is not valid.
-     * @throws {EdsError} if a parameter is missing or not supported.
-     * @private
-     */
-    _parsePdo(index) {
-        const commEntry = this.getEntry(index);
-        if (!commEntry) {
-            index = '0x' + index.toString(16);
-            throw new EdsError(`missing communication parameter (${index})`);
+            if (!(e instanceof EdsError))
+                throw e;
         }
 
-        const mapEntry = this.getEntry(index + 0x200);
-        if (!mapEntry) {
-            index = '0x' + (index + 0x200).toString(16);
-            throw new EdsError(`missing mapping parameter (${index})`);
-        }
+        this.removeEntry(index);
+        if (this.getEntry(index + 0x200))
+            this.removeEntry(index + 0x200);
 
-        /* sub-index 1 (mandatory):
-         *   bit 0..10      11-bit CAN base frame.
-         *   bit 11..28     29-bit CAN extended frame.
-         *   bit 29         Frame type.
-         *   bit 30         RTR allowed.
-         *   bit 31         PDO valid.
-         */
-        if (commEntry.at(1) === undefined)
-            throw new EdsError('missing PDO COB-ID');
+        if (!pdo)
+            return { index, pdoNumber: (index & 0x1FF) + 1 };
 
-        let cobId = commEntry.at(1).value;
-        if (!cobId || ((cobId >> 31) & 0x1) === 0x1)
-            return null;
-
-        if (((cobId >> 29) & 0x1) === 0x1)
-            throw new EdsError('CAN extended frames are not supported');
-
-        const rtrAllowed = ((cobId >> 30) & 0x1) === 0;
-        cobId &= 0x7FF;
-
-        /* sub-index 2 (mandatory):
-         *   bit 0..7       Transmission type.
-         */
-        if (commEntry.at(2) === undefined)
-            throw new EdsError('missing PDO transmission type');
-
-        const transmissionType = commEntry.at(2).value;
-
-        /* sub-index 3 (optional):
-         *   bit 0..15      Inhibit time.
-         */
-        const inhibitTime = commEntry.at(3) ? commEntry.at(3).value : 0;
-
-        /* sub-index 5 (optional):
-         *   bit 0..15      Event timer value.
-         */
-        const eventTime = commEntry.at(5) ? commEntry.at(5).value : 0;
-
-        /* sub-index 6 (optional):
-         *   bit 0..7       SYNC start value.
-         */
-        const syncStart = commEntry.at(6) ? commEntry.at(6).value : 0;
-
-        const pdo = {
-            index,
-            pdoNumber: (index & 0x1FF) + 1,
-            cobId,
-            transmissionType,
-            inhibitTime,
-            eventTime,
-            syncStart,
-            rtrAllowed,
-            dataObjects: [],
-            mapping: [],
-            dataSize: 0,
-        };
-
-        let bitOffset = 0;
-
-        if (mapEntry.at(0) === undefined)
-            throw new EdsError('missing PDO mapping count');
-
-        if (mapEntry.at(0).value === 0xFE)
-            throw new EdsError('SAM-MPDO not supported');
-
-        if (mapEntry.at(0).value === 0xFF)
-            throw new EdsError('DAM-MPDO not supported');
-
-        if (mapEntry.at(0).value > 0x40) {
-            throw new EdsError('invalid PDO mapping value '
-                + `(${mapEntry.at(0).value})`);
-        }
-
-        for (let i = 1; i <= mapEntry.at(0).value; ++i) {
-            if (mapEntry.at(i) === undefined)
-                throw new EdsError(`missing PDO mapping entry (${i})`);
-
-            if (mapEntry.at(i).raw.length === 0)
-                continue;
-
-            /* sub-index 1+:
-             *   bit 0..7       Bit length.
-             *   bit 8..15      Sub-index.
-             *   bit 16..31     Index.
-             */
-            const dataLength = mapEntry.at(i).raw.readUInt8(0);
-            const dataSubIndex = mapEntry.at(i).raw.readUInt8(1);
-            const dataIndex = mapEntry.at(i).raw.readUInt16LE(2);
-
-            let obj = this.getEntry(dataIndex);
-            if (obj && obj.subNumber !== undefined)
-                obj = obj.at(dataSubIndex);
-
-            // A mapping with no object, for example a dummy mapping to a
-            // data type index, is a gap that keeps its place in the PDO.
-            pdo.mapping.push({
-                object: obj || null,
-                bitOffset,
-                bitLength: dataLength,
-                offset: Math.floor(bitOffset / 8),
-                size: Math.ceil(dataLength / 8),
-            });
-
-            if (obj)
-                pdo.dataObjects.push(obj);
-
-            bitOffset += dataLength;
-        }
-
-        pdo.dataSize = Math.ceil(bitOffset / 8);
-
+        this.emit(eventName, pdo);
         return pdo;
     }
 
-    /**
-     * Parse an SDO client/server parameter object.
-     *
-     * @param {DataObject} entry - entry to parse.
-     * @returns {null | Array<number>} [ COB-ID client to server, COB-ID
-     * server to client, node-ID ], or null if the SDO is not valid.
-     * @since 6.0.0
-     * @private
-     */
-    _parseSdoParameter(entry) {
-        if (entry.subNumber === undefined)
-            return null;
-
-        const result = [];
-
-        const subObj1 = entry.at(1);
-        if (!subObj1)
-            return null;
-
-        const subObj2 = entry.at(2);
-        if (!subObj2)
-            return null;
-
-        // Bit 31 is set when the SDO does not exist. A COB-ID of 0 is NMT,
-        // so it also means that the SDO is not in use.
-        const cobIdRx = subObj1.value;
-        const cobIdTx = subObj2.value;
-        if (!cobIdRx || !cobIdTx)
-            return null;
-
-        if (((cobIdRx >>> 31) & 0x1) === 0x1
-            || ((cobIdTx >>> 31) & 0x1) === 0x1)
-            return null;
-
-        if (((cobIdRx >> 29) & 0x1) === 0x1
-            || ((cobIdTx >> 29) & 0x1) === 0x1)
-            throw new EdsError('CAN extended frames are not supported');
-
-        result[0] = cobIdRx & 0x7FF;
-        result[1] = cobIdTx & 0x7FF;
-
-        const subObj3 = entry.at(3);
-        result[2] = subObj3 ? subObj3.value : 0;
-
-        return result;
-    }
-
-    /**
-     * Parse an SDO server parameter object (0x1200..0x127F).
-     *
-     * @param {DataObject} entry - entry to parse.
-     * @returns {null | SdoParameter} parsed data, or null if the SDO is
-     * not valid.
-     * @private
-     */
-    _parseSdoServerParameter(entry) {
-        const result = this._parseSdoParameter(entry);
-        if (!result)
-            return null;
-
-        return {
-            index: entry.index,
-            sdoNumber: entry.index - 0x1200 + 1,
-            cobIdRx: result[0],
-            cobIdTx: result[1],
-            nodeId: result[2],
-        };
-    }
-
-    /**
-     * Parse an SDO client parameter object (0x1280..0x12FF).
-     *
-     * @param {DataObject} entry - entry to parse.
-     * @returns {null | SdoParameter} parsed data, or null if the SDO is
-     * not valid.
-     * @private
-     */
-    _parseSdoClientParameter(entry) {
-        const result = this._parseSdoParameter(entry);
-        if (!result)
-            return null;
-
-        return {
-            index: entry.index,
-            sdoNumber: entry.index - 0x1280 + 1,
-            cobIdTx: result[0],
-            cobIdRx: result[1],
-            nodeId: result[2],
-        };
-    }
 }
 
 module.exports = {

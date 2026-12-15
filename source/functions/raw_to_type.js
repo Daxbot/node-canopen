@@ -1,7 +1,7 @@
 const { DataType } = require('canopen-eds');
 const { timeToDate } = require('./date');
 
-/** @import { DataValue } from '../object_dictionary' */
+/** @import { DataValue } from '../data_object' */
 
 /**
  * Convert a Buffer to a string.
@@ -43,6 +43,7 @@ function rawToDate(raw) {
  * @param {Buffer} raw - data to convert.
  * @returns {number} time difference in milliseconds.
  * @see CiA301 "Time difference" (§7.1.6.6)
+ * @since 7.0.0
  * @private
  */
 function rawToDuration(raw) {
@@ -57,6 +58,7 @@ function rawToDuration(raw) {
  * @param {Buffer} raw - data to convert.
  * @param {boolean} signed - true for a signed integer.
  * @returns {bigint} converted integer.
+ * @since 7.0.0
  * @private
  */
 function rawToBigInt56(raw, signed) {

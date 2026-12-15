@@ -1,8 +1,8 @@
 const chai = require('chai');
 const chaiAsPromised = require('chai-as-promised');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { Device, ObjectDictionary } = require('../../index');
 const examples = require('../../examples');
 
@@ -169,7 +169,7 @@ describe('Examples', function () {
         try {
             await run(false);
             const second = await run(false);
-            chai.expect(second.getValue(0x2000)).to.equal(2);
+            chai.expect(second.od.getValue(0x2000)).to.equal(2);
 
             await run(true);
             chai.expect(fs.existsSync(filePath)).to.equal(false);
