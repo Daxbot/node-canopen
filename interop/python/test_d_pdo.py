@@ -146,20 +146,26 @@ chk.check("tpdo3.only_on_change", all(a != b for a, b in zip(vals3, vals3[1:])),
 
 # 5. RPDOs from python, echoed by TPDO4 (event driven)
 def rpdo_echo():
-    node.rpdo[1]["Rx U8"].raw = 0x55
-    node.rpdo[1]["Rx U16"].raw = 0xBEEF
-    node.rpdo[2]["Rx I32"].raw = -123456
+    # The node echoes each RPDO at once, maybe before a call to
+    # wait_for_reception() starts. So keep the time of the last TPDO4, and
+    # poll for a newer one that has the values.
+    want = (0x55, 0xBEEF, -123456)
+    tpdo4 = node.tpdo[4]
+    before = tpdo4.timestamp
+    node.rpdo[1]["Rx U8"].raw = want[0]
+    node.rpdo[1]["Rx U16"].raw = want[1]
+    node.rpdo[2]["Rx I32"].raw = want[2]
     node.rpdo[1].transmit()
     node.rpdo[2].transmit()
     end = time.time() + 1.0
     got = None
     while time.time() < end:
-        if node.tpdo[4].wait_for_reception(0.3) is None:
-            continue
-        got = (node.tpdo[4]["Rx U8"].raw, node.tpdo[4]["Rx U16"].raw, node.tpdo[4]["Rx I32"].raw)
-        if got == (0x55, 0xBEEF, -123456):
-            break
-    return got == (0x55, 0xBEEF, -123456), f"tpdo4={got}"
+        if tpdo4.timestamp != before:
+            got = (tpdo4["Rx U8"].raw, tpdo4["Rx U16"].raw, tpdo4["Rx I32"].raw)
+            if got == want:
+                break
+        time.sleep(0.01)
+    return got == want, f"tpdo4={got}"
 
 
 chk.run("rpdo.echo_by_tpdo4", rpdo_echo)
