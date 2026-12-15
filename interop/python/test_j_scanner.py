@@ -103,7 +103,7 @@ mon.clear()
 t1 = time.time()
 sc.search(limit=expect[0])
 time.sleep(0.5)
-reqs = [f for f in mon.get() if 0x601 <= f[1] <= 0x67F and f[0] >= t1 - 0.01
+reqs = [f for f in mon.get() if 0x601 <= f[1] <= 0x67F and f[0] >= t1
         and f[2] == SCAN_REQ]
 chk.check("search.limit", sorted(sc.nodes) == expect[:1] and len(reqs) == expect[0],
           f"limit={expect[0]} requests={len(reqs)} found={[hex(n) for n in sorted(sc.nodes)]}")
