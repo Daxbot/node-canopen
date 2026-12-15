@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Run the interop pairs: one node-canopen peer and one python-canopen script
+# Run the python-canopen interop pairs: one node-canopen peer and one
+# python-canopen script
 # on a virtual CAN interface. Run with no argument for all pairs, or name
-# the pairs, for example: interop/run.sh sdo_client nmt_master
+# the pairs, for example: interop/python/run.sh sdo_client nmt_master
 #
 # Environment:
 #   INTEROP_CHANNEL  vcan interface (default vcan0). A real interface is
@@ -13,7 +14,7 @@ set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 export INTEROP_CHANNEL="${INTEROP_CHANNEL:-vcan0}"
-export INTEROP_OUT="${INTEROP_OUT:-$HERE/out}"
+export INTEROP_OUT="${INTEROP_OUT:-$HERE/../out}"
 PYTHON="${PYTHON:-python3}"
 NODE="${NODE:-node}"
 
@@ -42,7 +43,7 @@ trap stop_peers EXIT
 # Start a node peer in the background, and wait until it prints READY.
 start_node() {
     local log="$1"; shift
-    "$NODE" "$HERE/node/$1" "${@:2}" > "$log" 2>&1 &
+    "$NODE" "$HERE/$1" "${@:2}" > "$log" 2>&1 &
     PIDS+=($!)
     for _ in $(seq 50); do
         grep -q '^READY' "$log" && return 0
@@ -78,7 +79,7 @@ node_first() {
     export INTEROP_PY_LOG="$log.py.log"
     rm -f "$log.py.log"
     if start_node "$log.node.log" $peer; then
-        "$PYTHON" "$HERE/python/$script" "$@" > "$log.py.log" 2>&1
+        "$PYTHON" "$HERE/$script" "$@" > "$log.py.log" 2>&1
         # Stop the peer first: it prints its own results when it stops.
         stop_peers
         record "$name" "$log.py.log" "$log.node.log"
@@ -93,7 +94,7 @@ node_first() {
 python_first() {
     local name="$1" peer="$2" script="$3"; shift 3
     local log="$INTEROP_OUT/logs/$name"
-    "$PYTHON" "$HERE/python/$script" "$@" > "$log.py.log" 2>&1 &
+    "$PYTHON" "$HERE/$script" "$@" > "$log.py.log" 2>&1 &
     local py=$!
     sleep 1
     start_node "$log.node.log" $peer
@@ -105,12 +106,12 @@ python_first() {
 # Test I uses no bus. Python and node each read the files of the other.
 od_files() {
     local dir="$INTEROP_OUT/od_files" log="$INTEROP_OUT/logs/od_files"
-    local py="$HERE/python/test_i_od_files.py"
+    local py="$HERE/test_i_od_files.py"
     rm -rf "$dir"
     {
         "$PYTHON" "$py" export "$dir"
-        "$NODE" "$HERE/node/od_files.js" read "$dir"
-        "$NODE" "$HERE/node/od_files.js" write "$dir"
+        "$NODE" "$HERE/od_files.js" read "$dir"
+        "$NODE" "$HERE/od_files.js" write "$dir"
         for f in node_full.eds node_full.dcf; do
             "$PYTHON" "$py" import "$dir/$f" --node 0x0A | grep -v '^DUMP' \
                 | sed "s/^\(PASS\|FAIL\) /\1 $f./"
@@ -131,7 +132,7 @@ scanner() {
     local log="$INTEROP_OUT/logs/scanner"
     if start_node "$log.node.log" pdo_node.js \
         && start_node "$log.node2.log" sdo_server.js 0x0C; then
-        "$PYTHON" "$HERE/python/test_j_scanner.py" > "$log.py.log" 2>&1
+        "$PYTHON" "$HERE/test_j_scanner.py" > "$log.py.log" 2>&1
         stop_peers
         cat "$log.node2.log" >> "$log.node.log"
         record scanner "$log.py.log" "$log.node.log"
@@ -146,7 +147,7 @@ run() {
     case "$1" in
         sdo_client) node_first sdo_client "sdo_server.js" test_a_sdo_client.py ;;
         sdo_server)
-            "$NODE" "$HERE/node/test_od.js"
+            "$NODE" "$HERE/../test_od.js"
             python_first sdo_server "sdo_client.js" test_b_sdo_server.py --duration 30 ;;
         nmt_master)
             rm -f "$INTEROP_OUT/node_nmt_slave.eds"

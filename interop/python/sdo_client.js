@@ -15,7 +15,7 @@
  */
 
 const { DataType, SdoCode, SdoError } = require('../../index.js');
-const { openDevice } = require('./common');
+const { openDevice } = require('../common');
 
 const nodeId = 0x0A;
 const serverId = 0x0B;

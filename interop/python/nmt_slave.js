@@ -15,7 +15,7 @@
  * Usage: nmt_slave.js
  */
 
-const { openDevice, writeEds, runUntilStopped } = require('./common');
+const { openDevice, writeEds, runUntilStopped } = require('../common');
 
 const nodeId = 0x0A;
 const masterId = 0x0B;

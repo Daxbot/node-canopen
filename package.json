@@ -1,6 +1,6 @@
 {
   "name": "canopen",
-  "version": "8.0.0",
+  "version": "8.0.1",
   "description": "CANopen implementation for Javascript",
   "main": "index.js",
   "types": "types/index.d.ts",
@@ -14,7 +14,9 @@
   "scripts": {
     "test": "mocha ./test/test*.js ./test/functions/test*.js ./test/protocol/test*.js",
     "test:examples": "mocha ./test/examples/test*.js",
-    "test:interop": "interop/run.sh",
+    "test:interop": "npm run test:interop:python && npm run test:interop:canopennode",
+    "test:interop:python": "interop/python/run.sh",
+    "test:interop:canopennode": "interop/canopennode/run.sh",
     "test:types": "npm run types && tsc -p test/types/tsconfig.json",
     "jsdoc": "jsdoc -c .jsdoc.json -R README.md source",
     "lint": "eslint index.js examples interop source test",

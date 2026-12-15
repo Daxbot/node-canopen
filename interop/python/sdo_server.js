@@ -12,8 +12,8 @@
  * Usage: sdo_server.js [nodeId]   (default 0x0A)
  */
 
-const { buildOd } = require('./test_od');
-const { openDevice, writeEds, runUntilStopped } = require('./common');
+const { buildOd } = require('../test_od');
+const { openDevice, writeEds, runUntilStopped } = require('../common');
 
 const nodeId = Number(process.argv[2] || 0x0A);
 const clientId = 0x0B;

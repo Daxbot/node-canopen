@@ -366,9 +366,13 @@ class ObjectDictionary extends EventEmitter {
                 }
 
                 // A sub-index 0 that has no default value gets its value.
+                // That value is then its default, so a DCF has no
+                // ParameterValue for it.
                 const sub0 = entry.at(0);
-                if (sub0.defaultValue === undefined)
+                if (sub0.defaultValue === undefined) {
                     out.subObjects[0].defaultValue = String(sub0.value);
+                    delete out.subObjects[0].parameterValue;
+                }
             }
 
             objects[entry.index] = out;

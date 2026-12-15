@@ -5,7 +5,8 @@ on:
     branches: [main, dev]
   pull_request:
   schedule:
-    # Each Monday, to find a change in python-canopen that breaks a test.
+    # Each Monday, to find a change in python-canopen or CANopenNode that
+    # breaks a test.
     - cron: '0 6 * * 1'
   workflow_dispatch:
 
@@ -48,14 +49,14 @@ jobs:
 
       - name: Install python-canopen
         run: |
-          pip install -r interop/requirements.txt
+          pip install -r interop/python/requirements-test.txt
           if [ "${{ matrix.canopen }}" = master ]; then
-            pip install --upgrade git+https://github.com/canopen-python/canopen.git
+            pip install --upgrade git+https://github.com/canopen-python/canopen.git@master
           fi
           python -c "import canopen; print('python-canopen', canopen.__version__)"
 
       - name: Run the interop tests
-        run: npm run test:interop
+        run: npm run test:interop:python
 
       - name: Keep the logs
         if: always()
@@ -63,3 +64,54 @@ jobs:
         with:
           name: interop-logs-${{ matrix.canopen }}
           path: interop/out
+
+  canopennode:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        canopennode:
+          - release
+          - master
+    name: CANopenNode ${{ matrix.canopennode }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make the virtual CAN interface vcan0
+        run: |
+          if ! sudo modprobe vcan; then
+            sudo apt-get update
+            sudo apt-get install -y linux-modules-extra-$(uname -r)
+            sudo modprobe vcan
+          fi
+          sudo ip link add dev vcan0 type vcan
+          sudo ip link set up vcan0
+
+      # The lowest Node.js version that the package supports.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+
+      - name: Install node-canopen
+        run: npm ci
+
+      - name: Build CANopenLinux with CANopenNode
+        run: |
+          if [ "${{ matrix.canopennode }}" = master ]; then
+            export CANOPENNODE_REF=master
+          fi
+          interop/canopennode/build.sh
+
+      - name: Run the interop tests
+        run: npm run test:interop:canopennode
+        env:
+          CANOPEND: interop/out/canopend
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: interop-logs-canopennode-${{ matrix.canopennode }}
+          path: |
+            interop/out/logs
+            interop/out/results_canopennode.txt

@@ -13,7 +13,7 @@
  * Usage: lss_slave.js unconfigured|configured
  */
 
-const { openDevice, runUntilStopped } = require('./common');
+const { openDevice, runUntilStopped } = require('../common');
 
 const mode = process.argv[2];
 if (mode !== 'unconfigured' && mode !== 'configured') {
