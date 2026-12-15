@@ -15,6 +15,7 @@
     "test": "mocha ./test/test*.js ./test/functions/test*.js ./test/protocol/test*.js",
     "test:examples": "mocha ./test/examples/test*.js",
     "test:interop": "interop/run.sh",
+    "test:interop:canopennode": "interop/canopennode/run.sh",
     "test:types": "npm run types && tsc -p test/types/tsconfig.json",
     "jsdoc": "jsdoc -c .jsdoc.json -R README.md source",
     "lint": "eslint index.js examples interop source test",
