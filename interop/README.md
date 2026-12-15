@@ -61,7 +61,7 @@ python-canopen.
 2. Install python-canopen:
 
    ```sh
-   pip install -r interop/python/requirements.txt
+   pip install -r interop/python/requirements-test.txt
    ```
 
 3. Run all pairs:

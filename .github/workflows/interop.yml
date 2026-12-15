@@ -49,7 +49,7 @@ jobs:
 
       - name: Install python-canopen
         run: |
-          pip install -r interop/python/requirements.txt
+          pip install -r interop/python/requirements-test.txt
           if [ "${{ matrix.canopen }}" = master ]; then
             pip install --upgrade git+https://github.com/canopen-python/canopen.git@master
           fi
