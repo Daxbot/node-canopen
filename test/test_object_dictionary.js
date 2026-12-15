@@ -481,6 +481,30 @@ describe('ObjectDictionary', function () {
             expect(od.toModel().deviceComissioning.nodeId).to.equal(0x22);
         });
 
+        it('should write no ParameterValue for sub-index 0 that has no default', function () {
+            // For example 0x1003 of CANopenNode: an empty DefaultValue for
+            // sub-index 0. An SDO server refuses a write of the value.
+            const model = new Eds().model;
+            model.objects[0x1003] = {
+                parameterName: 'Pre-defined error field',
+                objectType: ObjectType.ARRAY,
+                subObjects: {
+                    0: { ...sub8, accessType: AccessType.READ_WRITE,
+                        defaultValue: '' },
+                    1: { ...sub8, dataType: DataType.UNSIGNED32,
+                        accessType: AccessType.READ_ONLY },
+                    2: { ...sub8, dataType: DataType.UNSIGNED32,
+                        accessType: AccessType.READ_ONLY },
+                },
+            };
+            model.deviceComissioning = { nodeId: 0x0B, baudrate: 500 };
+
+            const od = new ObjectDictionary(model);
+            const sub0 = od.toModel().objects[0x1003].subObjects[0];
+            expect(sub0.defaultValue).to.equal('2');
+            expect(sub0.parameterValue).to.equal(undefined);
+        });
+
         it('should not write a ParameterValue to an EDS', function () {
             const od = new ObjectDictionary(modelWith({
                 dataType: DataType.UNSIGNED16,
