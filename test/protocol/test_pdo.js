@@ -567,6 +567,24 @@ describe('Pdo', function () {
             expect(sent(0x80)).to.equal(6);
             expect(sent(0x18A)).to.equal(3);
         });
+
+        it('should send on the SYNC that the device produces', async function () {
+            producer.od.setSyncCobId(0x80);
+            producer.od.setSyncGenerationEnable(true);
+            producer.od.addTransmitPdo({
+                cobId: 0x18A,
+                transmissionType: 1,
+                dataObjects: addDataObjects(producer),
+            });
+
+            producer.nmt.sendInternalCommand(NmtCommand.ENTER_OPERATIONAL);
+
+            for (let i = 0; i < 3; ++i)
+                producer.sync.write();
+
+            await settle();
+            expect(sent(0x18A)).to.equal(3);
+        });
     });
 
     describe('Bit mapping', function () {

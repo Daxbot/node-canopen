@@ -134,6 +134,20 @@ class Device extends EventEmitter {
             obj.addListener('warning', (w) => this._emitWarning(w));
         }
 
+        // A device does not receive the SYNC that it sends, but its
+        // synchronous PDOs follow that SYNC too. In loopback mode the device
+        // already receives it.
+        if (!args.loopback) {
+            this.sync.addListener('message', (m) => {
+                try {
+                    this.pdo.receive(m);
+                }
+                catch (e) {
+                    this._emitError(e, this.pdo.constructor.name);
+                }
+            });
+        }
+
         // A DCF file gives the node-ID in its DeviceComissioning section.
         let initialId = args.nodeId;
         if (initialId === undefined && this.od.deviceComissioning)
