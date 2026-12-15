@@ -1,7 +1,7 @@
 # node-canopen
 
 [![Tests](https://github.com/DaxBot/node-canopen/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/DaxBot/node-canopen/actions/workflows/test.yml)
-[![Interop with python-canopen](https://github.com/DaxBot/node-canopen/actions/workflows/interop.yml/badge.svg?branch=main)](interop/README.md)
+[![Interop with python-canopen](https://github.com/DaxBot/node-canopen/actions/workflows/interop.yml/badge.svg?branch=main)](https://github.com/DaxBot/node-canopen/blob/main/interop/README.md)
 
 CANopen is the internationally standardized (EN 50325-4) CAN-based
 higher-layer protocol for embedded control system. More information on CANopen
@@ -11,7 +11,7 @@ This library allows the manipulation of CANopen devices as defined in CiA 301.
 
 ## Migration Guide
 
-To update from an earlier major version, read [MIGRATION.md](MIGRATION.md).
+To update from an earlier major version, read [MIGRATION.md](https://github.com/DaxBot/node-canopen/blob/main/MIGRATION.md).
 
 ## Documentation
 
@@ -26,7 +26,7 @@ Each push runs node-canopen against
 [python-canopen](https://github.com/canopen-python/canopen) on a virtual CAN
 bus. The tests cover SDO, NMT, PDO, SYNC, TIME, EMCY, LSS and EDS files. To
 read about the tests and how to run them, see
-[interop/README.md](interop/README.md).
+[interop/README.md](https://github.com/DaxBot/node-canopen/blob/main/interop/README.md).
 
 ## TypeScript
 
