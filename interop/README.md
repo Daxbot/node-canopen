@@ -12,10 +12,22 @@ virtual CAN bus:
 The GitHub workflow `interop.yml` runs both sets of tests, each against the
 latest release and against the master branch.
 
+The folders are:
+
+- `python/` has the python-canopen tests: the python scripts, the
+  node-canopen peers that they run against, and their runner. Its README
+  tells what each test does.
+- `canopennode/` has the CANopenNode tests and their runner.
+- `common.js` opens a node-canopen device on the vcan interface, for the
+  scripts in both folders. `test_od.js` makes the object dictionary of the
+  SDO tests, which both folders use.
+
+To run both sets, run `npm run test:interop`.
+
 ## python-canopen
 
-Each test is a pair: a node-canopen peer in `node/` and a python-canopen
-script in `python/`.
+Each test is a pair: a node-canopen peer and a python-canopen script, both
+in `python/`. See `python/README.md` for the tests A to J.
 
 ### Pairs
 
@@ -49,17 +61,17 @@ python-canopen.
 2. Install python-canopen:
 
    ```sh
-   pip install -r interop/requirements.txt
+   pip install -r interop/python/requirements.txt
    ```
 
 3. Run all pairs:
 
    ```sh
-   npm run test:interop
+   npm run test:interop:python
    ```
 
 To run some pairs only, name them, for example
-`interop/run.sh sdo_client pdo`.
+`interop/python/run.sh sdo_client pdo`.
 
 These environment variables change the defaults:
 

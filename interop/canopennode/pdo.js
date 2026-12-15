@@ -23,7 +23,7 @@ const { serializeEds } = require('canopen-eds');
 const {
     AccessType, DataType, NmtState, ObjectDictionary,
 } = require('../../index.js');
-const { OUT } = require('../node/common');
+const { OUT } = require('../common');
 const {
     NODE_ID, CANOPEND_ID, CANOPEND_EDS, Canopend, delay, openDevice, poll,
     run, waitEvent,

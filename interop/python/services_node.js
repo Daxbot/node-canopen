@@ -18,7 +18,7 @@
  */
 
 const fs = require('fs');
-const { openDevice, runUntilStopped } = require('./common');
+const { openDevice, runUntilStopped } = require('../common');
 
 const nodeId = 0x0A;
 const pythonId = 0x0B;

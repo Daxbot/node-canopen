@@ -3,10 +3,10 @@
 const fs = require('fs');
 const path = require('path');
 const { serializeEds } = require('canopen-eds');
-const { Device } = require('../../index.js');
+const { Device } = require('../index.js');
 
 /** Folder for the files that the peers and the Python scripts share. */
-const OUT = process.env.INTEROP_OUT || path.join(__dirname, '..', 'out');
+const OUT = process.env.INTEROP_OUT || path.join(__dirname, 'out');
 
 /** SocketCAN interface that the peers use. */
 const CHANNEL = process.env.INTEROP_CHANNEL || 'vcan0';

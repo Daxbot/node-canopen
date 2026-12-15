@@ -14,7 +14,7 @@
  */
 
 const { NmtState } = require('../../index.js');
-const { openDevice } = require('./common');
+const { openDevice } = require('../common');
 
 const nodeId = 0x0A;
 const slaveId = 0x0B;

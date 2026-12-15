@@ -4,13 +4,13 @@
  * Pair sdo_client: the CANopenNode SDO client and the node-canopen SDO
  * server.
  *
- * The device 0x0A serves the dictionary of interop/node/test_od.js.
+ * The device 0x0A serves the dictionary of interop/test_od.js.
  * canopend 0x0B reads and writes it with gateway commands, with
  * expedited, segmented and block transfers. The script compares the
  * values on both sides and the abort codes of refused transfers.
  */
 
-const { buildOd } = require('../node/test_od');
+const { buildOd } = require('../test_od');
 const {
     NODE_ID, CANOPEND_ID, Canopend, openDevice, run,
 } = require('./common');

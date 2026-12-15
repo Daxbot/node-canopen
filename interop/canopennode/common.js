@@ -15,7 +15,7 @@ const fs = require('fs');
 const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
-const { OUT, CHANNEL, openDevice } = require('../node/common');
+const { OUT, CHANNEL, openDevice } = require('../common');
 
 /** Node-ID of the node-canopen device. */
 const NODE_ID = 0x0A;

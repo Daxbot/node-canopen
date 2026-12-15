@@ -49,14 +49,14 @@ jobs:
 
       - name: Install python-canopen
         run: |
-          pip install -r interop/requirements.txt
+          pip install -r interop/python/requirements.txt
           if [ "${{ matrix.canopen }}" = master ]; then
-            pip install --upgrade git+https://github.com/canopen-python/canopen.git
+            pip install --upgrade git+https://github.com/canopen-python/canopen.git@master
           fi
           python -c "import canopen; print('python-canopen', canopen.__version__)"
 
       - name: Run the interop tests
-        run: npm run test:interop
+        run: npm run test:interop:python
 
       - name: Keep the logs
         if: always()

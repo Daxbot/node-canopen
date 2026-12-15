@@ -1,14 +1,15 @@
 /**
  * The object dictionary of the SDO tests. Test A reads it from the node
  * SDO server, and test B serves it from a python LocalNode. Both read it
- * from OUT/node_sdo_server.eds.
+ * from OUT/node_sdo_server.eds. The CANopenNode pair sdo_client serves it
+ * from the node SDO server.
  *
  * Usage: test_od.js   (writes OUT/node_sdo_server.eds)
  */
 
 const {
     AccessType, DataType, ObjectDictionary, ObjectType,
-} = require('../../index.js');
+} = require('../index.js');
 const { writeEds } = require('./common');
 
 /**
