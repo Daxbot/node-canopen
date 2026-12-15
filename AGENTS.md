@@ -209,3 +209,35 @@ documentation. If you change a doc comment, use only type syntax that both
 
 Do not commit the `types` folder or the `docs` folder, because the tools
 make them.
+
+## Release process
+
+A release moves the changes on `dev` to `main` and to npm. The version
+changes only on the release branch, never on `dev`. Do these steps in this
+order:
+
+1. Merge the feature branches into `dev`.
+2. Find the tag of the last release with
+   `git describe --tags --abbrev=0 origin/main`. The tags have no `v`
+   prefix, for example `8.0.1`.
+3. Read the changes since that tag with `git log <tag>..dev` and
+   `git diff <tag> dev -- MIGRATION.md`. Choose the level of the release:
+   - major, if `MIGRATION.md` has a new section, such as
+     `Version 8 to 9`. The release breaks code that uses the library.
+   - minor, if the release adds a feature and breaks no code that uses
+     the library.
+   - patch, if the release has only bug fixes.
+4. From `dev`, make a release branch with the name of the new version,
+   for example `release/8.0.2`.
+5. On the release branch, run `npm version major`, `npm version minor` or
+   `npm version patch`, for the level from step 3. The command changes
+   `package.json`, then makes a commit and a tag.
+6. Push the release branch with its tag, and open a pull request to
+   `main`. The pull request starts the checks.
+7. If all of the checks pass, a maintainer merges the pull request into
+   `main` with a merge commit. An agent does not do this step. The merge
+   must not squash or rebase, because then the tag is not on `main`.
+8. After the maintainer merges the pull request, merge `main` back into
+   `dev`, and push `dev`. Then `dev` has the new version and the tag.
+9. A maintainer publishes the release on npm from `main`. An agent does
+   not do this step and does not run `npm publish`.
