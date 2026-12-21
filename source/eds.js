@@ -317,18 +317,6 @@ function modelToEntry(entry) {
             data.defaultValue = parseEdsValue(
                 entry.defaultValue, entry.dataType || DataType.DOMAIN);
             break;
-        case ObjectType.DEFSTRUCT:
-        case ObjectType.ARRAY:
-        case ObjectType.RECORD:
-            if (entry.compactSubObj) {
-                data.compactSubObj = entry.compactSubObj;
-                data.dataType = entry.dataType;
-                data.accessType = entry.accessType;
-                data.defaultValue = parseEdsValue(
-                    entry.defaultValue, entry.dataType);
-                data.pdoMapping = entry.pdoMapping;
-            }
-            break;
     }
 
     for (const [key, value] of Object.entries(data)) {
@@ -363,8 +351,15 @@ function entryToModel(obj, original = {}, dcf = false) {
     entry.parameterName = obj.parameterName;
     entry.objectType = obj.objectType;
 
-    for (const key of ['dataType', 'accessType', 'pdoMapping', 'objFlags',
-        'compactSubObj']) {
+    if (obj.objFlags !== undefined)
+        entry.objFlags = obj.objFlags;
+
+    // A compact object has value fields, but the file has them only in the
+    // sections of its sub-entries.
+    if (obj.subNumber)
+        return entry;
+
+    for (const key of ['dataType', 'accessType', 'pdoMapping']) {
         if (obj[key] !== undefined)
             entry[key] = obj[key];
     }
