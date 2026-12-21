@@ -40,8 +40,10 @@ const { resolveDefault } = require('./eds');
  * @property {number} [lowLimit] - minimum value.
  * @property {number} [highLimit] - maximum value.
  * @property {boolean} [pdoMapping] - enable PDO mapping (default false).
- * @property {boolean} [compactSubObj] - use the compact sub-object format.
- * Only an ARRAY, a RECORD or a DEFSTRUCT can have it.
+ * @property {boolean | number} [compactSubObj] - the number of sub-entries
+ * to create after sub-index 0, from 1 to 254. The value true means 1. Each
+ * sub-entry gets the data type, access type, default value, limits and PDO
+ * mapping of this data. Only an ARRAY, a RECORD or a DEFSTRUCT can have it.
  * @property {number | bigint | string | boolean | Date} [defaultValue] -
  * default value. A string can have a $NODEID term, for example
  * "$NODEID+0x600".
@@ -143,9 +145,10 @@ class DataObject extends EventEmitter {
         this.pdoMapping;
 
         /**
-         * True if the object uses the compact sub-object format.
+         * The compactSubObj value of the creation data. The number of
+         * sub-entries can change later, see subNumber.
          *
-         * @type {boolean | undefined}
+         * @type {boolean | number | undefined}
          */
         this.compactSubObj;
 
@@ -244,6 +247,14 @@ class DataObject extends EventEmitter {
             case ObjectType.ARRAY:
             case ObjectType.RECORD:
                 if (this.compactSubObj) {
+                    if (this.compactSubObj !== true
+                        && !(Number.isInteger(this.compactSubObj)
+                            && this.compactSubObj >= 1
+                            && this.compactSubObj <= 0xFE)) {
+                        throw new EdsError(
+                            'compactSubObj must be true or an integer in [1-254]');
+                    }
+
                     // Mandatory data
                     if (this.dataType === undefined) {
                         throw new EdsError('dataType is mandatory for compact type '
@@ -297,13 +308,18 @@ class DataObject extends EventEmitter {
                     enumerable: false
                 });
 
-                // Store max sub index at index 0
-                this.addSubObject(0, {
-                    parameterName: 'Max sub-index',
-                    objectType: ObjectType.VAR,
-                    dataType: DataType.UNSIGNED8,
-                    accessType: AccessType.READ_ONLY,
-                });
+                if (this.compactSubObj) {
+                    this._addCompactSubObjects();
+                }
+                else {
+                    // Store max sub index at index 0
+                    this.addSubObject(0, {
+                        parameterName: 'Max sub-index',
+                        objectType: ObjectType.VAR,
+                        dataType: DataType.UNSIGNED8,
+                        accessType: AccessType.READ_ONLY,
+                    });
+                }
 
                 break;
 
@@ -666,6 +682,41 @@ class DataObject extends EventEmitter {
         }
 
         return entry;
+    }
+
+    /**
+     * Create the sub-entries of a compact object. The names and the values
+     * are the same as when canopen-eds reads the compact form from a file.
+     *
+     * @throws {EdsError} if the data is not valid for a sub-entry.
+     * @see CiA306 "Object descriptions" (§4.6.3)
+     * @since 8.1.0
+     * @private
+     */
+    _addCompactSubObjects() {
+        const count = Number(this.compactSubObj);
+
+        this.addSubObject(0, {
+            parameterName: 'NrOfObjects',
+            objectType: ObjectType.VAR,
+            dataType: DataType.UNSIGNED8,
+            accessType: AccessType.READ_ONLY,
+            defaultValue: count,
+        });
+
+        for (let subIndex = 1; subIndex <= count; ++subIndex) {
+            const suffix = subIndex.toString(16).padStart(2, '0');
+            this.addSubObject(subIndex, {
+                parameterName: this.parameterName + suffix,
+                objectType: ObjectType.VAR,
+                dataType: this.dataType,
+                accessType: this.accessType,
+                defaultValue: this.defaultValue,
+                lowLimit: this.lowLimit,
+                highLimit: this.highLimit,
+                pdoMapping: this.pdoMapping,
+            });
+        }
     }
 
     /**

@@ -91,6 +91,21 @@ ParameterValue, and the node-ID comes from the DeviceComissioning section.
 To write each ParameterValue of a DCF file to a remote node with SDO, call
 Device.configureRemoteNode().
 
+To create an ARRAY whose elements are all the same, set `compactSubObj` in the
+data for ObjectDictionary.addEntry(). Its value is the number of elements,
+from 1 to 254. The value `true` means one element. From version 8.1.0,
+addEntry() creates these elements, and a saved file contains each one in full:
+
+```js
+od.addEntry(0x2000, {
+    parameterName: 'Gains',
+    objectType: ObjectType.ARRAY,
+    dataType: DataType.UNSIGNED16,
+    defaultValue: 7,
+    compactSubObj: 3,
+});
+```
+
 To create or edit an EDS file, you can use the online editor here:
 [node-canopen-editor](https://daxbot.github.io/node-canopen-editor/)
 

@@ -29,6 +29,7 @@ const name: string | undefined = entry?.parameterName;
 const sub: DataObject | undefined = entry?.at(1);
 
 od.addEntry(0x2000, { parameterName: 'x', dataType: DataType.UNSIGNED8, accessType: AccessType.READ_WRITE, objectType: ObjectType.VAR });
+od.addEntry(0x2002, { parameterName: 'x', dataType: DataType.UNSIGNED8, objectType: ObjectType.ARRAY, compactSubObj: 3 });
 od.setHeartbeatProducerTime(500, { saveDefault: true });
 od.setErrorRegister({ generic: true });
 od.setErrorRegister(0);

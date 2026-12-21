@@ -191,6 +191,86 @@ describe('ObjectDictionary', function () {
             expect(loaded.getTransmitPdos()[0].cobId).to.equal(0x180);
         });
 
+        for (const compactSubObj of [true, 3, 0xFE]) {
+            const title = `(compactSubObj: ${compactSubObj})`;
+            it(`should create and save a compact ARRAY ${title}`, function () {
+                const count = Number(compactSubObj);
+                const od = new ObjectDictionary();
+                od.addEntry(0x2000, {
+                    parameterName: 'Gains',
+                    objectType: ObjectType.ARRAY,
+                    dataType: DataType.UNSIGNED16,
+                    accessType: AccessType.READ_ONLY,
+                    defaultValue: 7,
+                    lowLimit: 1,
+                    highLimit: 9,
+                    pdoMapping: true,
+                    compactSubObj,
+                });
+
+                const text = serializeEds(od.toModel());
+                const loaded = new ObjectDictionary(parseEds(text));
+
+                for (const dictionary of [od, loaded]) {
+                    const entry = dictionary.getEntry(0x2000);
+                    expect(entry.subNumber).to.equal(count + 1);
+                    expect(entry.at(0)).to.include({
+                        parameterName: 'NrOfObjects',
+                        dataType: DataType.UNSIGNED8,
+                        accessType: AccessType.READ_ONLY,
+                        defaultValue: count,
+                        value: count,
+                        pdoMapping: false,
+                    });
+
+                    for (let i = 1; i <= count; ++i) {
+                        expect(entry.at(i)).to.include({
+                            parameterName: 'Gains'
+                                + i.toString(16).padStart(2, '0'),
+                            dataType: DataType.UNSIGNED16,
+                            accessType: AccessType.READ_ONLY,
+                            defaultValue: 7,
+                            value: 7,
+                            lowLimit: 1,
+                            highLimit: 9,
+                            pdoMapping: true,
+                        });
+                    }
+                }
+
+                // The ARRAY section has no keys of a value.
+                const section = text.split(/^\[2000\]\r?\n/m)[1].split(/^\[/m)[0];
+                const keys = section.trim().split(/\r?\n/)
+                    .map((line) => line.split('=')[0]);
+                for (const key of ['CompactSubObj', 'DataType', 'AccessType',
+                    'DefaultValue', 'LowLimit', 'HighLimit', 'PDOMapping'])
+                    expect(keys).to.not.include(key);
+            });
+        }
+
+        it('should load the compact form of an EDS file', function () {
+            const od = new ObjectDictionary(parseEds([
+                '[ManufacturerObjects]',
+                'SupportedObjects=1',
+                '1=0x2100',
+                '[2100]',
+                'ParameterName=Status',
+                'ObjectType=0x8',
+                'DataType=0x0005',
+                'AccessType=ro',
+                'DefaultValue=4',
+                'PDOMapping=1',
+                'CompactSubObj=3',
+            ].join('\n')));
+
+            expect(od.getValue(0x2100, 0)).to.equal(3);
+            expect(od.getEntry(0x2100).value).to.deep.equal([4, 4, 4]);
+            expect(od.getSubEntry(0x2100, 3)).to.include({
+                accessType: AccessType.READ_ONLY,
+                pdoMapping: true,
+            });
+        });
+
         it('should load an EDS or XDD file by extension or content', function () {
             const od = new ObjectDictionary();
             od.setDeviceName('File device', { saveDefault: true });
@@ -596,6 +676,9 @@ describe('ObjectDictionary', function () {
                 'ARRAY with lowLimit': { ...array, lowLimit: 0 },
                 'ARRAY with highLimit': { ...array, highLimit: 0 },
                 'compact ARRAY without dataType': { ...array, compactSubObj: true },
+                'compact ARRAY with too many sub-entries': {
+                    ...array, dataType: DataType.UNSIGNED8, compactSubObj: 0xFF,
+                },
                 'DOMAIN with pdoMapping': { ...domain, pdoMapping: false },
                 'DOMAIN with lowLimit': { ...domain, lowLimit: 0 },
                 'DOMAIN with highLimit': { ...domain, highLimit: 0 },
