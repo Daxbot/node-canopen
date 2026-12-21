@@ -655,7 +655,7 @@ class DataObject extends EventEmitter {
         if (!this._subObjects)
             throw new TypeError('not an Array type');
 
-        const key = this.key + 'sub' + subIndex;
+        const key = this.key + 'sub' + subIndex.toString(16);
         const entry = new DataObject(key, data, this._nodeId);
         Object.defineProperty(entry, 'parent', {
             value: this,

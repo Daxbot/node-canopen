@@ -1406,6 +1406,23 @@ describe('ObjectDictionary', function () {
     });
 
     describe('PDO parameters', function () {
+        it('should map a sub-index above 9', function () {
+            const od = new ObjectDictionary();
+            const entry = od.addEntry(0x2000, {
+                parameterName: 'Entry',
+                objectType: ObjectType.ARRAY,
+                dataType: DataType.UNSIGNED8,
+                pdoMapping: true,
+                compactSubObj: 16,
+            });
+
+            od.addTransmitPdo({ cobId: 0x180, dataObjects: [entry.at(10)] });
+
+            expect(od.getValue(0x1A00, 1)).to.equal(0x20000A08);
+            expect(od.getTransmitPdos()[0].dataObjects[0])
+                .to.equal(entry.at(10));
+        });
+
         const directions = [
             ['Receive', 'newRpdo', 'removeRpdo', 'nrOfRXPDO', 0x1400],
             ['Transmit', 'newTpdo', 'removeTpdo', 'nrOfTXPDO', 0x1800],
